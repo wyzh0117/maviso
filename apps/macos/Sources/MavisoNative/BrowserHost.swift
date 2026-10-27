@@ -1,0 +1,67 @@
+import AppKit
+import WebKit
+
+public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    public let webView: WKWebView
+    public let selectionWorld = WKContentWorld.world(name:"MavisoSelection")
+    public var onEvent: ((String,[String:Any])->Void)?
+    public var onSelection: (([String:Any]?)->Void)?
+    public private(set) var selection: [String:Any]?
+    public private(set) var blockedNavigationCount=0
+    private var generation=0
+    public init(configuration: WKWebViewConfiguration = WKWebViewConfiguration()) {
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.processPool = WKProcessPool()
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically=false
+        webView=WKWebView(frame:.zero,configuration:configuration)
+        super.init()
+        let capture=(try? String(contentsOf:NativeResources.root.appendingPathComponent("SelectionCapture.js"),encoding:.utf8)) ?? ""
+        configuration.userContentController.addScriptMessageHandler(WeakScriptHandler(self),contentWorld:selectionWorld,name:"selectionCapture")
+        configuration.userContentController.addUserScript(WKUserScript(source:capture,injectionTime:.atDocumentEnd,forMainFrameOnly:true,in:selectionWorld))
+        webView.navigationDelegate=self; webView.uiDelegate=self
+        webView.setAccessibilityLabel("独立网页浏览器，无本机权限")
+    }
+    public func navigate(_ url:URL) throws {
+        guard BridgePolicy.permitsBrowserURL(url) else { blockedNavigationCount += 1; throw HostError.denied("仅允许 HTTP 或 HTTPS 网页；本地和应用地址已阻止") }
+        clearSelection(); webView.load(URLRequest(url:url))
+    }
+    public func clearSelection() { generation += 1; selection=nil; onSelection?(nil) }
+    public func quoteSelection() throws -> [String:Any] {
+        guard let selection, let url=webView.url, BridgePolicy.permitsBrowserURL(url), selection["navigationGeneration"] as? Int == generation else { throw HostError.denied("请先选中网页正文，再停留在选中文字上") }
+        var result=selection; result.removeValue(forKey:"navigationGeneration")
+        // URL is always native WKWebView state, never a URL submitted by webpage JS.
+        result["url"]=url.absoluteString; result["capturedAt"]=ISO8601DateFormatter().string(from:Date())
+        onEvent?("browser.quote",result); return result
+    }
+    public func userContentController(_ userContentController:WKUserContentController,didReceive message:WKScriptMessage) {
+        guard message.webView === webView, message.frameInfo.isMainFrame,
+              let url=webView.url, BridgePolicy.permitsBrowserURL(url),
+              let payload=message.body as? [String:Any], let type=payload["type"] as? String else { return }
+        if type == "clear" { selection=nil; onSelection?(nil); return }
+        if type == "quote" { _=try? quoteSelection(); return }
+        guard type == "selection", let text=payload["text"] as? String, !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,text.count <= 32_000,
+              let rects=payload["rects"] as? [[String:Double]], !rects.isEmpty, rects.count <= 200,
+              rects.allSatisfy({r in ["x","y","width","height"].allSatisfy({r[$0]?.isFinite == true}) && (r["width"] ?? 0)>0 && (r["height"] ?? 0)>0}) else {return}
+        let safe:[String:Any]=["text":text,"rects":rects,"title":String((payload["title"] as? String ?? "网页").prefix(512)),"url":url.absoluteString,"navigationGeneration":generation]
+        selection=safe;onSelection?(safe)
+    }
+    public func webView(_ webView:WKWebView,decidePolicyFor navigationAction:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void) {
+        guard let url=navigationAction.request.url,BridgePolicy.permitsBrowserURL(url) else {
+            blockedNavigationCount += 1
+            onEvent?("browser.blocked",["message":"网页请求了未获授权的地址类型"])
+            decisionHandler(.cancel);return
+        }
+        if navigationAction.targetFrame == nil { webView.load(navigationAction.request);decisionHandler(.cancel);return }
+        decisionHandler(.allow)
+    }
+    public func webView(_ webView:WKWebView,didStartProvisionalNavigation navigation:WKNavigation!) { clearSelection();publishState(loading:true) }
+    public func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) { publishState(loading:false) }
+    public func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) { publishFailure(error) }
+    public func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error) { publishFailure(error) }
+    private func publishFailure(_ error:Error) { clearSelection();onEvent?("browser.failed",["message":error.localizedDescription,"url":webView.url?.absoluteString ?? ""]);publishState(loading:false) }
+    private func publishState(loading:Bool) { onEvent?("browser.state",["url":webView.url?.absoluteString ?? "","title":webView.title ?? "网页","loading":loading,"canGoBack":webView.canGoBack,"canGoForward":webView.canGoForward]) }
+    public func webView(_ webView:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,for navigationAction:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView? {nil}
+    public func webView(_ webView:WKWebView,runJavaScriptAlertPanelWithMessage message:String,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping()->Void) {completionHandler()}
+    public func webView(_ webView:WKWebView,runJavaScriptConfirmPanelWithMessage message:String,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping(Bool)->Void) {completionHandler(false)}
+    public func webView(_ webView:WKWebView,runJavaScriptTextInputPanelWithPrompt prompt:String,defaultText:String?,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping(String?)->Void) {completionHandler(nil)}
+}
