@@ -222,7 +222,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             record("external edit conflict preserves on-disk file",(try String(contentsOf:saved,encoding:.utf8))==external && controller.window?.isDocumentEdited==true)
             try await capture("save-conflict-preserved")
             clickNative(try nativeButton("settings"))
-            try await wait("native settings action"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('[data-testid=model-settings]')")) as? Bool==true}
+            try await wait("native settings action"){(try? await self.elementVisible(".settings-container [data-testid=model-settings]"))==true}
             record("web model settings never contains a credential input",(try await evaluate(controller.workspace,"!document.querySelector('input[type=password]')")) as? Bool==true)
             try await capture("native-model-settings-no-key")
             clickNative(try nativeButton("settings"));await pause()

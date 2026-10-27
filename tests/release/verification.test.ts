@@ -43,3 +43,22 @@ test('public media acceptance separates honest unverified fallback from complete
  assert(workflow.includes("r.status!=='unverified'||r.sourceCompletenessVerified!==false||r.honestFallback!==true"));
  assert(!workflow.includes('public-video-smoke.mjs "$APP" "$OUT" || true'));
 });
+
+test('failure-only candidate retention is short-lived, scanned and cleaned, never eligible for release',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const workflow=await readFile(new URL('../../.github/workflows/application.yml',import.meta.url),'utf8');
+ const release=await readFile(new URL('../../.github/workflows/release.yml',import.meta.url),'utf8');
+ assert(workflow.includes("steps.native_acceptance.outcome == 'failure' && steps.evidence_safety.outputs.candidate == 'true'"));
+ const candidate=workflow.slice(workflow.indexOf('name: Retain scan-clean unverified candidate only after failed live acceptance'),workflow.indexOf('name: Upload verified runnable app archive'));
+ assert(candidate.includes('name: maviso-unverified-candidate'));
+ assert(candidate.includes('retention-days: 1'));
+ assert(candidate.includes('dist/Maviso-macos26-arm64.zip'));
+ assert(!candidate.includes('path: artifacts/'));
+ assert(workflow.includes('node scripts/candidate-safety.mjs "$GITHUB_OUTPUT"'));
+ const guard=await readFile(new URL('../../scripts/candidate-safety.mjs',import.meta.url),'utf8');
+ assert(guard.includes("private-test-session"));assert(guard.includes("keychain-cleanup.txt"));
+ assert(release.includes('--name maviso-macos26-arm64-verified'));
+ assert(!release.includes('--name maviso-unverified-candidate'));
+ const failed=fixture();failed.run.conclusion='failure';failed.results.liveModelGate.status='failed';
+ assert.throws(()=>verifyReleaseEvidence(failed),/did not complete successfully/);
+});

@@ -116,12 +116,24 @@ jobs:
               safe=value.get('safe') is True and value.get('literalScan')=='passed'
           with open(sys.argv[1],'a') as output:output.write('safe='+str(safe).lower()+'\n')
           PYCODE
+          node scripts/candidate-safety.mjs "$GITHUB_OUTPUT"
       - name: Upload sanitized failure and recovery evidence
         if: always() && steps.evidence_safety.outputs.safe == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: maviso-native-acceptance-evidence
           path: artifacts/native-integration/
+          if-no-files-found: error
+      - name: Retain scan-clean unverified candidate only after failed live acceptance
+        if: always() && steps.native_acceptance.outcome == 'failure' && steps.evidence_safety.outputs.candidate == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: maviso-unverified-candidate
+          retention-days: 1
+          compression-level: 0
+          path: |
+            dist/Maviso-macos26-arm64.zip
+            dist/Maviso-macos26-arm64.zip.sha256
           if-no-files-found: error
       - name: Upload verified runnable app archive and matching evidence
         if: always() && steps.native_acceptance.outcome == 'success' && steps.evidence_safety.outputs.safe == 'true'

@@ -8,6 +8,18 @@ import MavisoAcceptanceSupport
 extension IntegrationVerifier {
     func descendants(_ view:NSView)->[NSView]{[view]+view.subviews.flatMap{descendants($0)}}
     func secureSheetVisible()->Bool{NSApp.windows.contains{$0.isVisible && ($0.contentView.map{descendants($0).contains{$0 is NSSecureTextField}} ?? false)}}
+    func elementVisible(_ selector:String)async throws->Bool{
+        let quoted=String(data:try JSONSerialization.data(withJSONObject:[selector]),encoding:.utf8)!
+        return (try await evaluate(controller.workspace,"(()=>{const e=document.querySelector(\(quoted)[0]);if(!e||e.closest('[hidden]'))return false;const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(e).visibility!=='hidden'})()")) as? Bool==true
+    }
+    func clickPublicButton(_ title:String,scope:String)async throws{
+        let values=String(data:try JSONSerialization.data(withJSONObject:[scope+" button",title]),encoding:.utf8)!
+        let expression="Array.from(document.querySelectorAll(\(values)[0])).find(e=>e.textContent.trim()===\(values)[1])"
+        try await wait("visible enabled public control: "+title){
+            (try? await self.evaluate(self.controller.workspace,"(()=>{const e=\(expression);if(!e||e.closest('[hidden]'))return false;const r=e.getBoundingClientRect();return !e.disabled&&r.width>0&&r.height>0})()")) as? Bool==true
+        }
+        try await clickElement(expression)
+    }
     func bridge(_ method:String,_ params:[String:Any]=[:])async throws->Any{
         let identifier="__rpc"+UUID().uuidString.replacingOccurrences(of:"-",with:"")
         let data=try JSONSerialization.data(withJSONObject:["method":method,"params":params]),json=String(data:data,encoding:.utf8)!
@@ -20,7 +32,7 @@ extension IntegrationVerifier {
     }
     func fillPublicField(_ label:String,_ value:String)async throws{
         let quoted=String(data:try JSONSerialization.data(withJSONObject:[label]),encoding:.utf8)!
-        try await clickElement("Array.from(document.querySelectorAll('label.field')).find(e=>e.querySelector('span')?.textContent===\(quoted)[0]).querySelector('input,textarea')")
+        try await clickElement("Array.from(document.querySelectorAll('label.field')).find(e=>!e.closest('[hidden]')&&e.getBoundingClientRect().height>0&&e.querySelector('span')?.textContent===\(quoted)[0]).querySelector('input,textarea')")
         NSApp.sendAction(NSSelectorFromString("selectAll:"),to:nil,from:nil);type(value);await pause()
     }
     func completedJob(_ id:String)async throws->[String:Any]{
@@ -84,23 +96,24 @@ extension IntegrationVerifier {
             try? Data((cleanupDone ? "true":"false").utf8).write(to:output.appendingPathComponent("keychain-cleanup.txt"))
         }
         _=try await evaluate(controller.workspace,"window.__liveJobs={};window.__acceptanceHTTP=[];window.maviso.on('job.updated',x=>window.__liveJobs[x.jobId]=x);window.maviso.on('acceptance.http',x=>window.__acceptanceHTTP.push(x));void 0")
-        if (try await evaluate(controller.workspace,"!!document.querySelector('[data-testid=model-settings]')")) as? Bool != true{clickNative(try nativeButton("settings"));await pause()}
-        try await clickElement("Array.from(document.querySelectorAll('button')).find(e=>e.textContent.trim()==='添加连接')")
+        if !(try await elementVisible(".settings-container [data-testid=model-settings]")){clickNative(try nativeButton("settings"))}
+        try await wait("native model settings visibly opened"){(try? await self.elementVisible(".settings-container [data-testid=model-settings]"))==true}
+        try await clickPublicButton("添加连接",scope:".settings-container:not([hidden])")
         try await fillPublicField("配置名称","Native acceptance (temporary)")
         try await fillPublicField("Base URL",origin)
         try await fillPublicField("模型 ID","deepseek-flash")
         // Only public form controls are populated here. The secret never enters a DOM,
         // JavaScript argument, clipboard, screenshot, command line, or worker environment.
-        _=try await evaluate(controller.workspace,"(()=>{const s=Array.from(document.querySelectorAll('label.field')).find(e=>e.querySelector('span')?.textContent==='服务商').querySelector('select');s.value='deepseek';s.dispatchEvent(new Event('change',{bubbles:true}));})();void 0")
-        try await clickElement("document.querySelector('details.advanced summary')")
+        _=try await evaluate(controller.workspace,"(()=>{const s=Array.from(document.querySelectorAll('.settings-container:not([hidden]) label.field')).find(e=>e.querySelector('span')?.textContent==='服务商').querySelector('select');s.value='deepseek';s.dispatchEvent(new Event('change',{bubbles:true}));})();void 0")
+        try await clickElement("document.querySelector('.settings-container:not([hidden]) details.advanced summary')")
         try await fillPublicField("超时（秒）","60")
         try await fillPublicField("最大输出 tokens","256")
-        _=try await evaluate(controller.workspace,"(()=>{const s=Array.from(document.querySelectorAll('label.field')).find(e=>e.querySelector('span')?.textContent==='思考参数').querySelector('select');s.value='disabled';s.dispatchEvent(new Event('change',{bubbles:true}));})();void 0")
-        try await clickElement("Array.from(document.querySelectorAll('button')).find(e=>e.textContent.trim()==='保存连接')")
-        try await wait("public connection saved"){(try? await self.evaluate(self.controller.workspace,"document.body.innerText.includes('已保存配置')")) as? Bool==true}
+        _=try await evaluate(controller.workspace,"(()=>{const s=Array.from(document.querySelectorAll('.settings-container:not([hidden]) label.field')).find(e=>e.querySelector('span')?.textContent==='思考参数').querySelector('select');s.value='disabled';s.dispatchEvent(new Event('change',{bubbles:true}));})();void 0")
+        try await clickPublicButton("保存连接",scope:".settings-container:not([hidden])")
+        try await wait("public connection saved"){(try? await self.evaluate(self.controller.workspace,"document.querySelector('.settings-container:not([hidden])')?.innerText.includes('已保存配置')===true")) as? Bool==true}
         let modelState=try await bridge("models.list") as! [String:Any],connections=modelState["connections"] as! [[String:Any]]
         guard let config=connections.first,let connectionID=config["id"] as? String,config["credentialOrigin"] as? String==origin,config["provider"] as? String=="deepseek",config["maxOutputTokens"] as? Int==256 else{throw HostError.invalid("Live acceptance public configuration did not match bounded official recipient")}
-        try await clickElement("Array.from(document.querySelectorAll('button')).find(e=>e.textContent.trim()==='在安全窗口中设置')")
+        try await clickPublicButton("在安全窗口中设置",scope:".settings-container:not([hidden])")
         try await wait("actual native secure text field"){self.secureSheetVisible()}
         guard let sheet=NSApp.windows.first(where:{$0.isVisible && ($0.contentView.map{self.descendants($0).contains{$0 is NSSecureTextField}} ?? false)}),let content=sheet.contentView,let field=descendants(content).compactMap({$0 as? NSSecureTextField}).first,let save=descendants(content).compactMap({$0 as? NSButton}).first(where:{$0.title=="保存到钥匙串"}) else{throw HostError.unavailable("Native credential sheet missing")}
         field.stringValue=secret;save.performClick(nil)
@@ -108,17 +121,18 @@ extension IntegrationVerifier {
         let status=try await bridge("models.credential",["connectionId":connectionID,"action":"status"]) as? [String:String]
         record("credential travels only through native secure field and temporary Keychain",status?["status"]=="set")
         guard status?["status"]=="set" else{throw HostError.unavailable("Native credential was not stored")}
-        try await clickElement("Array.from(document.querySelectorAll('button')).find(e=>e.textContent.trim()==='验证能力')")
+        try await clickPublicButton("验证能力",scope:".settings-container:not([hidden])")
         let capabilityJob=try await latestJob("model.check"),capabilities=capabilityJob["result"] as? [String:Any] ?? [:]
         for name in ["authentication","text","structuredOutput","image"]{let result=capabilities[name] as? [String:Any] ?? [:];record("live official capability "+name,result["status"] as? String=="verified",result["status"] as? String ?? "missing")}
         guard capabilityJob["status"] as? String=="succeeded",(capabilities["authentication"] as? [String:Any])?["status"] as? String=="verified" else{throw HostError.unavailable("Live official capability gate failed; remaining paid calls skipped")}
         try await capture("live-model-capabilities")
-        clickNative(try nativeButton("settings"));await pause()
+        clickNative(try nativeButton("settings"))
+        try await wait("native workspace visibly restored after settings"){(try? await self.elementVisible(".workspace-grid"))==true}
         try await clickElement("document.querySelector('[aria-label=\"新增工作页\"]')")
         try await clickElement("Array.from(document.querySelectorAll('.popover-menu button')).find(e=>e.textContent.includes('新对话'))")
-        try await clickElement("document.querySelector('textarea[aria-label=\"聊天草稿\"]')")
+        try await clickElement("document.querySelector('.right-panel:not([hidden]) textarea[aria-label=\"聊天草稿\"]')")
         type("In one short sentence, explain why this section keeps source and analysis separate. Do not invent facts.")
-        try await clickElement("Array.from(document.querySelectorAll('.chat-compose button')).find(e=>e.textContent.trim()==='发送')")
+        try await clickElement("Array.from(document.querySelectorAll('.right-panel:not([hidden]) .chat-compose button')).find(e=>e.textContent.trim()==='发送')")
         let chat=try await latestJob("chat")
         record("live scoped chat through actual UI",chat["status"] as? String=="succeeded")
         try await capture("live-scoped-chat")
