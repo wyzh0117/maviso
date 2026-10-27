@@ -68,9 +68,13 @@ Task 4 still owes a complete user-driven multiline quote end-to-end acceptance r
 
 `TaskLauncher`, `AuthorizedFileAccess` and `CredentialStore` are narrow interfaces, deliberately unimplemented here. Later work may use a bundled Node process with stdio, explicit user-selected file references and Keychain. No listener/control server or arbitrary executable bridge is part of this app. The loopback Python static fixture server is started only by test shell scripts and serves public synthetic HTML.
 
-## Verification status at handoff
+## Verified Task 0 baseline
 
-On the Linux authoring host: 7 Node behavioral tests passed, all JavaScript syntax checks passed, and shell syntax checks passed. Their tests were written first and observed failing before implementation. Swift boundary tests and native runtime tests were authored before their corresponding native implementation, but **could not be executed red or green here because Swift/AppKit/macOS are unavailable**. No compiled, runtime or native screenshot success is claimed until the CI artifacts establish it. Update this paragraph with the actual run URL/results after CI, preserving failures and recovery evidence.
+[Native CI run 40470707781](https://github.com/wyzh0117/maviso/actions/runs/40470707781), commit `a9c0341d00e33471478d8738b4b61dfac18d0aac`, passed on macOS 26.6.2 (25G83), Xcode 26.6 (17F113), macOS SDK 26.5, Swift 6.3.3, arm64. Six Swift boundary tests passed; the actual native baseline passed 31 checks with 6 PNGs, and the real Reduce Transparency run passed 32 checks with 7 PNGs. The screenshots were visually inspected: original logo/clear text, visible native top material, correctly bounded editor, aligned browser at 1.15 zoom, and readable reduced-transparency UI. Content baseline is 1440×900; PNG is 1440×932 including native titlebar. Native keyboard input, native click focus-return and independent wheel scrolling are exercised; they are not DOM text/scroll replacements.
+
+Evidence: `artifacts/native-task0-verified/artifacts/native/`, including `results.json`, `reduced-transparency/results.json`, logs and PNGs. Artifact ZIP SHA-256: `ba78e4443123c12d2f7ee59dfc0fd8185811df5e5fafe81c6b9548dc152ba6bd`. Earlier failed runs remain separately retained. This validates the minimal architecture, **not** the full application or Task 4's user-driven multiline quote suite. Full native service integration is in progress and must receive its own tests.
+
+Linux authoring tests currently cover selection, preference restoration and fixture lifecycle; native code still requires macOS CI. Tests were authored before new native implementations, but the unavailable Linux Swift/AppKit runtime prevented local red/green execution. Actual CI results, not syntax inspection, determine native completion.
 
 ## Official API references
 

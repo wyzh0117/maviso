@@ -1,0 +1,51 @@
+import XCTest
+@testable import MavisoNative
+
+final class IntegrationBoundaryTests:XCTestCase {
+    func temporaryRoot() throws -> URL {let r=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString);try FileManager.default.createDirectory(at:r,withIntermediateDirectories:true);return r}
+    func testFileGrantDoesNotGrantParentOrUnknownRefs() throws {
+        let root=try temporaryRoot();defer{try? FileManager.default.removeItem(at:root)}
+        let file=root.appendingPathComponent("draft.txt");try Data("hello".utf8).write(to:file)
+        let grants=FileGrantRegistry();let ref=try grants.grant(file)
+        XCTAssertEqual(try grants.resolve(ref),file)
+        XCTAssertThrowsError(try grants.list(ref))
+        XCTAssertThrowsError(try grants.resolve("unknown"))
+    }
+    func testDirectoryListsUnsupportedFilesButRejectsEscapingSymlinks() throws {
+        let root=try temporaryRoot(),outside=try temporaryRoot();defer{try? FileManager.default.removeItem(at:root);try? FileManager.default.removeItem(at:outside)}
+        try Data("unknown".utf8).write(to:root.appendingPathComponent("keep.xyz"))
+        try Data("private".utf8).write(to:outside.appendingPathComponent("private.txt"))
+        try FileManager.default.createSymbolicLink(at:root.appendingPathComponent("escape.txt"),withDestinationURL:outside.appendingPathComponent("private.txt"))
+        let registry=FileGrantRegistry();let ref=try registry.grant(root);let listing=try registry.list(ref)
+        let entries=listing["entries"] as! [[String:Any]]
+        XCTAssertEqual(Set(entries.compactMap{$0["name"] as? String}),Set(["keep.xyz","escape.txt"]))
+        XCTAssertFalse(entries.first{$0["name"] as? String == "keep.xyz"}!["supported"] as! Bool)
+        let escape=entries.first{$0["name"] as? String == "escape.txt"}!["ref"] as! String
+        XCTAssertThrowsError(try registry.resolve(escape))
+    }
+    func testMediaSchemeCannotReadScriptsCrossRootOrEncodedTraversal() throws {
+        let root=try temporaryRoot();defer{try? FileManager.default.removeItem(at:root)}
+        try Data([137,80,78,71]).write(to:root.appendingPathComponent("photo.png"))
+        try Data("<script>bad()</script>".utf8).write(to:root.appendingPathComponent("active.html"))
+        let resolver=DocumentAssetRegistry(dataRoot:root);try resolver.register(documentRef:"doc-1",root:root)
+        XCTAssertEqual(try resolver.resolve(URL(string:"maviso-file://doc-1/photo.png")!).lastPathComponent,"photo.png")
+        for text in ["maviso-file://doc-1/active.html","maviso-file://doc-1/%2e%2e/photo.png","maviso-file://unknown/photo.png","maviso-file://doc-1/%2fetc/passwd","maviso-file://user@doc-1/photo.png"] {XCTAssertThrowsError(try resolver.resolve(URL(string:text)!))}
+        XCTAssertThrowsError(try resolver.register(documentRef:"escape",root:URL(fileURLWithPath:"/etc")))
+    }
+    func testModelPublicConfigurationBindsCredentialOriginAndRejectsSecrets() throws {
+        var config:[String:Any]=["id":"sample","name":"Test","provider":"openai-compatible","protocol":"openai","baseURL":"https://example.com/v1/","model":"test-model","credentialOrigin":"https://evil.example","timeoutMs":60000,"maxOutputTokens":4096]
+        let safe=try ModelConfigurationPolicy.validate(config)
+        XCTAssertEqual(safe["credentialOrigin"] as? String,"https://example.com")
+        config["apiKey"]="never-serialize";XCTAssertThrowsError(try ModelConfigurationPolicy.validate(config));config.removeValue(forKey:"apiKey")
+        config["baseURL"]="http://example.com";XCTAssertThrowsError(try ModelConfigurationPolicy.validate(config))
+        config["baseURL"]="https://u:p@example.com";XCTAssertThrowsError(try ModelConfigurationPolicy.validate(config))
+    }
+    func testJSONLinesAcceptsSplitUTF8AndRejectsOversizedFrames() throws {
+        var decoder=JSONLineDecoder(limit:100)
+        XCTAssertTrue(try decoder.append(Data("{\"text\":\"你".utf8).dropLast()).isEmpty)
+        let tail=Data("{\"text\":\"你".utf8).suffix(1)+Data("好\"}\n".utf8)
+        let lines=try decoder.append(tail)
+        XCTAssertEqual(lines.count,1);XCTAssertEqual(lines[0]["text"] as? String,"你好")
+        XCTAssertThrowsError(try decoder.append(Data(repeating:65,count:101)))
+    }
+}
