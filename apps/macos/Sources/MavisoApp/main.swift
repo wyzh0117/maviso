@@ -3,6 +3,9 @@ import MavisoNative
 final class AppDelegate:NSObject,NSApplicationDelegate {
     var controller:WorkspaceWindowController?
     func applicationDidFinishLaunching(_ notification:Notification) {
+        if !NativeResources.isProofBundle && !FileManager.default.fileExists(atPath:NativeResources.workspace.appendingPathComponent("index.html").path){
+            let alert=NSAlert();alert.messageText="Maviso 应用包不完整";alert.informativeText="缺少受信任工作区。请重新构建完整应用；不会用架构验证页面替代产品。";alert.runModal();NSApp.terminate(nil);return
+        }
         let main=NSMenu();let item=NSMenuItem();main.addItem(item)
         let appMenu=NSMenu();appMenu.addItem(withTitle:"退出 Maviso",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q");item.submenu=appMenu
         let editItem=NSMenuItem(title:"编辑",action:nil,keyEquivalent:"");main.addItem(editItem)
@@ -11,6 +14,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         editItem.submenu=edit;NSApp.mainMenu=main
         controller=WorkspaceWindowController();controller?.present()
     }
+    func applicationWillTerminate(_ notification:Notification){controller?.shutdown()}
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{true}
 }
 let app=NSApplication.shared

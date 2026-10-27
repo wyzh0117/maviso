@@ -84,3 +84,13 @@ Linux authoring tests currently cover selection, preference restoration and fixt
 - [Apple: WKContentWorld](https://developer.apple.com/documentation/webkit/wkcontentworld)
 
 Original logo SHA-256: `ba5c8163092d5d3eb8865bb4437e14b9bd0497a0af4e38b030649eab59ae923d`; the image pixels were inspected before copying, and its transparency and aspect ratio are preserved.
+
+## Full product packaging (separate from architecture proof)
+
+- `npm ci && npm run build` creates `dist/workspace` and `dist/worker/worker.cjs`.
+- On macOS 26 arm64, `bash scripts/package-runtime.sh` must finish its actual runtime smoke gate, or restore that exact successful runtime archive with executable modes intact.
+- `bash scripts/native-build.sh --full` refuses missing UI/worker/tools or failed runtime evidence. It produces `dist/Maviso.app` and a mode-preserving `dist/Maviso-macos26-arm64.zip`.
+- `bash scripts/native-test.sh` deliberately builds `--proof-only`; that output is named `MavisoProof.app` / `MavisoProof-macos26-arm64.zip`. It is not the full product. A product bundle never silently substitutes the proof HTML.
+- The full app contains the PDFKit CLI and all private worker/runtime resources. Upstream LibreOffice nested signatures are verified and preserved; the app is ad-hoc signed, not Developer ID signed or notarized.
+- Native global controls reside inside `NSGlassEffectView`, emitting `host.action`; `host.state` updates their state without giving web content arbitrary native controls. Relative original resources use scoped `files.openResource`, never an absolute-path bridge.
+- Dialogs cancel after nine minutes; worker RPC deadlines terminate the worker after fifteen minutes. Stateful JS promises wait for that authoritative native completion rather than reporting an early failure followed by a late save/import.

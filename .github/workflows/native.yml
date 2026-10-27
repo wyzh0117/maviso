@@ -27,5 +27,5 @@ jobs:
           name: native-macos26-evidence
           path: |
             artifacts/native/
-            dist/Maviso.app/
+            dist/MavisoProof-macos26-arm64.zip
           if-no-files-found: warn

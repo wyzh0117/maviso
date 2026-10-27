@@ -6,6 +6,7 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
     public var browser:BrowserHost { browsers[activeTabID]! }
     private var browsers:[String:BrowserHost]=[:]
     private var activeTabID="proof"
+    private let productMode:Bool
     private let services:NativeHostServices?
     private let serviceError:String?
     private let mediaHandler:DocumentMediaHandler?
@@ -22,6 +23,7 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
     private let schemeHandler:BundledSchemeHandler
     public init(workspaceRoot:URL=NativeResources.workspace,browserConfiguration:WKWebViewConfiguration=WKWebViewConfiguration()) {
         let proof=workspaceRoot.standardizedFileURL==NativeResources.root.appendingPathComponent("Web").standardizedFileURL
+        productMode = !proof
         var service:NativeHostServices?,failure:String?
         if !proof{do{service=try NativeHostServices()}catch{failure=error.localizedDescription}}
         services=service;serviceError=failure
@@ -56,6 +58,8 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
             config.userContentController.addUserScript(WKUserScript(source:bootstrap,injectionTime:.atDocumentStart,forMainFrameOnly:true))
         }
         configureBrowser(browser,id:"proof")
+        glassHeader.configureProductControls(productMode)
+        glassHeader.onAction={ [weak self] action in self?.emit("host.action",payload:["action":action]) }
         services?.window=window
         services?.onEvent={ [weak self] type,payload in self?.emit(type,payload:payload) }
         glassHeader.onThemeChange={ [weak self] value in self?.setTheme(value) }
@@ -107,13 +111,18 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         switch request.method {
         case "host.ready","host.capabilities":
             ready=true
-            var result:[String:Any]=["native":true,"nativeGlass":true,"theme":theme,"minimumMacOS":"26.0","browserIsolation":"separate-webview-and-content-world","fileAccess":services != nil,"taskLauncher":false,"keychain":services != nil,"reducedTransparency":glassHeader.isReducedTransparency]
+            var result:[String:Any]=["native":true,"nativeHeader":productMode,"nativeGlass":true,"theme":theme,"minimumMacOS":"26.0","browserIsolation":"separate-webview-and-content-world","fileAccess":services != nil,"taskLauncher":false,"keychain":services != nil,"reducedTransparency":glassHeader.isReducedTransparency]
             if let serviceError{result["serviceError"]=serviceError}
             if let services{
                 do{let initialized=try await services.initialize();result["recovery"]=initialized["recovery"] ?? [];result["taskLauncher"]=true}
                 catch{result["serviceError"]=error.localizedDescription;result["recovery"]=[]}
             }
             return result
+        case "host.state":
+            let p=request.params
+            guard let title=p["title"] as? String,title.count<=1000,let stage=p["stage"] as? String,["organize","generate"].contains(stage),let dirty=p["dirty"] as? Bool,let settings=p["settings"] as? Bool,let canSave=p["canSave"] as? Bool,let canGenerate=p["canGenerate"] as? Bool else{throw HostError.invalid("Invalid native header state")}
+            window?.title=title.isEmpty ? "满视 Maviso":title+" — 满视 Maviso";window?.isDocumentEdited=dirty
+            glassHeader.applyState(title:title,stage:stage,dirty:dirty,settings:settings,canSave:canSave,canGenerate:canGenerate);return ["applied":true]
         case "theme.set":
             guard let theme=request.params["theme"] as? String,["light","dark"].contains(theme) else{throw HostError.invalid("Only Light and Dark themes are supported")}
             setTheme(theme);return ["theme":theme]

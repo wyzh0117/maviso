@@ -1,26 +1,51 @@
 #!/bin/bash
 set -euo pipefail
 if [[ "$(uname -s)" != Darwin ]]; then echo 'Native build requires macOS 26+ and an Xcode 26+ SDK; no native verification was run.' >&2; exit 78; fi
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)";cd "$ROOT"
 [[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ]] || { echo 'macOS 26+ is required.' >&2; exit 78; }
+MODE="${1:---full}"
+[[ "$MODE" == --full || "$MODE" == --proof-only ]] || { echo 'Usage: native-build.sh [--full|--proof-only]' >&2;exit 64; }
+if [[ "$MODE" == --full ]];then
+ source scripts/native-package-policy.sh;require_full_native_inputs "$ROOT"
+ [[ "$(uname -m)" == arm64 ]] || { echo 'Complete bundled runtime is macOS arm64 only.' >&2;exit 78; }
+ codesign --verify --deep --strict dist/runtime/LibreOffice.app
+fi
 CONFIGURATION="${CONFIGURATION:-debug}"
 swift build --package-path apps/macos --configuration "$CONFIGURATION"
 BIN="$(swift build --package-path apps/macos --configuration "$CONFIGURATION" --show-bin-path)"
 mkdir -p dist
-for NAME in Maviso MavisoSelfTest; do
+for EXECUTABLE in Maviso MavisoSelfTest; do
+ NAME="$EXECUTABLE";PROOF=true
+ if [[ "$EXECUTABLE" == Maviso ]];then
+  if [[ "$MODE" == --full ]];then PROOF=false;else NAME=MavisoProof;fi
+ fi
  APP="dist/$NAME.app"
- mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
- cp "$BIN/$NAME" "$APP/Contents/MacOS/$NAME"
- rm -rf "$APP/Contents/Resources/NativeResources"
+ # Recreate only this named build output: stale UI/runtime cannot survive a rebuild.
+ rm -rf "$APP";mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Helpers"
+ cp "$BIN/$EXECUTABLE" "$APP/Contents/MacOS/$EXECUTABLE"
  cp -R apps/macos/Sources/MavisoNative/Resources "$APP/Contents/Resources/NativeResources"
- rm -rf "$APP/Contents/Resources/Workspace"
- if [[ "$NAME" == Maviso && -f apps/workspace/dist/index.html ]]; then
-  cp -R apps/workspace/dist "$APP/Contents/Resources/Workspace"
+ cp "$BIN/MavisoRenderPDF" "$APP/Contents/Resources/Helpers/MavisoRenderPDF"
+ codesign --force --sign - "$APP/Contents/Resources/Helpers/MavisoRenderPDF"
+ if [[ "$PROOF" == false ]];then
+  ditto dist/workspace "$APP/Contents/Resources/Workspace"
+  ditto dist/worker "$APP/Contents/Resources/Worker"
+  ditto dist/runtime "$APP/Contents/Resources/Runtime"
+  if [[ -d dist/notices ]];then ditto dist/notices "$APP/Contents/Resources/Notices";fi
+  # Preserve upstream LibreOffice nested signatures. Never codesign --deep --force.
+  for TOOL in node/bin/node bin/ffmpeg bin/ffprobe bin/yt-dlp;do
+   FILE="$APP/Contents/Resources/Runtime/$TOOL"
+   if ! codesign --verify "$FILE" 2>/dev/null;then codesign --sign - "$FILE";fi
+  done
+  codesign --verify --deep --strict "$APP/Contents/Resources/Runtime/LibreOffice.app"
  fi
  cat > "$APP/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>$NAME</string><key>CFBundleIdentifier</key><string>app.maviso.$NAME</string><key>CFBundleName</key><string>$NAME</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>0.1.0</string><key>CFBundleVersion</key><string>1</string><key>LSMinimumSystemVersion</key><string>26.0</string><key>NSHighResolutionCapable</key><true/><key>NSPrincipalClass</key><string>NSApplication</string></dict></plist>
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>$EXECUTABLE</string><key>CFBundleIdentifier</key><string>app.maviso.$NAME</string><key>CFBundleName</key><string>$NAME</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>0.1.0</string><key>CFBundleVersion</key><string>1</string><key>LSMinimumSystemVersion</key><string>26.0</string><key>NSHighResolutionCapable</key><true/><key>MavisoProofOnly</key><$PROOF/><key>NSPrincipalClass</key><string>NSApplication</string></dict></plist>
 PLIST
- codesign --force --deep --sign - "$APP"
+ { sw_vers;uname -m;xcodebuild -version;xcrun --sdk macosx --show-sdk-version;swift --version; } > "$APP/Contents/Resources/build-toolchain.txt"
+ codesign --force --sign - "$APP"
+ codesign --verify --strict "$APP"
+ # Archives preserve executable modes; raw Actions artifact uploads do not.
+ rm -f "dist/$NAME-macos26-arm64.zip"
+ ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/$NAME-macos26-arm64.zip"
 done
-echo "Built $ROOT/dist/Maviso.app (local ad-hoc signature; not notarized)."
+echo "Built $MODE macOS application archive (local ad-hoc signature; not notarized)."

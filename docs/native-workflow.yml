@@ -1,0 +1,25 @@
+# Parent integrates into .github/workflows/native.yml after review.
+name: Native macOS 26 proof
+on:
+  workflow_dispatch:
+  push:
+    paths: ['apps/macos/**', 'tests/native/**', 'scripts/native-*.sh', '.github/workflows/native.yml']
+jobs:
+  native:
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record actual toolchain, build and exercise real AppKit runtime
+        run: bash scripts/native-ci.sh
+      - name: Upload evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-macos26-evidence
+          path: |
+            artifacts/native/
+            dist/MavisoProof-macos26-arm64.zip
+          if-no-files-found: warn

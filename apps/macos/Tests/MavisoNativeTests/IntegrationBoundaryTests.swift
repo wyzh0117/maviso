@@ -32,6 +32,15 @@ final class IntegrationBoundaryTests:XCTestCase {
         for text in ["maviso-file://doc-1/active.html","maviso-file://doc-1/%2e%2e/photo.png","maviso-file://unknown/photo.png","maviso-file://doc-1/%2fetc/passwd","maviso-file://user@doc-1/photo.png"] {XCTAssertThrowsError(try resolver.resolve(URL(string:text)!))}
         XCTAssertThrowsError(try resolver.register(documentRef:"escape",root:URL(fileURLWithPath:"/etc")))
     }
+    func testExternalResourceOpenIsScopedAndCannotRunPrograms() throws {
+        let root=try temporaryRoot();defer{try? FileManager.default.removeItem(at:root)}
+        for name in ["original.docx","preview.pdf","active.html","script.sh"]{try Data("synthetic".utf8).write(to:root.appendingPathComponent(name))}
+        let registry=DocumentAssetRegistry(dataRoot:root);try registry.register(documentRef:"doc",root:root)
+        XCTAssertEqual(try registry.resolveForExternal(documentRef:"doc",path:"original.docx").lastPathComponent,"original.docx")
+        XCTAssertEqual(try registry.resolveForExternal(documentRef:"doc",path:"preview.pdf").lastPathComponent,"preview.pdf")
+        for path in ["script.sh","../outside.pdf","/etc/passwd","https://example.com/a.pdf"]{XCTAssertThrowsError(try registry.resolveForExternal(documentRef:"doc",path:path))}
+        XCTAssertThrowsError(try registry.resolveForExternal(documentRef:"unknown",path:"preview.pdf"))
+    }
     func testModelPublicConfigurationBindsCredentialOriginAndRejectsSecrets() throws {
         var config:[String:Any]=["id":"sample","name":"Test","provider":"openai-compatible","protocol":"openai","baseURL":"https://example.com/v1/","model":"test-model","credentialOrigin":"https://evil.example","timeoutMs":60000,"maxOutputTokens":4096]
         let safe=try ModelConfigurationPolicy.validate(config)

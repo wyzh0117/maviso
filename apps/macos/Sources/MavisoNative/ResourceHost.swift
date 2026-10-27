@@ -8,9 +8,10 @@ public enum NativeResources {
         if FileManager.default.fileExists(atPath:bundled.path) { return bundled }
         return Bundle.module.url(forResource:"Resources",withExtension:nil)!
     }
+    public static var isProofBundle:Bool{Bundle.main.object(forInfoDictionaryKey:"MavisoProofOnly") as? Bool==true}
     public static var workspace: URL {
         let bundled=Bundle.main.resourceURL!.appendingPathComponent("Workspace")
-        return FileManager.default.fileExists(atPath:bundled.appendingPathComponent("index.html").path) ? bundled : root.appendingPathComponent("Web")
+        return isProofBundle ? root.appendingPathComponent("Web"):bundled
     }
 }
 

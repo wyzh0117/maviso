@@ -40,7 +40,7 @@ import CryptoKit
         try assets.register(documentRef:ref,root:URL(fileURLWithPath:root));return result
     }
     public func handle(_ method:String,params p:[String:Any])async throws->Any{
-        let panelMethods:Set<String>=["document.open","document.save","files.chooseDirectory","files.open","media.import","outputs.save","models.save","models.credential"]
+        let panelMethods:Set<String>=["document.open","document.save","files.chooseDirectory","files.open","files.openResource","media.import","outputs.save","models.save","models.credential"]
         let interactive=panelMethods.contains(method)
         if interactive{guard !panelBusy else{throw HostError.unavailable("请先完成或取消当前原生窗口")};panelBusy=true}
         defer{if interactive{panelBusy=false}}
@@ -82,6 +82,9 @@ import CryptoKit
                 guard await NativeDialogs.alert(window:window,title:"在系统中打开可执行文件？",message:FileGrantRegistry.label(file)+"\n此操作可能运行代码。仅继续打开你信任的文件。",confirm:"打开") != nil else{return NSNull()}
             }
             guard NSWorkspace.shared.open(file) else{throw HostError.unavailable("系统未能打开此文件")};return ["opened":true]
+        case "files.openResource":
+            let file=try assets.resolveForExternal(documentRef:string(p,"documentRef"),path:string(p,"path"))
+            guard NSWorkspace.shared.open(file) else{throw HostError.unavailable("系统未能打开此文档资源")};return ["opened":true]
         case "media.import":
             let ref=try string(p,"documentRef");guard let files=await NativeDialogs.chooseFiles(window:window,multiple:true) else{return NSNull()}
             for file in files{_=try grants.grant(file)};return try await call(method,["documentRef":ref,"inputPaths":files.map(\.path)])

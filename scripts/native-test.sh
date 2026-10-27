@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
 OUT="${NATIVE_ARTIFACTS:-$ROOT/artifacts/native}"
 mkdir -p "$OUT"
 swift test --package-path apps/macos 2>&1 | tee "$OUT/swift-tests.log"
-bash scripts/native-build.sh
+bash scripts/native-build.sh --proof-only
 if [[ "${NATIVE_FIXTURE_SERVER_EXTERNAL:-0}" != 1 ]]; then
  source "$ROOT/scripts/native-fixture-server.sh"
  trap stop_native_fixture_server EXIT
