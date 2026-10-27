@@ -33,6 +33,7 @@ export function Workspace(){
  useEffect(()=>on<{tabId:string;url?:string;title?:string;status?:'loading'|'loaded'|'failed';loading?:boolean;canGoBack?:boolean;canGoForward?:boolean}>('browser.state',p=>setTabs(ts=>ts.map(t=>t.kind==='browser'&&t.id===p.tabId?{...t,...p,draft:p.url??t.draft,error:p.status==='loaded'?undefined:t.error}:t))),[]);
  useEffect(()=>on<{tabId:string;message?:string;error?:string}>('browser.failed',p=>setTabs(ts=>ts.map(t=>t.kind==='browser'&&t.id===p.tabId?{...t,error:p.message??p.error??'网页载入失败'}:t))),[]);
  useEffect(()=>on<{message:string}>('host.error',p=>report(p.message)),[]);
+ useEffect(()=>on<{documentRef:string;message:string}>('document.recoveryFailed',p=>{if(p.documentRef===latest.current.saved?.documentRef)report(p.message)}),[report]);
  useEffect(()=>on<{requestId:string}>('host.closeRequested',payload=>{void(async()=>{
   if(closeRequest.current){await request('host.closeReady',{requestId:payload.requestId,approved:false}).catch(()=>{});return;}
   closeRequest.current=payload.requestId;let approved=false;

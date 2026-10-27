@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Security
 import MavisoNative
+import MavisoAcceptanceSupport
 
 extension IntegrationVerifier {
     func descendants(_ view:NSView)->[NSView]{[view]+view.subviews.flatMap{descendants($0)}}
@@ -30,6 +31,14 @@ extension IntegrationVerifier {
     func latestJob(_ kind:String)async throws->[String:Any]{
         try await wait("live "+kind+" job start"){(try? await self.evaluate(self.controller.workspace,"Object.values(window.__liveJobs||{}).some(x=>x.kind==='\(kind)')")) as? Bool==true}
         let id=try await evaluate(controller.workspace,"Object.values(window.__liveJobs).filter(x=>x.kind==='\(kind)').at(-1).jobId") as! String
+        return try await completedJob(id)
+    }
+    func actualHTTPCount()async throws->Int{(try await evaluate(controller.workspace,"Math.max(0,...(window.__acceptanceHTTP||[]).map(x=>x.count))")) as? Int ?? 0}
+    func sendVisibleChatAndWait()async throws->[String:Any]{
+        _=try await evaluate(controller.workspace,"window.__jobsBeforeSend=Object.keys(window.__liveJobs||{});void 0")
+        try await clickElement("Array.from(document.querySelectorAll('.right-panel:not([hidden]) .chat-compose button')).find(e=>e.textContent.trim()==='发送')")
+        try await wait("new actual UI chat job"){(try? await self.evaluate(self.controller.workspace,"Object.values(window.__liveJobs||{}).some(x=>x.kind==='chat'&&!window.__jobsBeforeSend.includes(x.jobId))")) as? Bool==true}
+        let id=try await evaluate(controller.workspace,"Object.values(window.__liveJobs).find(x=>x.kind==='chat'&&!window.__jobsBeforeSend.includes(x.jobId)).jobId") as! String
         return try await completedJob(id)
     }
     func syntheticReference(_ file:URL)throws{
@@ -93,22 +102,35 @@ extension IntegrationVerifier {
         let discovery=try await latestJob("discover")
         record("live discovery uses real search and bounded source fetch",discovery["status"] as? String=="succeeded")
         try await capture("live-discovery")
-        // Fixture preparation uses native-owned private worker authority over a fresh,
-        // synthetic test input. The generation request itself crosses the trusted UI bridge.
+        // The original public synthetic image enters through the real native picker
+        // and UI import action; the Brief selects its verified media ID in live state.
         let roots=try FileManager.default.contentsOfDirectory(at:privateRoot.appendingPathComponent("Documents"),includingPropertiesForKeys:nil)
-        guard let root=roots.first,let current=try snapshot(),let sections=current["sections"] as? [[String:Any]],let section=sections.last else{throw HostError.invalid("Missing synthetic document session")}
+        guard let root=roots.first else{throw HostError.invalid("Missing synthetic document session")}
         let documentRef=root.lastPathComponent,fixture=privateRoot.appendingPathComponent("public-synthetic-reference.png")
         try syntheticReference(fixture)
-        let imported=try await service.worker.request("media.import",params:["documentRef":documentRef,"inputPaths":[fixture.path]]) as! [String:Any]
-        guard let media=(imported["media"] as? [[String:Any]])?.first,media["state"] as? String=="verified",let mediaID=media["id"] as? String else{throw HostError.unavailable("Actual bundled decoder did not verify synthetic reference")}
-        var snapshot=current;snapshot["media"]=(current["media"] as? [[String:Any]] ?? [])+[media];snapshot["sources"]=(current["sources"] as? [[String:Any]] ?? [])+(imported["sources"] as? [[String:Any]] ?? [])
+        try await clickElement("Array.from(document.querySelectorAll('button')).find(e=>e.textContent.includes('导入本地媒体'))")
+        try await selectFileInNativePanel(fixture)
+        try await wait("actual UI image import verified",seconds:90){guard let current=try? self.snapshot(),let media=current["media"] as? [[String:Any]] else{return false};return media.contains{$0["kind"] as? String=="image" && $0["state"] as? String=="verified"}}
+        guard let current=try snapshot(),let sections=current["sections"] as? [[String:Any]],let section=sections.last,let media=(current["media"] as? [[String:Any]])?.first(where:{$0["kind"] as? String=="image" && $0["state"] as? String=="verified"}) else{throw HostError.invalid("Actual media import did not reach the document")}
         var planningConfig=config;planningConfig["maxOutputTokens"]=1024;_=try await bridge("models.save",["connection":planningConfig,"setDefault":true])
-        let required=(section["blocks"] as? [[String:Any]])?.first?["id"] as? String
-        let brief:[String:Any]=["format":"pptx","audience":"Software verification reviewers","takeaway":"Native isolation preserves source provenance","targetPages":1,"requiredBlockIds":required.map{[$0]} ?? [],"mustKeep":"Keep the actual selected paragraph unchanged","exclude":"Invented facts","visualDescription":"Use the supplied synthetic navy and pale cyan pixels as visual color inspiration. White background, readable dark text, one restrained page.","contentBalance":"text","referenceImageIds":[mediaID],"aspectRatio":"16:9","pageSize":"A4"]
-        let request:[String:Any]=["id":"live-"+UUID().uuidString.lowercased(),"connectionId":connectionID,"snapshot":snapshot,"brief":brief]
-        let generation=try await bridge("tasks.start",["kind":"generate","documentRef":documentRef,"input":request]) as! [String:Any]
-        let generated=try await completedJob(generation["jobId"] as! String)
-        record("live image-guided generation uses verified real pixels and native PDF preview",generated["status"] as? String=="succeeded",(generated["error"] as? [String:Any])?["code"] as? String ?? "")
+        let stage=controller.glassHeader.stageControl
+        click(stage.convert(NSPoint(x:stage.bounds.width*0.75,y:stage.bounds.midY),to:controller.window!.contentView!))
+        try await wait("actual generation Brief visible"){(try? await self.evaluate(self.controller.workspace,"document.querySelector('.brief-pane')?.getBoundingClientRect().height>0")) as? Bool==true}
+        try await fillPublicField("受众 · 必填","Software verification reviewers")
+        try await fillPublicField("希望记住的一句话 · 必填","Native isolation preserves source provenance")
+        try await fillPublicField("目标页数","1")
+        try await fillPublicField("必须保留","Keep the actual selected paragraph unchanged")
+        try await fillPublicField("不要出现","Invented facts")
+        try await fillPublicField("用一句话描述视觉","Use the selected synthetic navy and pale cyan pixels as visual color inspiration. White background, readable dark text, one restrained page.")
+        try await clickElement("Array.from(document.querySelectorAll('.brief-pane details')).find(e=>e.querySelector('summary')?.textContent.includes('必留内容块')).querySelector('summary')")
+        try await clickElement("Array.from(document.querySelectorAll('.brief-pane label.checkbox')).find(e=>e.textContent.includes('Native integration')).querySelector('input')")
+        try await clickElement("Array.from(document.querySelectorAll('.brief-pane details')).find(e=>e.querySelector('summary')?.textContent.includes('视觉参考图')).querySelector('summary')")
+        let title=String(data:try JSONSerialization.data(withJSONObject:[media["title"] as? String ?? ""]),encoding:.utf8)!
+        try await clickElement("Array.from(document.querySelectorAll('.brief-pane label.checkbox')).find(e=>e.textContent.includes(\(title)[0])).querySelector('input')")
+        try await capture("live-generation-brief-before-submit")
+        clickNative(try nativeButton("primary"))
+        let generated=try await latestJob("generate")
+        record("live actual Brief submission uses verified real pixels and native PDF preview",generated["status"] as? String=="succeeded",(generated["error"] as? [String:Any])?["code"] as? String ?? "")
         if let result=generated["result"] as? [String:Any]{
             let safe=try JSONSerialization.data(withJSONObject:result,options:[.prettyPrinted,.sortedKeys]);try safe.write(to:output.appendingPathComponent("live-generation-result.json"))
             for (index,path) in (result["previewPaths"] as? [String] ?? []).enumerated(){
@@ -122,18 +144,39 @@ extension IntegrationVerifier {
                 try Data(contentsOf:file).write(to:output.appendingPathComponent("live-generated.pptx"))
             }}
         }
+        if generated["status"] as? String=="succeeded"{
+            try await wait("actual generated page image displayed",seconds:30){(try? await self.evaluate(self.controller.workspace,"Array.from(document.querySelectorAll('.actual-preview')).some(i=>i.complete&&i.naturalWidth>0)")) as? Bool==true}
+            try await capture("live-generated-native-preview")
+        }
         _=try await bridge("models.save",["connection":config,"setDefault":true])
         let chatInput:[String:Any]=["connectionId":connectionID,"snapshot":current,"sectionId":section["id"]!,"scope":"section","prompt":"Count all integers from 1 to 10000 slowly, separated by spaces.","history":[]]
+        let cancellationBefore=try await actualHTTPCount()
         let cancelled=try await bridge("tasks.start",["kind":"chat","documentRef":documentRef,"input":chatInput]) as! [String:Any]
         let cancelledID=cancelled["jobId"] as! String;_=try await bridge("tasks.cancel",["jobId":cancelledID]);let cancelledResult=try await completedJob(cancelledID)
-        record("live task cancellation does not publish a completed result",cancelledResult["status"] as? String=="cancelled" && cancelledResult["result"]==nil)
+        let cancellationAfter=try await actualHTTPCount()
+        record("live configured task cancellation does not publish a result",cancelledResult["status"] as? String=="cancelled" && cancelledResult["result"]==nil,"\(cancellationAfter-cancellationBefore) actual HTTP requests before cancellation; zero means cancellation before provider dispatch")
         var invalid=config;invalid["model"]="maviso-invalid-model-for-acceptance";_=try await bridge("models.save",["connection":invalid,"setDefault":true])
-        let negative=try await bridge("tasks.start",["kind":"chat","documentRef":documentRef,"input":chatInput]) as! [String:Any],negativeResult=try await completedJob(negative["jobId"] as! String)
-        record("invalid live model is visibly failed, not a fake success",negativeResult["status"] as? String=="failed",(negativeResult["error"] as? [String:Any])?["code"] as? String ?? "")
+        click(stage.convert(NSPoint(x:stage.bounds.width*0.25,y:stage.bounds.midY),to:controller.window!.contentView!));await pause()
+        try await clickElement("Array.from(document.querySelectorAll('[role=tab]')).find(e=>e.textContent.includes('对话 1'))")
+        let negativePrompt="Reply with one short sentence about preserving provenance."
+        try await clickElement("document.querySelector('.right-panel:not([hidden]) textarea[aria-label=\"聊天草稿\"]')")
+        NSApp.sendAction(NSSelectorFromString("selectAll:"),to:nil,from:nil);type(negativePrompt)
+        let negativeBefore=try await actualHTTPCount(),negativeResult=try await sendVisibleChatAndWait(),negativeAfter=try await actualHTTPCount()
+        let providerRejected=AcceptanceEvidence.isInvalidModelRejection(job:negativeResult,before:negativeBefore,after:negativeAfter)
+        record("live invalid model receives actual provider 400/404 rejection",providerRejected,(negativeResult["error"] as? [String:Any])?["code"] as? String ?? "missing")
+        try await wait("actual Chat error card and retained draft"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('.right-panel:not([hidden]) .job-inline.failed')&&document.querySelector('.right-panel:not([hidden]) textarea')?.value.length>0")) as? Bool==true}
+        let retained=try await evaluate(controller.workspace,"document.querySelector('.right-panel:not([hidden]) textarea').value") as? String
+        record("live provider failure retains the exact Chat draft",providerRejected && retained==negativePrompt)
+        try await capture("live-invalid-model-visible-error")
+        // Never use a retry to turn budget/transport failures into provider-rejection evidence.
+        guard providerRejected else{throw HostError.unavailable("Invalid-model negative was not a newly observed provider rejection")}
         _=try await bridge("models.save",["connection":config,"setDefault":true])
+        let recovered=try await sendVisibleChatAndWait()
+        record("live corrected model retries the retained draft through actual UI",recovered["status"] as? String=="succeeded")
+        try await capture("live-model-error-recovered")
         let httpRaw=try await evaluate(controller.workspace,"JSON.stringify(window.__acceptanceHTTP)") as? String ?? "[]",http=try JSONSerialization.jsonObject(with:Data(httpRaw.utf8)) as? [[String:Any]] ?? []
         let maximum=http.compactMap{$0["count"] as? Int}.max() ?? 0
         record("actual official API HTTP budget never exceeds 16",maximum>0 && maximum<=16,"\(maximum) actual requests including retries")
-        return ["status":checks.filter{$0.name.hasPrefix("live ")}.allSatisfy(\.passed) ? "passed":"failed","http":http,"maximum":16,"credentialRecipient":origin,"temporaryCredentialService":credentialService,"scope":"capability + actual UI chat/discovery + bridge-directed image generation/cancel/negative model; no test credential in page context"]
+        return ["status":checks.filter{$0.name.hasPrefix("live ")}.allSatisfy(\.passed) ? "passed":"failed","http":http,"maximum":16,"credentialRecipient":origin,"temporaryCredentialService":credentialService,"scope":"capability + actual UI chat/discovery/Brief generation/provider failure and retry; cancellation is bridge-directed and labelled by observed HTTP count; no test credential in page context"]
     }
 }

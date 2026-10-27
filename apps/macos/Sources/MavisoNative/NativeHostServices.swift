@@ -11,6 +11,7 @@ import CryptoKit
     private let acceptancePolicy:[String:Any]?
     private var initialization:Task<[String:Any],Error>?
     private var knownDocuments=Set<String>()
+    private var unavailableDocuments=Set<String>(),discardedDocuments=Set<String>()
     private var saveTargets:[String:(url:URL,hash:String?)]=[:]
     private var panelBusy=false
     public var runtimeAvailable:Bool{
@@ -36,21 +37,36 @@ import CryptoKit
             // A worker process restart is not an application restart. Rehydrate only
             // previously opened native session IDs, never arbitrary renderer refs.
             // This does not replace the live UI draft or restore authority from disk.
+            unavailableDocuments.removeAll()
             for ref in knownDocuments.sorted(){
-                _=try await worker.request("document.recover",params:["documentRef":ref])
-                guard let privateRoot=try await worker.request("document.root",params:["documentRef":ref]) as? [String:String],let path=privateRoot["root"] else{throw HostError.invalid("恢复文档会话无效")}
-                try assets.register(documentRef:ref,root:URL(fileURLWithPath:path))
+                do{
+                    _=try await worker.request("document.recover",params:["documentRef":ref])
+                    guard let privateRoot=try await worker.request("document.root",params:["documentRef":ref]) as? [String:String],let path=privateRoot["root"] else{throw HostError.invalid("恢复文档会话无效")}
+                    try assets.register(documentRef:ref,root:URL(fileURLWithPath:path))
+                }catch{
+                    // An individual corrupt recovery is not a dead worker. Preserve
+                    // the live draft, fail that document explicitly, recover others.
+                    guard worker.isRunning else{throw error}
+                    if knownDocuments.contains(ref){unavailableDocuments.insert(ref);assets.unregister(documentRef:ref);onEvent?("document.recoveryFailed",["documentRef":ref,"message":"此文档的恢复文件不可用；当前编辑内容仍保留。请保留窗口，修复恢复文件后重试，不会把旧稿替换进当前编辑。"])}
+                }
             }
             return result
         }
         initialization=task
         do{return try await task.value}catch{initialization=nil;worker.stop();throw error}
     }
-    private func call(_ method:String,_ params:[String:Any])async throws->Any{_=try await initialize();return try await worker.request(method,params:params)}
+    private func call(_ method:String,_ params:[String:Any])async throws->Any{
+        _=try await initialize()
+        if let ref=params["documentRef"] as? String{
+            guard !discardedDocuments.contains(ref) || method=="document.discardRecovery" else{throw HostError.denied("此恢复稿已明确丢弃，旧会话不再可用")}
+            if unavailableDocuments.contains(ref) && method != "document.recover" && method != "document.discardRecovery"{throw WorkerFailure(code:"document_recovery_unavailable",message:"此文档会话未能恢复；当前编辑仍保留，本次操作没有成功保存。")}
+        }
+        return try await worker.request(method,params:params)
+    }
     private func string(_ params:[String:Any],_ name:String)throws->String{guard let value=params[name] as? String,!value.isEmpty,value.count<=512 else{throw HostError.invalid("缺少或无效的参数："+name)};return value}
     private func register(_ value:Any)async throws->[String:Any]{
         guard let result=value as? [String:Any],let ref=result["documentRef"] as? String,let privateRoot=try await worker.request("document.root",params:["documentRef":ref]) as? [String:String],let root=privateRoot["root"] else{throw HostError.invalid("文档会话无效")}
-        try assets.register(documentRef:ref,root:URL(fileURLWithPath:root));knownDocuments.insert(ref);return result
+        try assets.register(documentRef:ref,root:URL(fileURLWithPath:root));knownDocuments.insert(ref);unavailableDocuments.remove(ref);return result
     }
     public func handle(_ method:String,params p:[String:Any])async throws->Any{
         let panelMethods:Set<String>=["document.open","document.save","files.chooseDirectory","files.open","files.openResource","media.import","outputs.save","models.save","models.credential"]
@@ -72,7 +88,10 @@ import CryptoKit
             return result
         case "document.recover":return try await register(call(method,["documentRef":try string(p,"documentRef")]))
         case "document.checkpoint":guard let snapshot=p["snapshot"] as? [String:Any] else{throw HostError.invalid("缺少文档快照")};return try await call(method,["documentRef":try string(p,"documentRef"),"snapshot":snapshot])
-        case "document.discardRecovery":return try await call(method,["documentRef":try string(p,"documentRef")])
+        case "document.discardRecovery":
+            let ref=try string(p,"documentRef"),result=try await call(method,["documentRef":ref])
+            knownDocuments.remove(ref);unavailableDocuments.remove(ref);discardedDocuments.insert(ref);saveTargets.removeValue(forKey:ref);assets.unregister(documentRef:ref)
+            return result
         case "document.save":
             let ref=try string(p,"documentRef"),format=try string(p,"format")
             guard ["html","md"].contains(format),let snapshot=p["snapshot"] as? [String:Any] else{throw HostError.invalid("仅支持保存标准 HTML 或 Markdown")}

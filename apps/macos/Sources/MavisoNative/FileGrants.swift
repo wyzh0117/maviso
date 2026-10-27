@@ -49,6 +49,7 @@ public final class DocumentAssetRegistry {
               (try? actual.resourceValues(forKeys:[.isDirectoryKey]).isDirectory)==true else{throw HostError.denied("Invalid private document root")}
         roots[documentRef.lowercased()]=actual
     }
+    public func unregister(documentRef:String){roots.removeValue(forKey:documentRef.lowercased())}
     public func resolveForExternal(documentRef:String,path:String)throws->URL{
         guard let root=roots[documentRef.lowercased()],!path.isEmpty,!path.hasPrefix("/"),!path.contains("\\"),!path.contains("\0"),!path.contains(":"),!path.split(separator:"/",omittingEmptySubsequences:false).contains(where:{$0.isEmpty || $0=="." || $0==".."}) else{throw HostError.denied("Invalid document resource reference")}
         let file=root.appendingPathComponent(path).resolvingSymlinksInPath().standardizedFileURL

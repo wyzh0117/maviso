@@ -43,6 +43,11 @@ for(const nativeHeader of [false,true])test(`nativeHeader=${nativeHeader}: `+'wo
 
 
  
+ const beforeRecoveryFailure=window.document.querySelector('[data-testid="document-editor"]')!.innerHTML;
+ await ui.act(async()=>{emit('document.recoveryFailed',{documentRef:'doc-test',message:'恢复文件损坏；当前编辑内容仍保留，请另存后重试。'})});
+ assert.match(window.document.querySelector('.notice')!.textContent!,/恢复文件损坏/);
+ assert.equal(window.document.querySelector('[data-testid="document-editor"]')!.innerHTML,beforeRecoveryFailure,'worker recovery failure must not replace the live draft');
+
  const closingEditor=window.document.querySelectorAll('.editable')[1] as any;
  closingEditor.innerHTML='<p>最后一次输入必须先进入恢复稿</p>';
  Object.defineProperty(window.document,'activeElement',{value:{blur:()=>closingEditor.dispatchEvent(new window.Event('focusout',{bubbles:true}))},configurable:true});

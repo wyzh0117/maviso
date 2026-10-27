@@ -29,7 +29,12 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
     func configureDisplay(){let id=CGMainDisplayID();originalMode=CGDisplayCopyDisplayMode(id);if let mode=(CGDisplayCopyAllDisplayModes(id,nil) as? [CGDisplayMode])?.filter({$0.width>=1600 && $0.height>=1000}).sorted(by:{$0.width*$0.height<$1.width*$1.height}).first{_=CGDisplaySetDisplayMode(id,mode,nil)}}
     func mouse(_ type:NSEvent.EventType,at rootPoint:NSPoint){
         guard let window=controller.window,let root=window.contentView else{return};let point=root.convert(rootPoint,to:nil)
-        if let event=NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:type == .leftMouseDown || type == .leftMouseDragged ? 1:0){window.sendEvent(event)}
+        if let event=NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:type == .leftMouseDown || type == .leftMouseDragged ? 1:0){
+            // NSWindow.sendEvent ignores a manually constructed move when AppKit's
+            // physical-pointer tracking area has not changed. Route that native event
+            // to the actual hit-tested NSResponder, never synthesize a DOM event.
+            if type == .mouseMoved{root.hitTest(rootPoint)?.mouseMoved(with:event)}else{window.sendEvent(event)}
+        }
     }
     func click(_ point:NSPoint){mouse(.leftMouseDown,at:point);mouse(.leftMouseUp,at:point)}
     func clickNative(_ view:NSView){guard let root=controller.window?.contentView else{return};click(view.convert(NSPoint(x:view.bounds.midX,y:view.bounds.midY),to:root))}
@@ -107,6 +112,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             await pause(400)
             let pointerDiagnostic=try await evaluate(firstBrowser.webView,"JSON.stringify({events:window.__nativePointerEvents,text:getSelection()?.toString(),ranges:getSelection()?.rangeCount,rects:getSelection()?.rangeCount?Array.from(getSelection().getRangeAt(0).getClientRects()).map(r=>({x:r.x,y:r.y,width:r.width,height:r.height})):[]})") as? String ?? "missing"
             print("Native selection diagnostic: \(pointerDiagnostic); browserFrame=\(frame), hover=\(hover)")
+            record("native post-selection hover reaches a trusted DOM move with no button held",(try await evaluate(firstBrowser.webView,"(()=>{const e=window.__nativePointerEvents.at(-1);return e?.type==='mousemove'&&e.trusted===true&&e.buttons===0})()")) as? Bool==true)
             try await wait("native hover capture"){self.controller.browser.selection != nil}
             guard let selected=firstBrowser.selection,let text=selected["text"] as? String,let captured=selected["rects"] as? [[String:Double]] else{throw HostError.invalid("No native selection snapshot")}
             let exact=try await evaluate(firstBrowser.webView,"JSON.stringify(Array.from(window.getSelection().getRangeAt(0).getClientRects()).filter(r=>r.width>0&&r.height>0).map(r=>({x:r.x,y:r.y,width:r.width,height:r.height})))") as? String ?? "[]"
@@ -174,6 +180,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             record("recovery does not restore stale write authority",(try String(contentsOf:saved,encoding:.utf8))==external)
             try await clickElement("document.querySelectorAll('.doc-section')[1].querySelector('input')")
             try await capture("explicit-recovery-restored")
+            try await runImportChecks()
             if !preflight,let secret,!secret.isEmpty{liveGate=["status":"running","maximum":16];liveGate=try await runLiveModelGate(secret:secret,service:service,credentialService:credentialService)}
         }catch{if liveGate["status"] as? String=="running"{liveGate["status"]="failed"};record("integration runtime",false,error.localizedDescription);try? await capture("integration-failure-diagnostic")}
         controller?.shutdown()

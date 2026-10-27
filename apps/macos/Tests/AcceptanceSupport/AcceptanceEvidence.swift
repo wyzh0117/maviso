@@ -2,7 +2,8 @@ import Foundation
 /// Acceptance-only predicate; this target is not linked into the product app.
 public enum AcceptanceEvidence {
     public static func isInvalidModelRejection(job:[String:Any],before:Int,after:Int)->Bool{
-        // Existing gate semantics, retained until the regression is observed RED.
-        job["status"] as? String == "failed"
+        guard job["status"] as? String=="failed",before>=0,before<16,after==before+1,
+              let error=job["error"] as? [String:Any],let code=error["code"] as? String,let status=error["httpStatus"] as? Int else{return false}
+        return (code=="invalid_request" && status==400) || (code=="not_found" && status==404)
     }
 }

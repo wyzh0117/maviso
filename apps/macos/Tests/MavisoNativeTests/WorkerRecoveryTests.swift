@@ -63,6 +63,8 @@ final class WorkerRecoveryTests:XCTestCase {
         XCTAssertEqual(try host.assets.resolve(mediaURL),media)
         _=try await host.handle("document.discardRecovery",params:["documentRef":discarded])
         XCTAssertThrowsError(try host.assets.resolve(mediaURL),"Discard must revoke native resource access")
+        do{_=try await checkpoint(host,discarded);XCTFail("Discarded document cannot recreate a recovery checkpoint")}catch{}
+        do{_=try await host.handle("document.recover",params:["documentRef":discarded]);XCTFail("Discarded in-memory entry cannot be resurrected")}catch{}
         let active=try await create(host);host.worker.stop()
         let activeSaved=try await checkpoint(host,active);XCTAssertEqual(activeSaved["version"] as? Int,2)
     }
