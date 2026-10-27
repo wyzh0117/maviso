@@ -12,7 +12,6 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 } > "$RUNTIME/evidence/versions.txt" 2>&1
 [[ "$("$RUNTIME/bin/yt-dlp" --ignore-config --no-plugin-dirs --version)" == 2026.10.26 ]]
 "$RUNTIME/bin/ffmpeg" -L > "$RUNTIME/evidence/ffmpeg-license.txt" 2>&1
-grep -q 'GNU Lesser General Public License' "$RUNTIME/evidence/ffmpeg-license.txt"
-! grep -q -- '--enable-gpl\|--enable-nonfree\|--enable-version3' "$RUNTIME/evidence/ffmpeg-license.txt"
+bash "$(dirname "$0")/runtime-check-license.sh" "$RUNTIME/evidence/ffmpeg-license.txt"
 # No Homebrew/framework installations allowed in the runtime closure. Check all nested Mach-O objects.
 "$RUNTIME/node/bin/node" "$(dirname "$0")/../runtime/verify-closure.mjs" "$RUNTIME"

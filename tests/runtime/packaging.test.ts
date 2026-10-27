@@ -33,3 +33,13 @@ test('FFmpeg configure explicitly selects the SDK and receives no inherited cred
 test('sandbox System reads cannot include the writable Data volume alias',async()=>{
  const text=await readFile(path.join(root,'runtime/soffice.sb'),'utf8');assert(!text.includes('(subpath "/System")'));assert(text.includes('(subpath "/System/Library")'));
 });
+test('FFmpeg license check accepts real wrapped LGPL output, rejects GPL and nonfree builds',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'maviso-license-test-'));const file=path.join(dir,'license.txt');
+ try{const LGPL='configuration: --disable-gpl --disable-nonfree\nmodify it under the terms of the GNU Lesser General Public\nLicense as published by the Free Software Foundation; either\nversion 2.1 of the License, or (at your option) any later version.\n';
+ const run=()=>spawnSync('bash',['scripts/runtime-check-license.sh',file],{cwd:root,encoding:'utf8'});
+ await writeFile(file,LGPL);assert.equal(run().status,0);
+ await writeFile(file,LGPL.replace('--disable-gpl','--enable-gpl'));assert.notEqual(run().status,0);
+ await writeFile(file,LGPL.replace('--disable-nonfree','--enable-nonfree'));assert.notEqual(run().status,0);
+ await writeFile(file,'GNU General Public License version 3');assert.notEqual(run().status,0);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
