@@ -49,7 +49,7 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
             _=try await evaluate(controller.browser.webView,"try { window.webkit.messageHandlers.mavisoHost.postMessage({id:'attack',method:'theme.set',params:{theme:'dark'}}); } catch(e) { window.__blocked=e.name; }")
             await pause()
             record("hostile webpage cannot call host",controller.acceptedBridgeRequests==before && controller.theme != "dark","No host invocation accepted")
-            _=try await evaluate(controller.workspace,"window.maviso.request('shell.exec',{command:'echo forbidden'}).then(()=>window.__unknown='allowed').catch(()=>window.__unknown='denied');")
+            _=try await evaluate(controller.workspace,"window.maviso.request('shell.exec',{command:'echo forbidden'}).then(()=>window.__unknown='allowed').catch(()=>window.__unknown='denied'); void 0;")
             _=await wait("unknown method response",condition:{(try? await self.evaluate(self.controller.workspace,"window.__unknown")) as? String == "denied"})
             record("unknown methods fail closed",controller.rejectedBridgeRequests>0)
             let editor=controller.workspace
