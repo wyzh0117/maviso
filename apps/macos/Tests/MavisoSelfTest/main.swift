@@ -93,7 +93,7 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
             try await capture("browser-failure")
             try controller.browser.navigate(url)
             _=await wait("browser recovers",condition:{self.controller.browser.webView.title == "来源笔记 · 公开测试样本" && !self.controller.browser.webView.isLoading})
-            _=try await evaluate(editor,"document.querySelector('#browser-message').className='';document.querySelector('#browser-message').textContent='已恢复网页 · 安全边界未改变';")
+            record("recovery clears actual failure UI",(try await evaluate(editor,"!document.querySelector('#browser-message').classList.contains('error')")) as? Bool == true)
             record("failure recovery preserves editing",(try await evaluate(editor,"document.querySelector('#title').textContent")) as? String == "原生验证：内容仍可编辑")
             try await capture("browser-recovered")
         } catch {record("runtime exception",false,error.localizedDescription)}
@@ -108,5 +108,8 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
         fflush(stdout);exit(passed ? 0:1)
     }
 }
-let app=NSApplication.shared
-let verifier=RuntimeVerifier();app.delegate=verifier;app.setActivationPolicy(.regular);app.run()
+// Executable startup is on the OS main thread; keep AppKit actor-bound initialization there.
+MainActor.assumeIsolated {
+    let app=NSApplication.shared
+    let verifier=RuntimeVerifier();app.delegate=verifier;app.setActivationPolicy(.regular);app.run()
+}
