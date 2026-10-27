@@ -27,7 +27,10 @@
 (allow file-read* file-write* (subpath (param "JOB")))
 (allow file-write-data (literal "/dev/null"))
 ; Explicitly named OS UI/font services, not securityd/Keychain or arbitrary services.
+; Fresh-bundle A/B run 40485277843 isolates LaunchServices ASN registration.
+; That one broker is needed by the bundled MacSpellChecker even in headless mode.
 (allow mach-lookup
+ (global-name "com.apple.coreservices.launchservicesd")
  (global-name "com.apple.cfprefsd.daemon")
  (global-name "com.apple.cfprefsd.agent")
  (global-name "com.apple.FontObjectsServer")

@@ -3,7 +3,8 @@ name: Partial native workspace preflight
 on:
   workflow_dispatch:
   push:
-    paths: ['apps/macos/**','apps/workspace/**','workers/**','scripts/native-*.sh','.github/workflows/native-preflight.yml']
+    branches: [native-proof]
+    paths: ['.github/workflows/native-preflight.yml', 'release/preflight-trigger.json']
 permissions:
   contents: read
 concurrency:

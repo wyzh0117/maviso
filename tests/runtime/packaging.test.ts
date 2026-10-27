@@ -78,3 +78,13 @@ test('only job-local Unix bind is admitted; IP and outbound permissions remain a
  assert(policy.includes('(deny network*)'));assert(!policy.includes('(allow network-outbound'));assert(!policy.includes('(allow network-inbound'));assert(!policy.includes('(local ip'));
  const source=await readFile(path.join(root,'tests/runtime/unix-probe.c'),'utf8');assert(source.includes('AF_UNIX'));assert(source.includes('AF_INET'));assert(source.includes('outsideUnixBindAllowed'));
 });
+test('AppKit uses only the individually proven registration broker, never broad service lookup',async()=>{
+ const policy=await readFile(path.join(root,'runtime/soffice.sb'),'utf8');
+ const names=[...policy.matchAll(/\(global-name "([^"]+)"\)/g)].map(match=>match[1]).sort();
+ assert.deepEqual(names,[
+  'com.apple.cfprefsd.daemon','com.apple.cfprefsd.agent','com.apple.FontObjectsServer','com.apple.FontRegistry',
+  'com.apple.windowserver.active','com.apple.CoreServices.coreservicesd','com.apple.lsd.mapdb','com.apple.system.logger',
+  'com.apple.coreservices.launchservicesd',
+ ].sort());
+ assert(!policy.includes('(allow mach-lookup)'));assert(!policy.includes('global-name-prefix'));
+});

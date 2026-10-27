@@ -12,4 +12,13 @@ final class AcceptanceEvidenceTests:XCTestCase{
         XCTAssertFalse(AcceptanceEvidence.isInvalidModelRejection(job:failed("not_found"),before:8,after:9))
         XCTAssertFalse(AcceptanceEvidence.isInvalidModelRejection(job:failed("invalid_request",400),before:8,after:10))
     }
+    func testHTTPBudgetEvidenceRejectsResetCountersGapsAndMissingLedger(){
+        func events(_ counts:[Int])->[[String:Any]]{counts.map{["count":$0,"maximum":16]}}
+        XCTAssertTrue(AcceptanceEvidence.hasSequentialHTTPTrace(events([1,2,3])))
+        XCTAssertFalse(AcceptanceEvidence.hasSequentialHTTPTrace(events([1,2,1,2])))
+        XCTAssertFalse(AcceptanceEvidence.hasSequentialHTTPTrace(events([1,3])))
+        XCTAssertFalse(AcceptanceEvidence.hasSequentialHTTPTrace(events([])))
+        XCTAssertFalse(AcceptanceEvidence.hasSequentialHTTPTrace(events(Array(1...17))))
+    }
+
 }

@@ -1,4 +1,4 @@
-# Maviso native host — Task 0
+# Maviso native host
 
 This is a **new** AppKit + WKWebView implementation, not a wrapper around the previous Workbench. It targets **macOS 26+**. There is intentionally no earlier-system compatibility promise.
 
@@ -10,7 +10,7 @@ bash scripts/native-build.sh
 open dist/Maviso.app
 ```
 
-The app bundle is ad-hoc signed for local development, **not** Developer ID signed or notarized. No paid membership or publication channel has been selected. `apps/workspace/dist` is copied as the trusted workspace when present; otherwise the fresh Task 0 editable validation workspace is used. The fallback explicitly says edits are not persisted and later product capabilities are unavailable.
+The app bundle is ad-hoc signed for local development, **not** Developer ID signed or notarized. No paid membership or publication channel has been selected. Full builds require `dist/workspace`, `dist/worker/worker.cjs` and a successfully verified packaged runtime. Missing components fail the build; there is no product fallback. The explicit `--proof-only` mode instead builds `MavisoProof.app` with the small, non-persisting architecture fixture.
 
 ## Actual native verification
 
@@ -30,7 +30,7 @@ Outputs:
 
 The real application controls contain an `NSGlassEffectView`, and their view is assigned to its `contentView`. They are not painted as an opaque sibling over hidden glass. Native AppKit is responsible for the material's system accessibility adaptation. Human inspection of the actual screenshots is still required to certify visual clarity and visible glass; a passing class-name check alone does not prove the material looks correct.
 
-## Bridge contract
+## Bridge contract and architecture-proof subset
 
 Trusted origin: `maviso://app/`, only the main frame at `/` or `/index.html`. Navigation outside that explicit document allowlist is canceled. Subframes cannot load or use the privileged bridge. The bundle scheme handler rejects traversal, symlink escape, missing or unrecognized asset types. Workspace CSP blocks external script, connection, frame, object and form actions.
 
@@ -45,7 +45,7 @@ The injected bridge additionally offers `window.maviso.request(method, params)` 
 
 | Method | Parameters / purpose |
 | --- | --- |
-| `host.ready`, `host.capabilities` | `{}`; actual capability flags (file/task/Keychain currently false) |
+| `host.ready`, `host.capabilities` | `{}`; actual capability flags (file/task/Keychain false in proof-only mode) |
 | `theme.set` | `{theme:'light' \| 'dark'}`; no automatic third theme |
 | `browser.setFrame` | `{x,y,width,height,visible}` in trusted workspace viewport CSS pixels; native clips to view bounds and accounts for page zoom |
 | `browser.navigate` | `{url}`; HTTP/HTTPS only, no credentials in URL |
@@ -54,7 +54,7 @@ The injected bridge additionally offers `window.maviso.request(method, params)` 
 
 Events: `theme.changed`, `host.loaded`, `host.resize`, `browser.state`, `browser.failed`, `browser.blocked`, `browser.quote`, `host.error`.
 
-The workspace must update `browser.setFrame` on ResizeObserver, active tab changes and collapse/expand. Hiding a browser must send `visible:false`. Switching away does not reload its page. Task 0 supplies one browser instance; multiple browser tabs belong to Task 4.
+The workspace must update `browser.setFrame` on ResizeObserver, active tab changes and collapse/expand. Hiding a browser must send `visible:false`. Switching away does not reload its page. The architecture proof uses one browser instance. The full host implements a tab registry; production browser methods also take `tabId`. Each external tab retains its own WKWebView and history.
 
 ## Browser isolation and quoting
 
@@ -62,11 +62,15 @@ The external browser has a different configuration and nonpersistent website dat
 
 Selection capture requires nonempty body text, a completed trusted drag/mouseup and hover within an actual per-line `Range.getClientRects()` rectangle. Gaps in a multiline bounding box do not count. Sensitive/editable fields, synthetic events and active drags are excluded; Escape, scrolling, navigation and history URL changes clear stale selection. Ranges crossing an editable middle element are excluded as well as sensitive endpoints. The native source URL must match the captured URL and current main-frame URL, and no capture is accepted during a load. A native quote control preserves the selected snapshot across focus transfer. Command-Option-Q provides a keyboard path. URL and capture time come from native state, not page claims. Text is inserted as text nodes by the fallback workspace, not HTML.
 
-Task 4 still owes a complete user-driven multiline quote end-to-end acceptance run, extended hover-transition polish, multiple tabs, page/login coverage and production source persistence. Task 0 unit/VM tests must not be labeled as that broader real-site acceptance.
+The integrated harness exercises native drag → hover → exact multiline rectangles → native quote button → current-section source persistence. This remains a separate runtime gate: the successful Task 0 unit/VM suite must not be labelled as full quote acceptance. Arbitrary real-site/login coverage is not implied by public synthetic fixture acceptance.
 
-## Future narrow capabilities
+## Full native services
 
-`TaskLauncher`, `AuthorizedFileAccess` and `CredentialStore` are narrow interfaces, deliberately unimplemented here. Later work may use a bundled Node process with stdio, explicit user-selected file references and Keychain. No listener/control server or arbitrary executable bridge is part of this app. The loopback Python static fixture server is started only by test shell scripts and serves public synthetic HTML.
+`NativeHostServices` implements the full allowlisted bridge using bundled Node stdio, explicit native picker grants and origin-bound Keychain credentials. Private initialization/tool paths and credential values never become webpage methods or responses. The media scheme allows only registered document media and raster previews, not active HTML/scripts. The original PNG also generates the app ICNS icon without changing its pixels or aspect ratio.
+
+Native close/quit requests require a matching UI acknowledgement after the latest live draft is synchronously committed and the serialized private recovery checkpoint finishes. A failed checkpoint keeps the window open. A worker process restart privately rehydrates only document refs known in the same native session; explicit discard revokes session/root/save authority. An individual corrupt recovery reports that affected ref without replacing the live editor or blocking unrelated documents. It cannot acknowledge a successful save/checkpoint of an unavailable ref.
+
+No listener/control server or arbitrary executable bridge is part of this app. The loopback Python static fixture server is started only by test shell scripts and serves public synthetic HTML. See `docs/native-integration-api.md` for the full public/private protocol.
 
 ## Verified Task 0 baseline
 
@@ -99,6 +103,12 @@ Original logo SHA-256: `ba5c8163092d5d3eb8865bb4437e14b9bd0497a0af4e38b030649eab
 
 Run `bash scripts/native-integration-test.sh --build-only` without any live credential. A separate trusted step runs `bash scripts/native-integration-test.sh --run-only` against the recorded, hash-checked executable. The default run makes no model API calls. Only the test executable recognizes `MAVISO_DEEPSEEK_TEST_KEY`; the product executable does not.
 
-When that optional environment secret is explicitly authorized, the harness uses a unique temporary Keychain service and the actual native secure input sheet. It initializes a private official-origin-only policy with a hard maximum of 16 actual HTTP calls including retries. Ordinary outputs are bounded to 256 tokens and the single image-guided planning request to 1024. Capabilities/chat/discovery use the actual UI; image-generation/cancellation/negative-model subtests use the same trusted page bridge with synthetic native-prepared media. No credential is placed in JavaScript, arguments, clipboard, ordinary logs or screenshots. The shell removes the secret from compiler, logger and fixture-server environments, and performs cleanup plus a literal artifact scan even on failure. Live results are a separate gate; skipped is not a live pass.
+When that optional environment secret is explicitly authorized, the harness uses a unique temporary Keychain service and the actual native secure input sheet. It initializes a private official-origin-only policy with a hard maximum of 16 actual HTTP calls including retries. Ordinary outputs are bounded to 256 tokens and the single image-guided planning request to 1024. Capabilities/chat/discovery use the actual UI. The integrated harness also uses the native image picker and Brief/Generate controls; the invalid-model scenario requires a visible Chat failure with retained draft, a newly counted official request and matching HTTP 400/404 provider rejection, followed by an actual UI retry. Cancellation remains bridge-directed and is labelled by the observed request count, including cancellation before provider dispatch. No credential is placed in JavaScript, arguments, clipboard, ordinary logs or screenshots. The shell removes the secret from compiler, logger and fixture-server environments, and performs cleanup plus a literal artifact scan even on failure. Live results are a separate gate; skipped is not a live pass.
 
 The acceptance evidence records whether Microsoft PowerPoint is actually installed. LibreOffice/PDFKit preview success is not represented as Microsoft Office interoperability certification.
+
+### Secret-free partial UI preflight
+
+`bash scripts/native-workspace-preflight.sh` builds the same AppKit host with the real React workspace/worker and hash-pinned Node only. It creates **no product app/ZIP**, makes **no live model calls**, and does **not** certify LibreOffice, FFmpeg or release packaging. The executable itself rejects a live credential in preflight mode, not merely its shell wrapper. Results must say `partial_ui_passed`, not full acceptance.
+
+The first actual preflight compiled and executed on macOS: React/worker initialization, native typing/checkpoint and bridge isolation passed. It exposed a harness header-presence assertion and absent native hover-event routing; failure screenshots were retained and inspected. Fixes and extended native import/close/quote checks require their own fresh green run. No live-key or full-product success is claimed from that partial run.
