@@ -17,7 +17,6 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
     public init(workspaceRoot:URL=NativeResources.workspace,browserConfiguration:WKWebViewConfiguration=WKWebViewConfiguration()) {
         let config=WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        config.processPool=WKProcessPool()
         schemeHandler=BundledSchemeHandler(root:workspaceRoot)
         config.setURLSchemeHandler(schemeHandler,forURLScheme:"maviso")
         config.preferences.javaScriptCanOpenWindowsAutomatically=false

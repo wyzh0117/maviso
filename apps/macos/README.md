@@ -1,0 +1,82 @@
+# Maviso native host — Task 0
+
+This is a **new** AppKit + WKWebView implementation, not a wrapper around the previous Workbench. It targets **macOS 26+**. There is intentionally no earlier-system compatibility promise.
+
+## Build and run
+
+```sh
+# macOS 26, Xcode 26+ selected; no third-party Swift dependencies
+bash scripts/native-build.sh
+open dist/Maviso.app
+```
+
+The app bundle is ad-hoc signed for local development, **not** Developer ID signed or notarized. No paid membership or publication channel has been selected. `apps/workspace/dist` is copied as the trusted workspace when present; otherwise the fresh Task 0 editable validation workspace is used. The fallback explicitly says edits are not persisted and later product capabilities are unavailable.
+
+## Actual native verification
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer bash scripts/native-ci.sh
+```
+
+The path is the current hosted-runner candidate, not an assertion about the actual toolchain. `artifacts/native/toolchain.txt` records Xcode, SDK, OS, architecture and Swift versions. The script runs XCTest boundary tests, creates a real NSApplication + NSWindow and both WKWebViews, performs runtime checks, and captures the **native window** with macOS `screencapture -l`. If this fails, the test fails; it does not substitute a CSS/browser screenshot.
+
+Outputs:
+
+- `results.json`: pass/fail checks, OS and screenshot provenance.
+- `light-1440.png`, `dark-1440.png`, `dark-1280.png`.
+- `browser-failure.png`, `browser-recovered.png`.
+- `reduced-transparency/results.json` and `reduced-transparency.png`: separate process reading the real system accessibility preference. CI temporarily changes that preference and restores it via a shell trap.
+- `swift-tests.log`, `runtime.log`, `toolchain.txt`; only public synthetic document and webpage text is used.
+
+The real application controls contain an `NSGlassEffectView`, and their view is assigned to its `contentView`. They are not painted as an opaque sibling over hidden glass. Native AppKit is responsible for the material's system accessibility adaptation. Human inspection of the actual screenshots is still required to certify visual clarity and visible glass; a passing class-name check alone does not prove the material looks correct.
+
+## Bridge contract
+
+Trusted origin: `maviso://app/`, only the main frame at `/` or `/index.html`. Navigation outside that explicit document allowlist is canceled. Subframes cannot load or use the privileged bridge. The bundle scheme handler rejects traversal, symlink escape, missing or unrecognized asset types. Workspace CSP blocks external script, connection, frame, object and form actions.
+
+```js
+window.webkit.messageHandlers.mavisoHost.postMessage({id:'1',method:'host.ready',params:{}})
+// Native response: window.maviso.receive({id:'1',result:{...}})
+// Native error:    window.maviso.receive({id:'1',error:{code:'HOST_REJECTED',message:'...'}})
+// Native event:    window.maviso.emit({type:'browser.state',payload:{...}})
+```
+
+The injected bridge additionally offers `window.maviso.request(method, params)` and `window.maviso.on(type, callback)`. Each request has a timeout; responses are encoded with JSONSerialization rather than interpolating arbitrary text into code.
+
+| Method | Parameters / purpose |
+| --- | --- |
+| `host.ready`, `host.capabilities` | `{}`; actual capability flags (file/task/Keychain currently false) |
+| `theme.set` | `{theme:'light' \| 'dark'}`; no automatic third theme |
+| `browser.setFrame` | `{x,y,width,height,visible}` in trusted workspace viewport CSS pixels; native clips to view bounds and accounts for page zoom |
+| `browser.navigate` | `{url}`; HTTP/HTTPS only, no credentials in URL |
+| `browser.back`, `browser.forward`, `browser.reload` | `{}` |
+| `browser.quoteSelection` | `{}`; native-validated current selected-text snapshot only |
+
+Events: `theme.changed`, `host.loaded`, `host.resize`, `browser.state`, `browser.failed`, `browser.blocked`, `browser.quote`, `host.error`.
+
+The workspace must update `browser.setFrame` on ResizeObserver, active tab changes and collapse/expand. Hiding a browser must send `visible:false`. Switching away does not reload its page. Task 0 supplies one browser instance; multiple browser tabs belong to Task 4.
+
+## Browser isolation and quoting
+
+The external browser has a different configuration and nonpersistent website data store, and **no `mavisoHost` handler**. Its selection observer runs only in `WKContentWorld.world(name:"MavisoSelection")`, with a separate handler invisible to webpage scripts. It cannot access files, credentials or jobs. Page dialogs/new windows are restricted and local/application/active schemes are refused. Unknown bridge methods are rejected; there is no arbitrary shell method.
+
+Selection capture requires nonempty body text, a completed trusted drag/mouseup and hover within an actual per-line `Range.getClientRects()` rectangle. Gaps in a multiline bounding box do not count. Sensitive/editable fields, synthetic events and active drags are excluded; Escape, scrolling and navigation clear stale selection. A native quote control preserves the selected snapshot across focus transfer. Command-Option-Q provides a keyboard path. URL and capture time come from native state, not page claims. Text is inserted as text nodes by the fallback workspace, not HTML.
+
+Task 4 still owes a complete user-driven multiline quote end-to-end acceptance run, extended hover-transition polish, multiple tabs, page/login coverage and production source persistence. Task 0 unit/VM tests must not be labeled as that broader real-site acceptance.
+
+## Future narrow capabilities
+
+`TaskLauncher`, `AuthorizedFileAccess` and `CredentialStore` are narrow interfaces, deliberately unimplemented here. Later work may use a bundled Node process with stdio, explicit user-selected file references and Keychain. No listener/control server or arbitrary executable bridge is part of this app. The loopback Python static fixture server is started only by test shell scripts and serves public synthetic HTML.
+
+## Verification status at handoff
+
+On the Linux authoring host: 6 Node behavioral tests passed, all JavaScript syntax checks passed, and shell syntax checks passed. Their tests were written first and observed failing before implementation. Swift boundary tests and native runtime tests were authored before their corresponding native implementation, but **could not be executed red or green here because Swift/AppKit/macOS are unavailable**. No compiled, runtime or native screenshot success is claimed until the CI artifacts establish it. Update this paragraph with the actual run URL/results after CI, preserving failures and recovery evidence.
+
+## Official API references
+
+- [Apple: NSGlassEffectView](https://developer.apple.com/documentation/appkit/nsglasseffectview)
+- [Apple: Build an AppKit app with the new design, Glass section](https://developer.apple.com/videos/play/wwdc2025/310/)
+- [Apple: isolated-world script handler](https://developer.apple.com/documentation/webkit/wkusercontentcontroller/addscriptmessagehandler(_:contentworld:name:))
+- [Apple: WKContentWorld](https://developer.apple.com/documentation/webkit/wkcontentworld)
+
+Original logo SHA-256: `ba5c8163092d5d3eb8865bb4437e14b9bd0497a0af4e38b030649eab59ae923d`; the image pixels were inspected before copying, and its transparency and aspect ratio are preserved.

@@ -11,12 +11,11 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     private var generation=0
     public init(configuration: WKWebViewConfiguration = WKWebViewConfiguration()) {
         configuration.websiteDataStore = .nonPersistent()
-        configuration.processPool = WKProcessPool()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically=false
         webView=WKWebView(frame:.zero,configuration:configuration)
         super.init()
         let capture=(try? String(contentsOf:NativeResources.root.appendingPathComponent("SelectionCapture.js"),encoding:.utf8)) ?? ""
-        configuration.userContentController.addScriptMessageHandler(WeakScriptHandler(self),contentWorld:selectionWorld,name:"selectionCapture")
+        configuration.userContentController.add(WeakScriptHandler(self),contentWorld:selectionWorld,name:"selectionCapture")
         configuration.userContentController.addUserScript(WKUserScript(source:capture,injectionTime:.atDocumentEnd,forMainFrameOnly:true,in:selectionWorld))
         webView.navigationDelegate=self; webView.uiDelegate=self
         webView.setAccessibilityLabel("独立网页浏览器，无本机权限")
