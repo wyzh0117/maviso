@@ -1,7 +1,7 @@
 import XCTest
 @testable import MavisoNative
 final class WorkerRecoveryTests:XCTestCase {
-    @MainActor private func fixture(_ root:URL)throws->NativeHostServices{
+    @MainActor private func fixture(_ root:URL,acceptancePolicy:[String:Any]?=nil)throws->NativeHostServices{
         let bundle=root.appendingPathComponent("Resources"),node=bundle.appendingPathComponent("Runtime/node/bin/node"),script=bundle.appendingPathComponent("Worker/worker.cjs")
         try FileManager.default.createDirectory(at:node.deletingLastPathComponent(),withIntermediateDirectories:true)
         try FileManager.default.createDirectory(at:script.deletingLastPathComponent(),withIntermediateDirectories:true)
@@ -38,7 +38,7 @@ final class WorkerRecoveryTests:XCTestCase {
                 print(json.dumps({'id':r['id'],'result':result}),flush=True)
             except Exception as e:print(json.dumps({'id':r['id'],'error':{'code':'document_unavailable','message':str(e)}}),flush=True)
         """.write(to:script,atomically:true,encoding:.utf8)
-        return try NativeHostServices(applicationRoot:root.appendingPathComponent("Private"),resourceRoot:bundle)
+        return try NativeHostServices(applicationRoot:root.appendingPathComponent("Private"),resourceRoot:bundle,acceptancePolicy:acceptancePolicy)
     }
     @MainActor private func create(_ host:NativeHostServices)async throws->String{let value=try await host.handle("document.new",params:[:]) as! [String:Any];return value["documentRef"] as! String}
     @MainActor private func checkpoint(_ host:NativeHostServices,_ ref:String)async throws->[String:Any]{try await host.handle("document.checkpoint",params:["documentRef":ref,"snapshot":["version":2,"text":"latest still in renderer"]]) as! [String:Any]}
@@ -83,4 +83,13 @@ final class WorkerRecoveryTests:XCTestCase {
         do{_=try await checkpoint(host,corrupt);XCTFail("An unavailable document cannot acknowledge a successful checkpoint")}catch{}
         XCTAssertTrue(host.worker.isRunning)
     }
+    @MainActor func testPrivateAcceptanceNeverRestartsItsRequestBudgetAfterWorkerStop()async throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let host=try fixture(root,acceptancePolicy:["maximumModelRequests":16,"allowedModelOrigin":"https://api.deepseek.com"]);defer{host.worker.stop()}
+        _=try await create(host);host.worker.stop()
+        do{_=try await host.initialize();XCTFail("Even zero observed HTTP events cannot prove no in-flight paid request; never reset acceptance allowance")}catch{}
+        XCTAssertFalse(host.worker.isRunning)
+    }
+
 }

@@ -30,10 +30,25 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
     func mouse(_ type:NSEvent.EventType,at rootPoint:NSPoint){
         guard let window=controller.window,let root=window.contentView else{return};let point=root.convert(rootPoint,to:nil)
         if let event=NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:type == .leftMouseDown || type == .leftMouseDragged ? 1:0){
-            // NSWindow.sendEvent ignores a manually constructed move when AppKit's
-            // physical-pointer tracking area has not changed. Route that native event
-            // to the actual hit-tested NSResponder, never synthesize a DOM event.
-            if type == .mouseMoved{root.hitTest(rootPoint)?.mouseMoved(with:event)}else{window.sendEvent(event)}
+            if type == .mouseMoved{
+                // WKWebView intentionally receives moves through its NSTrackingArea
+                // owner, not NSResponder.mouseMoved (WebKit bug 323489). Dispatch a
+                // real native NSEvent to that public tracking owner; no private SPI,
+                // JS event, selection mutation or capture-handler call is used.
+                guard let target=root.hitTest(rootPoint) else{return}
+                var view:NSView?=target,delivered=false
+                let selector=#selector(NSResponder.mouseMoved(with:))
+                while let current=view{
+                    for area in current.trackingAreas where area.options.contains(.mouseMoved){
+                        let local=current.convert(rootPoint,from:root)
+                        guard area.options.contains(.inVisibleRect) || area.rect.contains(local),let owner=area.owner as? NSObject,owner.responds(to:selector) else{continue}
+                        print("Native hover tracking target=\(String(describing:Swift.type(of:current))) owner=\(String(describing:Swift.type(of:owner)))")
+                        owner.perform(selector,with:event);delivered=true
+                    }
+                    if delivered{break};view=current.superview
+                }
+                if !delivered{print("Native hover has no eligible tracking-area owner")}
+            }else{window.sendEvent(event)}
         }
     }
     func click(_ point:NSPoint){mouse(.leftMouseDown,at:point);mouse(.leftMouseUp,at:point)}

@@ -1,7 +1,10 @@
 // TEST ONLY: original tiny AppKit program, fresh bundle identity for EVERY attempt.
 import path from 'node:path';import {mkdir,writeFile,copyFile,readFile,readdir,stat} from 'node:fs/promises';import {homedir} from 'node:os';import {spawnSync} from 'node:child_process';
-import {candidateServices,compactSandboxDenials,safeCrashFields} from './diagnostics.ts';
+import {compactSandboxDenials,safeCrashFields} from './diagnostics.ts';
 import {describeProcessResult} from './process-result.ts';
+// Run 40484400862 retained the failed five-service matrix. Its own AppKit CRASHSTRING
+// and kernel denial identify this ONE registration broker; no other new name is tried.
+export const appKitCandidateServices=['com.apple.coreservices.launchservicesd'] as const;
 export async function diagnoseSyntheticAppKit(office:string,job:string,policy:string){
  if(process.platform!=='darwin'||process.arch!=='arm64')throw new Error('AppKit diagnosis requires real macOS arm64');
  const started=Date.now(),template=path.join(office,'appkit-template');
@@ -25,14 +28,7 @@ export async function diagnoseSyntheticAppKit(office:string,job:string,policy:st
  }
  const baseline=await attempt('baseline',[]);let minimal:string[]|undefined;
  if(!baseline){
-  for(const [index,name] of candidateServices.entries())if(await attempt(`single-${index}`,[name])){minimal=[name];break;}
-  if(!minimal&&await attempt('combined',candidateServices)){
-   minimal=[...candidateServices];
-   for(const [index,name] of candidateServices.entries()){
-    const candidate:string[]=(minimal??[]).filter(value=>value!==name);
-    if(await attempt(`leave-out-${index}`,candidate))minimal=candidate;
-   }
-  }
+  if(await attempt('registration-broker-only',appKitCandidateServices))minimal=[...appKitCandidateServices];
   if(minimal)await attempt('baseline-after-success',[]);
  }
  const positive=await attempt('positive',[],true);
