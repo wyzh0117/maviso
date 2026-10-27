@@ -1,5 +1,5 @@
 {
-  "attempt": 8,
-  "scope": "Native user-equivalent save/open confirmation without prohibited panel actions",
-  "reason": "Official NSSavePanel API prohibits programmatic ok; real Return input regression"
+  "attempt": 9,
+  "scope": "Visible current-sheet binding and public native picker diagnostics",
+  "reason": "First NSSavePanel may be hidden; bind current visible sheet and inspect normal native input"
 }

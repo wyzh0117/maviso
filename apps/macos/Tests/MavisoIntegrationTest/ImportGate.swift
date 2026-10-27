@@ -11,11 +11,20 @@ extension IntegrationVerifier {
             }
         }
     }
+    func activeNativePanel()->NSSavePanel?{
+        NSApp.windows.compactMap{$0 as? NSSavePanel}.first{$0.isVisible && $0.sheetParent === controller.window}
+    }
+    func logNativePanelInventory(){
+        for window in NSApp.windows where window is NSSavePanel{
+            print("Native panel class=\(String(describing:Swift.type(of:window))) id=\(window.windowNumber) visible=\(window.isVisible) key=\(window.isKeyWindow) parent=\(window.sheetParent?.windowNumber ?? -1) expected=\(controller.window?.windowNumber ?? -1)")
+        }
+    }
     func confirmNativePanel(_ panel:NSSavePanel)async throws{
         // Apple explicitly forbids calling NSSavePanel.ok(_:) programmatically
         // since macOS 10.15. Use a native Return event in the real sheet instead.
         try await wait("visible native picker ready for user confirmation"){panel.isVisible && panel.sheetParent != nil}
         await pause(500) // let remote panel apply directory/name updates before input
+        print("Native picker Return target key=\(panel.isKeyWindow) keyWindow=\(NSApp.keyWindow?.windowNumber ?? -1) panel=\(panel.windowNumber) responder=\(String(describing:panel.firstResponder.map{Swift.type(of:$0)}))")
         mark("native picker Return input")
         key("\r",code:36,window:panel)
         mark("native picker Return dispatched")

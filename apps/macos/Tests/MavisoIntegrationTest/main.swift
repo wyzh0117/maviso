@@ -181,10 +181,13 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             try await wait("second independent browser tab"){self.controller.browser !== firstBrowser && !self.controller.browser.webView.isLoading && self.controller.browser.webView.url?.query=="second-tab=1"}
             record("browser tabs retain separate views and history",firstBrowser.webView.url?.absoluteString==sourceURL && controller.browser.webView !== firstBrowser.webView)
             clickNative(try nativeButton("primary"))
-            try await wait("native save panel"){NSApp.windows.contains{$0 is NSSavePanel}}
-            guard let panel=NSApp.windows.compactMap({$0 as? NSSavePanel}).first else{throw HostError.unavailable("No actual NSSavePanel")}
+            await pause(300);logNativePanelInventory()
+            try await wait("visible native save panel for current window"){self.activeNativePanel() != nil}
+            guard let panel=activeNativePanel() else{throw HostError.unavailable("No actual current-window NSSavePanel")}
+            logNativePanelInventory()
             let destination=output.appendingPathComponent("saved-synthetic");try FileManager.default.createDirectory(at:destination,withIntermediateDirectories:true)
             panel.directoryURL=destination;panel.nameFieldStringValue="integration.html"
+            await pause(300);print("Native save state directory=\(panel.directoryURL?.lastPathComponent ?? "nil") name=\(panel.nameFieldStringValue) responder=\(String(describing:panel.firstResponder.map{Swift.type(of:$0)}))")
             try await wait("native save sheet has the requested public destination"){panel.directoryURL?.resolvingSymlinksInPath()==destination.resolvingSymlinksInPath() && panel.nameFieldStringValue=="integration.html"}
             try await capture("native-save-picker")
             mark("confirm native save panel");try await confirmNativePanel(panel);mark("native save panel confirmation returned")
