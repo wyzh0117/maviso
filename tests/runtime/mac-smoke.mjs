@@ -1,22 +1,23 @@
 // All document execution, including synthetic macro controls, stays in the production sandbox.
 import assert from 'node:assert/strict';import path from 'node:path';import {pathToFileURL} from 'node:url';
 import {mkdtemp,mkdir,writeFile,readFile,copyFile,rm,stat,realpath} from 'node:fs/promises';
+import { describeProcessResult } from './process-result.ts';
 import {spawnSync} from 'node:child_process';import net from 'node:net';import {tmpdir} from 'node:os';
 if(process.platform!=='darwin'||process.arch!=='arm64')throw new Error('Mac runtime smoke requires real macOS arm64');
 const runtime=await realpath(process.argv[2]),repo=path.resolve(import.meta.dirname,'../..');
 const base=await realpath(await mkdtemp(path.join(tmpdir(),'maviso-runtime-smoke-')));const evidence={architecture:process.arch,platform:process.platform,checks:{}};
 const server=net.createServer(s=>s.end());await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const port=server.address().port;
-function run(bin,args,options={}){const r=spawnSync(bin,args,{encoding:'utf8',timeout:100_000,maxBuffer:4_000_000,env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:base,TMPDIR:base,LANG:'en_US.UTF-8'},...options});if(r.error||r.status!==0)throw new Error(`${bin} failed (${r.status}): ${r.error||''}\n${r.stdout}\n${r.stderr}`);return r.stdout;}
+function run(bin,args,options={}){const r=spawnSync(bin,args,{encoding:'utf8',timeout:100_000,maxBuffer:4_000_000,env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:base,TMPDIR:base,LANG:'en_US.UTF-8'},...options});if(r.error||r.status!==0){evidence.failedProcess={executable:path.basename(bin),...describeProcessResult(r)};throw new Error(`${path.basename(bin)} failed: ${JSON.stringify(evidence.failedProcess)}`);}return r.stdout;}
 async function job(kind='import'){const d=await mkdtemp(path.join(base,`.maviso-${kind}-`));for(const sub of ['profile/user','converted','preview'])await mkdir(path.join(d,sub),{recursive:true,mode:0o700});return d;}
 function flags(d){return [`-env:UserInstallation=${pathToFileURL(path.join(d,'profile')).href}`,'--headless','--nologo','--nodefault','--norestore'];}
 const office=path.join(runtime,'LibreOffice.app');
 const sandbox=(d,bin,args,officeRoot=office)=>run('/usr/bin/sandbox-exec',['-D',`JOB=${d}`,'-D',`OFFICE=${officeRoot}`,'-f',path.join(runtime,'policy','soffice.sb'),bin,...args],{cwd:d,env:{PATH:'/usr/bin:/bin',HOME:d,TMPDIR:d,LANG:'en_US.UTF-8',SAL_USE_VCLPLUGIN:'svp',SAL_DISABLE_OPENCL:'1'}});
 try{
  const d=await job();const external=path.join(base,'external-sentinel.txt');await writeFile(external,'synthetic outside-job secret');
- const probeOffice=path.join(base,'probe-office');await mkdir(probeOffice);const probe=path.join(probeOffice,'probe');
+ const probeOffice=path.join(base,'probe-office');await mkdir(probeOffice);const probe=path.join(probeOffice,'maviso-runtime-probe');
  run('/usr/bin/xcrun',['clang','-O2',path.join(import.meta.dirname,'sandbox-probe.c'),'-o',probe]);
  const args=[external,path.join(base,'outside-write'),path.join(d,'allowed-write'),String(port)];
- const control=JSON.parse(run(probe,['allowed',...args]));assert(control.externalReadAllowed&&control.externalWriteAllowed&&control.networkAllowed);
+ const control=JSON.parse(run(probe,['allowed',...args]));assert(control.externalReadAllowed&&control.externalWriteAllowed&&control.networkAllowed);evidence.checks.probePositiveControl=control;
  await rm(path.join(base,'outside-write'));
  const denied=JSON.parse(sandbox(d,probe,['denied',...args],probeOffice));assert(!denied.externalReadAllowed&&!denied.externalWriteAllowed&&!denied.networkAllowed&&!denied.keychainLookupAllowed&&denied.jobWriteAllowed);
  const dataAlias='/System/Volumes/Data'+external;
@@ -61,5 +62,11 @@ try{
  // No live video request: packaging tests use only a checked-in synthetic local media fixture.
  evidence.checks.ytdlp=run(path.join(runtime,'bin/yt-dlp'),['--ignore-config','--no-plugin-dirs','--no-remote-components','--js-runtimes',`node:${runtime}/node/bin/node`,'--version']).trim();
  evidence.status='passed';
-}catch(error){evidence.status='failed';evidence.error=String(error.stack||error);throw error;}
+}catch(error){
+ evidence.status='failed';evidence.error=String(error.stack||error);
+ // Only this synthetic probe/converter's recent sandbox reports, never an environment dump.
+ const logs=spawnSync('/usr/bin/log',['show','--last','1m','--style','compact','--predicate',`processID == ${Number(evidence.failedProcess?.pid)||0} OR eventMessage CONTAINS "maviso-runtime-probe" OR eventMessage CONTAINS "soffice("`],{encoding:'utf8',timeout:10000,maxBuffer:1000000,env:{PATH:'/usr/bin:/bin',HOME:base,TMPDIR:base,LANG:'C'}});
+ await writeFile(path.join(runtime,'evidence/sandbox-failure.log'),(logs.stdout??'').slice(-200000)+(logs.stderr??'').slice(-2000));
+ throw error;
+}
 finally{await writeFile(path.join(runtime,'evidence/mac-smoke.json'),JSON.stringify(evidence,null,2)+'\n');server.close();await rm(base,{recursive:true,force:true});}
