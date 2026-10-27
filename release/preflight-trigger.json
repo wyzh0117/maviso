@@ -1,5 +1,5 @@
 {
-  "attempt": 13,
-  "scope": "Early real WebKit production inline sanitizer boundary",
-  "reason": "Record exact clean, display and relative serialization outputs before any picker; unchanged image assertion and trust policies"
+  "attempt": 14,
+  "scope": "Verify corrected sanitizer in actual WebKit and native workspace",
+  "reason": "Literal-hyphen URI policy preserves relative image assets while rejecting custom schemes; ordinary edit serialization gate retained"
 }

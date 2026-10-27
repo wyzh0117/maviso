@@ -190,6 +190,19 @@ extension IntegrationVerifier {
                     try? await capture("import-inline-image-failed-"+file.lastPathComponent)
                     throw error
                 }
+                // Real editor input, not DOM mutation: serialization must return
+                // the scoped display URL to its ordinary relative image path.
+                try await clickElement("document.querySelector('[data-testid=document-editor] .editable table td')")
+                type(" INLINE-EDIT ")
+                try await wait("native table edit checkpoint retains image"){
+                    guard let updated=try? self.readSession(applicationRoot) else{return false}
+                    return String(describing:updated.snapshot).contains("INLINE-EDIT")
+                }
+                guard let updated=try readSession(applicationRoot) else{throw HostError.invalid("Edited import checkpoint missing")}
+                let updatedHTML=(updated.snapshot["sections"] as? [[String:Any]] ?? []).flatMap{$0["blocks"] as? [[String:Any]] ?? []}.compactMap{$0["html"] as? String}.joined()
+                let paths=media.compactMap{$0["relativePath"] as? String}
+                record("native table edit keeps ordinary image links: "+file.lastPathComponent,!paths.isEmpty && paths.allSatisfy{updatedHTML.contains("src=\""+$0+"\"")} && !updatedHTML.contains("maviso-file:") && !updatedHTML.contains("data-local-"))
+                try await wait("inline PNG remains loaded after native edit"){(try? await self.evaluate(self.controller.workspace,"Array.from(document.querySelectorAll('[data-testid=document-editor] img')).some(i=>i.complete&&i.naturalWidth>0)")) as? Bool==true}
             }
             _=try await evaluate(controller.workspace,"document.querySelector('[data-testid=document-editor] table')?.scrollIntoView({block:'center'});void 0")
         }
