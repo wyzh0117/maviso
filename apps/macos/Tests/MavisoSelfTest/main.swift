@@ -43,12 +43,13 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
         guard let window=controller.window,let root=window.contentView,
               let target=root.hitTest(point),
               let cg=CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,wheel1:delta,wheel2:0,wheel3:0) else{return nil}
-        let screenPoint=window.convertPoint(toScreen:root.convert(point,to:nil))
-        cg.location=CGPoint(x:screenPoint.x,y:CGDisplayBounds(CGMainDisplayID()).height-screenPoint.y)
-        cg.setIntegerValueField(.mouseEventWindowUnderMousePointer,value:Int64(window.windowNumber))
-        cg.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent,value:Int64(window.windowNumber))
+        let windowPoint=root.convert(point,to:nil)
+        // NSEvent(cgEvent:) has no associated NSWindow. This event is dispatched directly
+        // to the hit-tested view, so locationInWindow must contain WINDOW coordinates.
+        // CG's top-left coordinate conversion is undone here; do not supply screenPoint.
+        cg.location=CGPoint(x:windowPoint.x,y:CGDisplayBounds(CGMainDisplayID()).height-windowPoint.y)
         if let event=NSEvent(cgEvent:cg){
-            print("Wheel native root=\(point) screen=\(screenPoint) locationInWindow=\(event.locationInWindow) eventWindow=\(event.windowNumber) desiredWindow=\(window.windowNumber) delta=\(event.scrollingDeltaY) target=\(target)")
+            print("Wheel native root=\(point) expectedWindowPoint=\(windowPoint) locationInWindow=\(event.locationInWindow) eventWindow=\(event.windowNumber) desiredWindow=\(window.windowNumber) delta=\(event.scrollingDeltaY) target=\(target)")
             target.scrollWheel(with:event)
         }
         return target
