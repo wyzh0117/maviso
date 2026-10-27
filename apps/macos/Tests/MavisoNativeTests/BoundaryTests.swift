@@ -38,4 +38,14 @@ final class BoundaryTests: XCTestCase {
             XCTAssertThrowsError(try resolver.resolve(URL(string:path)!))
         }
     }
+    func testSelectionCannotCrossNavigationOrHistoryURLChanges() {
+        let source=URL(string:"https://example.com/original")!
+        let changed=URL(string:"https://example.com/changed")!
+        XCTAssertTrue(SelectionSourcePolicy.permits(capturedURL:source,currentURL:source,frameURL:source,isLoading:false))
+        XCTAssertFalse(SelectionSourcePolicy.permits(capturedURL:source,currentURL:changed,frameURL:source,isLoading:false))
+        XCTAssertFalse(SelectionSourcePolicy.permits(capturedURL:source,currentURL:source,frameURL:changed,isLoading:false))
+        XCTAssertFalse(SelectionSourcePolicy.permits(capturedURL:source,currentURL:source,frameURL:source,isLoading:true))
+        XCTAssertFalse(SelectionSourcePolicy.permits(capturedURL:nil,currentURL:source,frameURL:source,isLoading:false))
+    }
+
 }

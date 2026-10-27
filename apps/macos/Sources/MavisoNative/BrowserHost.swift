@@ -9,6 +9,7 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     public private(set) var selection: [String:Any]?
     public private(set) var blockedNavigationCount=0
     private var generation=0
+    private var urlObservation:NSKeyValueObservation?
     public init(configuration: WKWebViewConfiguration = WKWebViewConfiguration()) {
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically=false
@@ -18,6 +19,7 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         configuration.userContentController.add(WeakScriptHandler(self),contentWorld:selectionWorld,name:"selectionCapture")
         configuration.userContentController.addUserScript(WKUserScript(source:capture,injectionTime:.atDocumentEnd,forMainFrameOnly:true,in:selectionWorld))
         webView.navigationDelegate=self; webView.uiDelegate=self
+        urlObservation=webView.observe(\.url,options:[.new]) { [weak self] _,_ in self?.clearSelection() }
         webView.setAccessibilityLabel("独立网页浏览器，无本机权限")
     }
     public func navigate(_ url:URL) throws {
@@ -26,15 +28,18 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     }
     public func clearSelection() { generation += 1; selection=nil; onSelection?(nil) }
     public func quoteSelection() throws -> [String:Any] {
-        guard let selection, let url=webView.url, BridgePolicy.permitsBrowserURL(url), selection["navigationGeneration"] as? Int == generation else { throw HostError.denied("请先选中网页正文，再停留在选中文字上") }
+        guard let selection, let url=webView.url, BridgePolicy.permitsBrowserURL(url), selection["navigationGeneration"] as? Int == generation,
+              let captured=selection["url"] as? String, let capturedURL=URL(string:captured),
+              SelectionSourcePolicy.permits(capturedURL:capturedURL,currentURL:url,frameURL:capturedURL,isLoading:webView.isLoading) else { throw HostError.denied("请先选中网页正文，再停留在选中文字上") }
         var result=selection; result.removeValue(forKey:"navigationGeneration")
         // URL is always native WKWebView state, never a URL submitted by webpage JS.
-        result["url"]=url.absoluteString; result["capturedAt"]=ISO8601DateFormatter().string(from:Date())
+        result["capturedAt"]=ISO8601DateFormatter().string(from:Date())
         onEvent?("browser.quote",result); return result
     }
     public func userContentController(_ userContentController:WKUserContentController,didReceive message:WKScriptMessage) {
         guard message.webView === webView, message.frameInfo.isMainFrame,
               let url=webView.url, BridgePolicy.permitsBrowserURL(url),
+              SelectionSourcePolicy.permits(capturedURL:url,currentURL:url,frameURL:message.frameInfo.request.url,isLoading:webView.isLoading),
               let payload=message.body as? [String:Any], let type=payload["type"] as? String else { return }
         if type == "clear" { selection=nil; onSelection?(nil); return }
         if type == "quote" { _=try? quoteSelection(); return }

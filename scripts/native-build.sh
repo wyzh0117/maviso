@@ -14,8 +14,8 @@ for NAME in Maviso MavisoSelfTest; do
  cp "$BIN/$NAME" "$APP/Contents/MacOS/$NAME"
  rm -rf "$APP/Contents/Resources/NativeResources"
  cp -R apps/macos/Sources/MavisoNative/Resources "$APP/Contents/Resources/NativeResources"
+ rm -rf "$APP/Contents/Resources/Workspace"
  if [[ "$NAME" == Maviso && -f apps/workspace/dist/index.html ]]; then
-  rm -rf "$APP/Contents/Resources/Workspace"
   cp -R apps/workspace/dist "$APP/Contents/Resources/Workspace"
  fi
  cat > "$APP/Contents/Info.plist" <<PLIST

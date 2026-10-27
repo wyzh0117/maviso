@@ -23,9 +23,9 @@ The path is the current hosted-runner candidate, not an assertion about the actu
 Outputs:
 
 - `results.json`: pass/fail checks, OS and screenshot provenance.
-- `light-1440.png`, `dark-1440.png`, `dark-1280.png`.
-- `browser-failure.png`, `browser-recovered.png`.
-- `reduced-transparency/results.json` and `reduced-transparency.png`: separate process reading the real system accessibility preference. CI temporarily changes that preference and restores it via a shell trap.
+- `light-<actual-width>x<actual-height>.png`, `dark-<actual-width>x<actual-height>.png`, and `dark-resized-<actual-width>x<actual-height>.png`. The harness requests a suitable public CoreGraphics display mode, records the actual dimensions, checks the 1440×900 content baseline, and restores the original display mode.
+- `browser-failure-<actual-width>x<actual-height>.png`, `browser-recovered-<actual-width>x<actual-height>.png`.
+- `reduced-transparency/results.json` and `reduced-transparency-<actual-width>x<actual-height>.png`: separate process reading the real system accessibility preference. CI explicitly disables that preference for the baseline, then enables it for the accessibility run, and restores its original value via a shell trap.
 - `swift-tests.log`, `runtime.log`, `toolchain.txt`; only public synthetic document and webpage text is used.
 
 The real application controls contain an `NSGlassEffectView`, and their view is assigned to its `contentView`. They are not painted as an opaque sibling over hidden glass. Native AppKit is responsible for the material's system accessibility adaptation. Human inspection of the actual screenshots is still required to certify visual clarity and visible glass; a passing class-name check alone does not prove the material looks correct.
@@ -60,7 +60,7 @@ The workspace must update `browser.setFrame` on ResizeObserver, active tab chang
 
 The external browser has a different configuration and nonpersistent website data store, and **no `mavisoHost` handler**. Its selection observer runs only in `WKContentWorld.world(name:"MavisoSelection")`, with a separate handler invisible to webpage scripts. It cannot access files, credentials or jobs. Page dialogs/new windows are restricted and local/application/active schemes are refused. Unknown bridge methods are rejected; there is no arbitrary shell method.
 
-Selection capture requires nonempty body text, a completed trusted drag/mouseup and hover within an actual per-line `Range.getClientRects()` rectangle. Gaps in a multiline bounding box do not count. Sensitive/editable fields, synthetic events and active drags are excluded; Escape, scrolling and navigation clear stale selection. A native quote control preserves the selected snapshot across focus transfer. Command-Option-Q provides a keyboard path. URL and capture time come from native state, not page claims. Text is inserted as text nodes by the fallback workspace, not HTML.
+Selection capture requires nonempty body text, a completed trusted drag/mouseup and hover within an actual per-line `Range.getClientRects()` rectangle. Gaps in a multiline bounding box do not count. Sensitive/editable fields, synthetic events and active drags are excluded; Escape, scrolling, navigation and history URL changes clear stale selection. Ranges crossing an editable middle element are excluded as well as sensitive endpoints. The native source URL must match the captured URL and current main-frame URL, and no capture is accepted during a load. A native quote control preserves the selected snapshot across focus transfer. Command-Option-Q provides a keyboard path. URL and capture time come from native state, not page claims. Text is inserted as text nodes by the fallback workspace, not HTML.
 
 Task 4 still owes a complete user-driven multiline quote end-to-end acceptance run, extended hover-transition polish, multiple tabs, page/login coverage and production source persistence. Task 0 unit/VM tests must not be labeled as that broader real-site acceptance.
 
@@ -70,7 +70,7 @@ Task 4 still owes a complete user-driven multiline quote end-to-end acceptance r
 
 ## Verification status at handoff
 
-On the Linux authoring host: 6 Node behavioral tests passed, all JavaScript syntax checks passed, and shell syntax checks passed. Their tests were written first and observed failing before implementation. Swift boundary tests and native runtime tests were authored before their corresponding native implementation, but **could not be executed red or green here because Swift/AppKit/macOS are unavailable**. No compiled, runtime or native screenshot success is claimed until the CI artifacts establish it. Update this paragraph with the actual run URL/results after CI, preserving failures and recovery evidence.
+On the Linux authoring host: 7 Node behavioral tests passed, all JavaScript syntax checks passed, and shell syntax checks passed. Their tests were written first and observed failing before implementation. Swift boundary tests and native runtime tests were authored before their corresponding native implementation, but **could not be executed red or green here because Swift/AppKit/macOS are unavailable**. No compiled, runtime or native screenshot success is claimed until the CI artifacts establish it. Update this paragraph with the actual run URL/results after CI, preserving failures and recovery evidence.
 
 ## Official API references
 

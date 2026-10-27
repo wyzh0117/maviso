@@ -11,7 +11,9 @@ SERVER_PID=$!
 trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
 sleep 1
 # The dedicated selftest executable creates a real NSApplication/window/WKWebView, not an HTML screenshot.
-./dist/MavisoSelfTest.app/Contents/MacOS/MavisoSelfTest --output "$OUT" 2>&1 | tee "$OUT/runtime.log"
+EXTRA=()
+if [[ "${NATIVE_EXPECT_STANDARD_TRANSPARENCY:-0}" == 1 ]]; then EXTRA+=(--expect-standard-transparency); fi
+./dist/MavisoSelfTest.app/Contents/MacOS/MavisoSelfTest --output "$OUT" "${EXTRA[@]}" 2>&1 | tee "$OUT/runtime.log"
 python3 - "$OUT/results.json" <<'PY'
 import json,sys
 r=json.load(open(sys.argv[1]))

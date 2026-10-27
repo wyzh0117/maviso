@@ -1,5 +1,6 @@
 import AppKit
 import WebKit
+import CoreGraphics
 import MavisoNative
 
 struct Check:Codable {let name:String;let passed:Bool;let detail:String}
@@ -7,12 +8,48 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
     var controller:WorkspaceWindowController!
     var checks:[Check]=[]
     var screenshots:[String]=[]
+    var originalDisplayMode:CGDisplayMode?
     let args=CommandLine.arguments
     var output:URL {if let i=args.firstIndex(of:"--output"),args.indices.contains(i+1){return URL(fileURLWithPath:args[i+1])};return URL(fileURLWithPath:"artifacts/native")}
     func applicationDidFinishLaunching(_ notification:Notification) {Task{@MainActor in await run()}}
     func record(_ name:String,_ pass:Bool,_ detail:String="") {checks.append(Check(name:name,passed:pass,detail:detail));print("\(pass ? "PASS":"FAIL") \(name): \(detail)")}
     func evaluate(_ view:WKWebView,_ script:String) async throws -> Any? {
         try await withCheckedThrowingContinuation { continuation in view.evaluateJavaScript(script) { result,error in if let error{continuation.resume(throwing:error)}else{continuation.resume(returning:result)} } }
+    }
+    func configureDisplay() {
+        let display=CGMainDisplayID()
+        originalDisplayMode=CGDisplayCopyDisplayMode(display)
+        let modes=CGDisplayCopyAllDisplayModes(display,nil) as? [CGDisplayMode] ?? []
+        if let mode=modes.filter({$0.width>=1600 && $0.height>=1000}).sorted(by:{$0.width*$0.height < $1.width*$1.height}).first {
+            let result=CGDisplaySetDisplayMode(display,mode,nil)
+            print("Display mode request \(mode.width)x\(mode.height), result \(result.rawValue)")
+        }
+        print("Available display modes: " + modes.map {"\($0.width)x\($0.height)"}.joined(separator:", "))
+    }
+    func nativeType(_ text:String) {
+        guard let window=controller.window else{return}
+        for kind in [NSEvent.EventType.keyDown,.keyUp] {
+            if let event=NSEvent.keyEvent(with:kind,location:.zero,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,characters:text,charactersIgnoringModifiers:text,isARepeat:false,keyCode:45) {window.sendEvent(event)}
+        }
+    }
+    func nativeScroll(at point:NSPoint,delta:Int32) -> NSView? {
+        guard let window=controller.window,let root=window.contentView,
+              let target=root.hitTest(point),
+              let cg=CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,wheel1:delta,wheel2:0,wheel3:0) else{return nil}
+        let screenPoint=window.convertPoint(toScreen:root.convert(point,to:nil))
+        cg.location=CGPoint(x:screenPoint.x,y:CGDisplayBounds(CGMainDisplayID()).height-screenPoint.y)
+        cg.setIntegerValueField(.mouseEventWindowUnderMousePointer,value:Int64(window.windowNumber))
+        cg.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent,value:Int64(window.windowNumber))
+        if let event=NSEvent(cgEvent:cg){target.scrollWheel(with:event)}
+        return target
+    }
+    func verifyOverlay(_ name:String) async throws {
+        let raw=try await evaluate(controller.workspace,"JSON.stringify((()=>{const r=document.querySelector('#browser-slot').getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}})())") as? String ?? "{}"
+        let css=(try? JSONSerialization.jsonObject(with:Data(raw.utf8))) as? [String:Double] ?? [:]
+        let zoom=Double(controller.workspace.pageZoom),base=controller.workspace.frame,native=controller.browser.webView.frame
+        let expected=[Double(base.minX)+(css["x"] ?? -100)*zoom,Double(base.minY)+(css["y"] ?? -100)*zoom,(css["w"] ?? -100)*zoom,(css["h"] ?? -100)*zoom]
+        let actual=[Double(native.minX),Double(native.minY),Double(native.width),Double(native.height)]
+        record(name,zip(actual,expected).allSatisfy {abs($0.0-$0.1)<2},"native=\(actual), expected=\(expected), zoom=\(zoom)")
     }
     func pause(_ ms:UInt64=300) async {try? await Task.sleep(nanoseconds:ms*1_000_000)}
     func wait(_ description:String,condition: @escaping @MainActor () async -> Bool) async -> Bool {
@@ -22,7 +59,8 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
     func capture(_ name:String) async throws {
         await pause(600)
         guard let window=controller.window else{throw HostError.unavailable("No native window")}
-        let file=output.appendingPathComponent(name+".png")
+        let size=controller.workspace.superview?.bounds.size ?? .zero
+        let file=output.appendingPathComponent(name+"-\(Int(size.width))x\(Int(size.height)).png")
         let process=Process();process.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture");process.arguments=["-x","-o","-l",String(window.windowNumber),file.path]
         try process.run();process.waitUntilExit()
         guard process.terminationStatus==0,let image=NSImage(contentsOf:file),image.size.width>500,image.size.height>400 else{throw HostError.unavailable("Native window screencapture failed; no screenshot evidence claimed")}
@@ -32,8 +70,14 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
     func run() async {
         do {
             try FileManager.default.createDirectory(at:output,withIntermediateDirectories:true)
+            configureDisplay()
+            await pause(500)
             controller=WorkspaceWindowController(workspaceRoot:NativeResources.root.appendingPathComponent("Web"))
             controller.present()
+            controller.window?.setContentSize(NSSize(width:1440,height:900))
+            await pause(500)
+            let contentSize=controller.window?.contentView?.bounds.size ?? .zero
+            record("1440x900 content baseline",contentSize.width==1440 && contentSize.height==900,"Actual content \(contentSize)")
             controller.setTheme("light",persist:false)
             guard await wait("workspace loads",condition:{(try? await self.evaluate(self.controller.workspace,"window.__workspaceReady === true")) as? Bool == true}) else {finish();return}
             record("trusted bridge round trip",controller.ready && controller.acceptedBridgeRequests>0)
@@ -52,40 +96,63 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
             _=try await evaluate(controller.workspace,"window.maviso.request('shell.exec',{command:'echo forbidden'}).then(()=>window.__unknown='allowed').catch(()=>window.__unknown='denied'); void 0;")
             _=await wait("unknown method response",condition:{(try? await self.evaluate(self.controller.workspace,"window.__unknown")) as? String == "denied"})
             record("unknown methods fail closed",controller.rejectedBridgeRequests>0)
+            // Native harness exercises the actual isolated-world -> native source boundary,
+            // not webpage access to the observer. User pointer capture is separately tested.
+            _=try await controller.browser.webView.evaluateJavaScript("window.webkit.messageHandlers.selectionCapture.postMessage({type:'selection',text:'Public selection',rects:[{x:10,y:10,width:100,height:20}],title:'Public test'}); void 0;",in:nil,contentWorld:controller.browser.selectionWorld)
+            _=await wait("isolated selection accepted",condition:{self.controller.browser.selection != nil})
+            record("selection source is native URL",controller.browser.selection?["url"] as? String == url.absoluteString)
+            _=try await evaluate(controller.browser.webView,"history.pushState({},'', '/changed');")
+            await pause()
+            do {_=try controller.browser.quoteSelection();record("history change invalidates quote",false)}catch{record("history change invalidates quote",true)}
+            _=try await evaluate(controller.browser.webView,"history.replaceState({},'', '/article.html');")
             let editor=controller.workspace
             controller.window?.makeFirstResponder(editor)
-            _=try await evaluate(editor,"document.querySelector('#editor').focus();document.querySelector('#title').textContent='原生验证：内容仍可编辑';")
+            _=try await evaluate(editor,"document.querySelector('#editor').focus();const r=document.createRange();r.selectNodeContents(document.querySelector('#title'));r.collapse(false);const s=window.getSelection();s.removeAllRanges();s.addRange(r);window.__inputEvents=0;document.querySelector('#editor').addEventListener('input',()=>window.__inputEvents++); void 0;")
+            nativeType(" NATIVE-EDIT")
+            let typed=await wait("native typing reaches editor",condition:{(try? await self.evaluate(editor,"document.querySelector('#title').textContent.includes('NATIVE-EDIT') && window.__inputEvents > 0")) as? Bool == true})
+            record("native key event edits content",typed,"Observed editor input event and inserted text")
             record("editor focus",(try await evaluate(editor,"document.activeElement.id")) as? String == "editor")
             controller.window?.makeFirstResponder(controller.browser.webView)
             record("browser receives native focus",controller.window?.firstResponder?.isKind(of:WKWebView.self)==true || (controller.window?.firstResponder as? NSView)?.isDescendant(of:controller.browser.webView)==true)
             controller.window?.makeFirstResponder(editor)
-            _=try await evaluate(editor,"document.querySelector('#editor').focus();document.querySelector('#editor-scroll').scrollTop=180;")
-            _=try await evaluate(controller.browser.webView,"window.scrollTo(0,160)")
+            _=try await evaluate(editor,"document.querySelector('#editor').focus();document.querySelector('#editor-scroll').scrollTop=0;window.scrollTo(0,0)")
+            nativeType(" RETURN-EDIT")
             await pause()
+            record("editing resumes after browser focus",(try await evaluate(editor,"document.querySelector('#editor').textContent.includes('RETURN-EDIT') && window.__inputEvents >= 2")) as? Bool == true)
+            _=try await evaluate(controller.browser.webView,"window.scrollTo(0,0)")
+            let editorPoint=NSPoint(x:editor.frame.minX+350,y:editor.frame.minY+240)
+            let editorTarget=nativeScroll(at:editorPoint,delta:-180)
+            record("editor hit-test reaches trusted webview",editorTarget?.isDescendant(of:editor)==true)
+            await pause(500)
             let editorScroll=(try await evaluate(editor,"document.querySelector('#editor-scroll').scrollTop")) as? Double ?? 0
+            let untouchedBrowser=(try await evaluate(controller.browser.webView,"window.scrollY")) as? Double ?? -1
+            let browserFrame=controller.browser.webView.frame
+            let browserTarget=nativeScroll(at:NSPoint(x:browserFrame.midX,y:browserFrame.midY),delta:-160)
+            record("browser hit-test reaches isolated webview",browserTarget?.isDescendant(of:controller.browser.webView)==true)
+            await pause(500)
             let browserScroll=(try await evaluate(controller.browser.webView,"window.scrollY")) as? Double ?? 0
-            record("independent scroll regions",editorScroll>100 && browserScroll>100,"editor=\(editorScroll), browser=\(browserScroll)")
+            let editorAfter=(try await evaluate(editor,"document.querySelector('#editor-scroll').scrollTop")) as? Double ?? -1
+            record("native wheel routing is independent",editorScroll>100 && untouchedBrowser==0 && browserScroll>100 && abs(editorAfter-editorScroll)<2,"editor=\(editorScroll), browserBefore=\(untouchedBrowser), browser=\(browserScroll), editorAfter=\(editorAfter)")
             _=try await evaluate(editor,"document.querySelector('#editor-scroll').scrollTop=0")
             _=try await evaluate(controller.browser.webView,"window.scrollTo(0,0)")
             controller.setTheme("light",persist:false);await pause()
-            try await capture("light-1440")
+            try await capture("light")
             controller.glassHeader.themeControl.selectedSegment=1
             controller.glassHeader.themeControl.sendAction(controller.glassHeader.themeControl.action!,to:controller.glassHeader.themeControl.target)
             await pause()
             record("native theme control updates trusted UI",(try await evaluate(editor,"document.documentElement.dataset.theme")) as? String == "dark")
-            record("theme preserves edited text",(try await evaluate(editor,"document.querySelector('#title').textContent")) as? String == "原生验证：内容仍可编辑")
-            try await capture("dark-1440")
+            record("theme preserves edited text",(try await evaluate(editor,"document.querySelector('#title').textContent.includes('NATIVE-EDIT')")) as? Bool == true)
+            try await capture("dark")
             controller.window?.setContentSize(NSSize(width:1280,height:800));await pause(600)
-            let rect=try await evaluate(editor,"JSON.stringify((()=>{const r=document.querySelector('#browser-slot').getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}})())") as? String ?? "{}"
-            let object=(try? JSONSerialization.jsonObject(with:Data(rect.utf8))) as? [String:Double] ?? [:]
-            let native=controller.browser.webView.frame
-            record("browser overlay tracks resize",abs(native.minX-(object["x"] ?? -100))<2 && abs(native.width-(object["w"] ?? -100))<2,"native=\(native), CSS=\(rect)")
-            try await capture("dark-1280")
+            try await verifyOverlay("browser overlay tracks full rectangle after resize")
+            try await capture("dark-resized")
             controller.workspace.pageZoom=1.15;await pause(600)
-            record("zoom leaves browser within workspace",controller.workspace.frame.contains(controller.browser.webView.frame))
+            try await verifyOverlay("zoom aligns full browser rectangle")
+            try await capture("dark-zoom115")
             controller.workspace.pageZoom=1.0;await pause()
             let reduced=controller.glassHeader.isReducedTransparency
             if args.contains("--expect-reduced-transparency"){record("system Reduce Transparency enabled",reduced,"NSWorkspace accessibilityDisplayShouldReduceTransparency");try await capture("reduced-transparency")}
+            else if args.contains("--expect-standard-transparency"){record("system Reduce Transparency disabled",!reduced,"reduceTransparency=\(reduced)")}
             else{record("accessibility state observed",true,"reduceTransparency=\(reduced)")}
             do {try controller.browser.navigate(URL(string:"maviso://app/index.html")!);record("application scheme blocked in browser",false)}catch{record("application scheme blocked in browser",true,error.localizedDescription)}
             try controller.browser.navigate(URL(string:"http://127.0.0.1:18766/unavailable")!)
@@ -94,7 +161,7 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
             try controller.browser.navigate(url)
             _=await wait("browser recovers",condition:{self.controller.browser.webView.title == "来源笔记 · 公开测试样本" && !self.controller.browser.webView.isLoading})
             record("recovery clears actual failure UI",(try await evaluate(editor,"!document.querySelector('#browser-message').classList.contains('error')")) as? Bool == true)
-            record("failure recovery preserves editing",(try await evaluate(editor,"document.querySelector('#title').textContent")) as? String == "原生验证：内容仍可编辑")
+            record("failure recovery preserves editing",(try await evaluate(editor,"document.querySelector('#title').textContent.includes('NATIVE-EDIT')")) as? Bool == true)
             try await capture("browser-recovered")
         } catch {record("runtime exception",false,error.localizedDescription)}
         finish()
@@ -105,6 +172,7 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
         struct Report:Codable {let status:String;let os:String;let screenshotSource:String;let checks:[Check];let screenshots:[String]}
         let report=Report(status:passed ? "passed":"failed",os:ProcessInfo.processInfo.operatingSystemVersionString,screenshotSource:"macOS screencapture -l native NSWindow",checks:checks,screenshots:screenshots)
         if let data=try? encoder.encode(report){try? data.write(to:output.appendingPathComponent("results.json"))}
+        if let mode=originalDisplayMode {CGDisplaySetDisplayMode(CGMainDisplayID(),mode,nil)}
         fflush(stdout);exit(passed ? 0:1)
     }
 }

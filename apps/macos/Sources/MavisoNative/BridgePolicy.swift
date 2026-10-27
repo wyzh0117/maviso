@@ -60,3 +60,11 @@ public struct AssetResolver {
 public protocol TaskLauncher { func start(method:String, params:Data) async throws -> String; func cancel(jobID:String) async throws }
 public protocol CredentialStore { func status(connectionID:String) throws -> Bool }
 public protocol AuthorizedFileAccess { func chooseDocument() async throws -> URL? }
+
+public enum SelectionSourcePolicy {
+    public static func permits(capturedURL:URL?,currentURL:URL?,frameURL:URL?,isLoading:Bool)->Bool {
+        guard !isLoading,let capturedURL,let currentURL,let frameURL,
+              BridgePolicy.permitsBrowserURL(currentURL) else{return false}
+        return capturedURL == currentURL && frameURL == currentURL
+    }
+}

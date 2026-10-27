@@ -13,6 +13,7 @@
     for (let i=0;i<selection.rangeCount;i++) {
       const range=selection.getRangeAt(i);
       if ([range.startContainer,range.endContainer].some(n=>n.parentElement?.closest('input,textarea,select,[contenteditable]'))) return null;
+      if (Array.from(document.querySelectorAll('input,textarea,select,[contenteditable]')).some(node=>range.intersectsNode(node))) return null;
       for (const r of range.getClientRects()) if (r.width>0 && r.height>0) rects.push({x:r.x,y:r.y,width:r.width,height:r.height});
     }
     return rects.length ? {type:'selection',text,rects:rects.slice(0,200),title:document.title.slice(0,512)} : null;
