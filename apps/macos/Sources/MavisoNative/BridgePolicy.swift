@@ -19,12 +19,12 @@ public struct BridgeRequest {
     public let id: String
     public let method: String
     public let params: [String:Any]
-    public static let allowed: Set<String> = ["host.ready","host.capabilities","theme.set","browser.setFrame","browser.navigate","browser.back","browser.forward","browser.reload","browser.quoteSelection"]
+    public static let allowed: Set<String> = ["host.ready","host.capabilities","theme.set","browser.setFrame","browser.navigate","browser.back","browser.forward","browser.reload","browser.quoteSelection","browser.activate","browser.close","document.new","document.open","document.save","document.checkpoint","document.recover","document.discardRecovery","files.chooseDirectory","files.list","files.open","media.import","models.list","models.save","models.credential","models.delete","tasks.start","tasks.get","tasks.cancel","outputs.save"]
     public init(body: Any) throws {
         guard let object = body as? [String:Any], let id = object["id"] as? String, !id.isEmpty, id.count <= 128,
               let method = object["method"] as? String, Self.allowed.contains(method),
               let params = object["params"] as? [String:Any] else { throw HostError.invalid("Invalid or unsupported host request") }
-        guard JSONSerialization.isValidJSONObject(object), let bytes = try? JSONSerialization.data(withJSONObject:object), bytes.count <= 65_536 else { throw HostError.invalid("Host request exceeds limit") }
+        guard JSONSerialization.isValidJSONObject(object), let bytes = try? JSONSerialization.data(withJSONObject:object), bytes.count <= 24*1024*1024 else { throw HostError.invalid("Host request exceeds limit") }
         self.id = id; self.method = method; self.params = params
     }
 }

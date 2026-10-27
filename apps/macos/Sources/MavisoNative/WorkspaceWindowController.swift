@@ -3,7 +3,13 @@ import WebKit
 
 public final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     public let workspace:WKWebView
-    public let browser:BrowserHost
+    public var browser:BrowserHost { browsers[activeTabID]! }
+    private var browsers:[String:BrowserHost]=[:]
+    private var activeTabID="proof"
+    private let services:NativeHostServices?
+    private let serviceError:String?
+    private let mediaHandler:DocumentMediaHandler?
+    private var inFlight=Set<String>()
     public let glassHeader=GlassHostView(frame:.zero)
     public private(set) var theme="light"
     public private(set) var acceptedBridgeRequests=0
@@ -15,13 +21,19 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
     private var browserVisible=false
     private let schemeHandler:BundledSchemeHandler
     public init(workspaceRoot:URL=NativeResources.workspace,browserConfiguration:WKWebViewConfiguration=WKWebViewConfiguration()) {
+        let proof=workspaceRoot.standardizedFileURL==NativeResources.root.appendingPathComponent("Web").standardizedFileURL
+        var service:NativeHostServices?,failure:String?
+        if !proof{do{service=try NativeHostServices()}catch{failure=error.localizedDescription}}
+        services=service;serviceError=failure
+        mediaHandler=service.map{DocumentMediaHandler(registry:$0.assets)}
         let config=WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         schemeHandler=BundledSchemeHandler(root:workspaceRoot)
         config.setURLSchemeHandler(schemeHandler,forURLScheme:"maviso")
+        if let mediaHandler{config.setURLSchemeHandler(mediaHandler,forURLScheme:"maviso-file")}
         config.preferences.javaScriptCanOpenWindowsAutomatically=false
         workspace=WKWebView(frame:.zero,configuration:config)
-        browser=BrowserHost(configuration:browserConfiguration)
+        browsers["proof"]=BrowserHost(configuration:browserConfiguration)
         let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1440,height:900),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         super.init(window:window)
         window.title="满视 Maviso"
@@ -43,8 +55,9 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         if let bootstrap=try? String(contentsOf:NativeResources.root.appendingPathComponent("HostBridge.js"),encoding:.utf8) {
             config.userContentController.addUserScript(WKUserScript(source:bootstrap,injectionTime:.atDocumentStart,forMainFrameOnly:true))
         }
-        browser.onEvent={ [weak self] type,payload in self?.emit(type,payload:payload) }
-        browser.onSelection={ [weak self] selection in self?.showQuote(selection) }
+        configureBrowser(browser,id:"proof")
+        services?.window=window
+        services?.onEvent={ [weak self] type,payload in self?.emit(type,payload:payload) }
         glassHeader.onThemeChange={ [weak self] value in self?.setTheme(value) }
         let saved=UserDefaults.standard.string(forKey:"maviso.theme")
         setTheme(saved=="dark" ? "dark":"light",persist:false)
@@ -78,35 +91,73 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         guard message.webView === workspace,BridgePolicy.permits(url:message.frameInfo.request.url,isMainFrame:message.frameInfo.isMainFrame),BridgePolicy.permits(url:workspace.url,isMainFrame:true) else { rejectedBridgeRequests += 1;return }
         do {
             let request=try BridgeRequest(body:message.body)
-            acceptedBridgeRequests += 1
-            let result=try handle(request)
-            deliver(["id":request.id,"result":result],function:"receive")
+            guard inFlight.count<64,!inFlight.contains(request.id) else{throw HostError.invalid("Too many or duplicate native requests")}
+            acceptedBridgeRequests += 1;inFlight.insert(request.id)
+            Task{@MainActor [weak self] in
+                guard let self else{return};defer{self.inFlight.remove(request.id)}
+                do{let result=try await self.handle(request);self.deliver(["id":request.id,"result":result],function:"receive")}
+                catch{self.rejectedBridgeRequests += 1;self.deliver(["id":request.id,"error":["code":(error as? WorkerFailure)?.code ?? "HOST_REJECTED","message":error.localizedDescription]],function:"receive")}
+            }
         } catch {
             rejectedBridgeRequests += 1
             if let body=message.body as? [String:Any],let id=body["id"] as? String,id.count<=128 {deliver(["id":id,"error":["code":"HOST_REJECTED","message":error.localizedDescription]],function:"receive")}
         }
     }
-    private func handle(_ request:BridgeRequest) throws -> Any {
+    private func handle(_ request:BridgeRequest) async throws -> Any {
         switch request.method {
         case "host.ready","host.capabilities":
             ready=true
-            return ["native":true,"nativeGlass":true,"theme":theme,"minimumMacOS":"26.0","browserIsolation":"separate-webview-and-content-world","fileAccess":false,"taskLauncher":false,"keychain":false,"reducedTransparency":glassHeader.isReducedTransparency]
+            var result:[String:Any]=["native":true,"nativeGlass":true,"theme":theme,"minimumMacOS":"26.0","browserIsolation":"separate-webview-and-content-world","fileAccess":services != nil,"taskLauncher":false,"keychain":services != nil,"reducedTransparency":glassHeader.isReducedTransparency]
+            if let serviceError{result["serviceError"]=serviceError}
+            if let services{
+                do{let initialized=try await services.initialize();result["recovery"]=initialized["recovery"] ?? [];result["taskLauncher"]=true}
+                catch{result["serviceError"]=error.localizedDescription;result["recovery"]=[]}
+            }
+            return result
         case "theme.set":
             guard let theme=request.params["theme"] as? String,["light","dark"].contains(theme) else{throw HostError.invalid("Only Light and Dark themes are supported")}
             setTheme(theme);return ["theme":theme]
+        case "browser.activate":
+            let id=try tabID(request.params);_=try tab(id,create:true)
+            browser.clearSelection();browser.webView.isHidden=true;activeTabID=id;browserVisible=false;quoteButton.isHidden=true
+            emit("browser.state",payload:["tabId":id,"url":browser.webView.url?.absoluteString ?? "","title":browser.webView.title ?? "网页","loading":browser.webView.isLoading,"canGoBack":browser.webView.canGoBack,"canGoForward":browser.webView.canGoForward]);return ["active":true]
+        case "browser.close":
+            let id=try tabID(request.params)
+            if let closing=browsers[id],id != "proof"{closing.clearSelection();closing.webView.stopLoading();closing.webView.removeFromSuperview();browsers.removeValue(forKey:id)}
+            if activeTabID==id{activeTabID="proof";browserVisible=false;applyBrowserRect()};return ["closed":true]
         case "browser.setFrame":
+            let id=try tabID(request.params)
+            guard id==activeTabID else{return ["applied":false]}
             guard let x=request.params["x"] as? Double,let y=request.params["y"] as? Double,let width=request.params["width"] as? Double,let height=request.params["height"] as? Double,let visible=request.params["visible"] as? Bool else {throw HostError.invalid("Invalid browser frame")}
             browserRect=try BrowserRect(x:x,y:y,width:width,height:height);browserVisible=visible;applyBrowserRect();return ["applied":true]
         case "browser.navigate":
             guard let text=request.params["url"] as? String,let url=URL(string:text) else{throw HostError.invalid("Invalid URL")}
-            try browser.navigate(url);return ["loading":true]
-        case "browser.back": browser.clearSelection();browser.webView.goBack();return [:] as [String:Any]
-        case "browser.forward": browser.clearSelection();browser.webView.goForward();return [:] as [String:Any]
-        case "browser.reload": browser.clearSelection();browser.webView.reload();return [:] as [String:Any]
-        case "browser.quoteSelection":return try browser.quoteSelection()
-        default:throw HostError.unavailable("This capability has not been implemented")
+            try tab(tabID(request.params),create:true).navigate(url);return ["loading":true]
+        case "browser.back","browser.forward","browser.reload":
+            let target=try tab(tabID(request.params));target.clearSelection()
+            if request.method=="browser.back"{target.webView.goBack()}else if request.method=="browser.forward"{target.webView.goForward()}else{target.webView.reload()};return [:] as [String:Any]
+        case "browser.quoteSelection":
+            guard try tabID(request.params)==activeTabID else{throw HostError.denied("只能引用当前网页选区")};return try browser.quoteSelection()
+        default:
+            guard let services else{throw HostError.unavailable(serviceError ?? "架构验证包未包含完整文档与任务服务，请使用完整应用包")}
+            return try await services.handle(request.method,params:request.params)
         }
     }
+    private func tabID(_ p:[String:Any])throws->String{
+        guard let id=p["tabId"] as? String ?? (p["tabId"]==nil ? "proof":nil),id.range(of:"^[A-Za-z0-9_-]{1,100}$",options:.regularExpression) != nil else{throw HostError.invalid("Invalid browser tab reference")};return id
+    }
+    private func tab(_ id:String,create:Bool=false)throws->BrowserHost{
+        if let browser=browsers[id]{return browser}
+        guard create,browsers.count<33 else{throw HostError.invalid("网页标签不存在，或已达到 32 个标签上限")}
+        let browser=BrowserHost();browsers[id]=browser;configureBrowser(browser,id:id)
+        browser.webView.isHidden=true;root.addSubview(browser.webView,positioned:.below,relativeTo:quoteButton);return browser
+    }
+    private func configureBrowser(_ browser:BrowserHost,id:String){
+        browser.onEvent={ [weak self] type,payload in var tagged=payload;tagged["tabId"]=id;self?.emit(type,payload:tagged) }
+        browser.onSelection={ [weak self] selection in guard self?.activeTabID==id else{return};self?.showQuote(selection) }
+    }
+    public func shutdown(){services?.worker.stop();for browser in browsers.values{browser.webView.stopLoading()}}
+    public func windowWillClose(_ notification:Notification){shutdown()}
     private func applyBrowserRect() {
         guard let rect=browserRect,browserVisible else{browser.webView.isHidden=true;quoteButton.isHidden=true;return}
         let zoom=Double(workspace.pageZoom)

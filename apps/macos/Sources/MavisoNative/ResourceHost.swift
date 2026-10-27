@@ -28,7 +28,7 @@ final class BundledSchemeHandler: NSObject, WKURLSchemeHandler {
             guard let url=urlSchemeTask.request.url else { throw HostError.invalid("Missing resource URL") }
             let file=try resolver.resolve(url), data=try Data(contentsOf:file)
             let mime=UTType(filenameExtension:file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            let headers=["Content-Type":mime,"Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'","X-Content-Type-Options":"nosniff"]
+            let headers=["Content-Type":mime,"Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' maviso-file: data: blob:; media-src maviso-file: blob:; font-src 'self'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'","X-Content-Type-Options":"nosniff"]
             let response=HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",headerFields:headers)!
             urlSchemeTask.didReceive(response); urlSchemeTask.didReceive(data); urlSchemeTask.didFinish()
         } catch { urlSchemeTask.didFailWithError(error) }

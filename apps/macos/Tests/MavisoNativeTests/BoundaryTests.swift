@@ -12,6 +12,8 @@ final class BoundaryTests: XCTestCase {
     }
     func testUnknownMethodsAndMalformedRequestsAreRejected() throws {
         XCTAssertThrowsError(try BridgeRequest(body: ["id":"1", "method":"shell.exec", "params":[:]]))
+        XCTAssertThrowsError(try BridgeRequest(body:["id":"1","method":"document.root","params":[:]]))
+        XCTAssertEqual(try BridgeRequest(body:["id":"1","method":"document.open","params":[:]]).method,"document.open")
         XCTAssertThrowsError(try BridgeRequest(body: ["id":1, "method":"host.ready"]))
         XCTAssertThrowsError(try BridgeRequest(body: ["id":"1", "method":"host.ready", "params":"bad"]))
         XCTAssertEqual(try BridgeRequest(body:["id":"x", "method":"host.ready", "params":[:]]).id, "x")
