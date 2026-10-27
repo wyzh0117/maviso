@@ -4,6 +4,7 @@ import CoreGraphics
 import CryptoKit
 import Foundation
 import MavisoNative
+import MavisoAcceptanceSupport
 
 extension IntegrationVerifier {
     func key(_ characters:String,code:UInt16,modifiers:NSEvent.ModifierFlags=[],window:NSWindow){
@@ -26,22 +27,60 @@ extension IntegrationVerifier {
         print("Native picker OS input postAccess=\(allowed) accessibility=\(trusted)")
         guard allowed else{throw HostError.unavailable("Native picker automation needs existing OS event-post authorization; no event posted or permission requested")}
     }
-    func guardPickerInput(_ panel:NSSavePanel)throws{
-        try requirePickerAuthorization()
-        guard panel.isVisible,panel.isKeyWindow,NSApp.keyWindow === panel,panel.sheetParent === controller.window,NSWorkspace.shared.frontmostApplication?.processIdentifier==getpid() else{throw HostError.denied("Native picker input requires this test process's exact foreground sheet")}
+    func pickerKeyIsOwned(_ panel:NSSavePanel,folderPhase:Bool)->Bool{
+        guard let key=NSApp.keyWindow,key.isVisible else{return false}
+        if key === panel{return panel.isKeyWindow}
+        guard folderPhase else{return false}
+        var cursor:NSWindow?=key,seen=Set<ObjectIdentifier>()
+        for _ in 0..<8{
+            guard let current=cursor,seen.insert(ObjectIdentifier(current)).inserted else{return false}
+            if current === panel{return true}
+            cursor=current.sheetParent ?? current.parent
+        }
+        return false
     }
-    func postPickerKey(_ panel:NSSavePanel,code:CGKeyCode,flags:CGEventFlags=[],text:String?=nil)async throws{
-        try guardPickerInput(panel)
-        for down in [true,false]{
-            guard let event=CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:down) else{throw HostError.unavailable("Cannot construct authorized native picker key")}
-            event.flags=flags
-            if let text{
-                let utf16=Array(text.utf16);guard utf16.count<=4096 else{throw HostError.invalid("Public picker input is too long")}
-                utf16.withUnsafeBufferPointer{event.keyboardSetUnicodeString(stringLength:utf16.count,unicodeString:$0.baseAddress)}
+    func guardPickerInput(_ panel:NSSavePanel,folderPhase:Bool=false)throws{
+        try requirePickerAuthorization()
+        let owned=pickerKeyIsOwned(panel,folderPhase:folderPhase)
+        let foreground=NSWorkspace.shared.frontmostApplication?.processIdentifier==getpid()
+        guard owned,(panel.isVisible || folderPhase),panel.sheetParent === controller.window,foreground else{
+            print("Picker focus rejected folderPhase=\(folderPhase) owned=\(owned) foreground=\(foreground) key=\(NSApp.keyWindow?.windowNumber ?? -1) original=\(panel.windowNumber) ownPID=\(getpid()) frontPID=\(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1) frontBundle=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil")")
+            for window in NSApp.windows where window.isVisible || window.isKeyWindow{
+                print("Picker window class=\(String(describing:Swift.type(of:window))) id=\(window.windowNumber) visible=\(window.isVisible) key=\(window.isKeyWindow) sheetParent=\(window.sheetParent?.windowNumber ?? -1) parent=\(window.parent?.windowNumber ?? -1)")
             }
-            event.post(tap:.cghidEventTap);await pause(40)
+            throw HostError.denied("Native picker input requires the exact foreground panel or its proven Go-to-Folder child")
+        }
+    }
+    func postPickerKey(_ panel:NSSavePanel,code:CGKeyCode,flags:CGEventFlags=[],text:String?=nil,folderPhase:Bool=false)async throws{
+        let chunks:[String?]
+        if let text{
+            guard text.utf16.count<=4096 else{throw HostError.invalid("Public picker input is too long")}
+            chunks=AcceptanceInput.keyChunks(text).map{Optional($0)}
+        }else{chunks=[nil]}
+        for chunk in chunks{
+            try guardPickerInput(panel,folderPhase:folderPhase)
+            for down in [true,false]{
+                guard let event=CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:down) else{throw HostError.unavailable("Cannot construct authorized native picker key")}
+                event.flags=flags
+                if let chunk{
+                    let utf16=Array(chunk.utf16)
+                    utf16.withUnsafeBufferPointer{event.keyboardSetUnicodeString(stringLength:utf16.count,unicodeString:$0.baseAddress!)}
+                }
+                event.post(tap:.cghidEventTap);await pause(40)
+            }
         }
         await pause(200)
+    }
+    func navigatePicker(_ panel:NSSavePanel,to location:URL)async throws{
+        let path=location.resolvingSymlinksInPath().standardizedFileURL.path
+        let roots=[output,URL(fileURLWithPath:FileManager.default.currentDirectoryPath).appendingPathComponent("tests/fixtures")].map{$0.resolvingSymlinksInPath().standardizedFileURL.path}
+        guard location.isFileURL,roots.contains(where:{path.hasPrefix($0+"/")}) else{throw HostError.denied("Picker navigation is restricted to approved public fixtures and owned test output")}
+        try await postPickerKey(panel,code:5,flags:[.maskCommand,.maskShift]);await pause(500)
+        try await postPickerKey(panel,code:0,flags:.maskCommand,folderPhase:true)
+        try await postPickerKey(panel,code:0,text:path,folderPhase:true)
+        try await postPickerKey(panel,code:36,folderPhase:true)
+        try await wait("Go-to-Folder returns to the original picker",seconds:10){!panel.isVisible || self.pickerKeyIsOwned(panel,folderPhase:false)}
+        await pause(300)
     }
     func confirmNativePanel(_ panel:NSSavePanel)async throws{
         // Remote file panels require OS-authorized user input. No local OK action,
@@ -55,10 +94,7 @@ extension IntegrationVerifier {
             // the remote view. Enter the public defaults through its real controls.
             try await postPickerKey(panel,code:0,flags:.maskCommand)
             try await postPickerKey(panel,code:0,text:panel.nameFieldStringValue)
-            try await postPickerKey(panel,code:5,flags:[.maskCommand,.maskShift]);await pause(500)
-            try await postPickerKey(panel,code:0,flags:.maskCommand)
-            try await postPickerKey(panel,code:0,text:chosen)
-            try await postPickerKey(panel,code:36);await pause(700)
+            try await navigatePicker(panel,to:directory)
             try await capture("native-save-picker-actual-input")
         }
         mark("authorized native picker Return input")
@@ -80,16 +116,10 @@ extension IntegrationVerifier {
     func selectFileInNativePanel(_ file:URL)async throws{
         try await wait("actual NSOpenPanel visible"){NSApp.windows.contains{$0 is NSOpenPanel && $0.isVisible}}
         guard let panel=NSApp.windows.compactMap({$0 as? NSOpenPanel}).first(where:{$0.isVisible}) else{throw HostError.unavailable("Actual NSOpenPanel not found")}
-        panel.directoryURL=file.deletingLastPathComponent();await pause(400)
-        // Use the native file picker's standard Go to Folder field, not an injected
-        // file grant or a renderer-supplied absolute path.
-        key("g",code:5,modifiers:[.command,.shift],window:panel)
-        try await wait("native Go to Folder text input",seconds:8){NSApp.keyWindow?.firstResponder is NSTextView}
-        guard let input=NSApp.keyWindow?.firstResponder as? NSTextView,let navigationWindow=NSApp.keyWindow else{throw HostError.unavailable("Native file navigation field did not open")}
-        input.selectAll(nil);input.insertText(file.path,replacementRange:input.selectedRange());key("\r",code:36,window:navigationWindow)
-        try await wait("native picker selects exact public fixture",seconds:10){panel.urls.contains{$0.resolvingSymlinksInPath()==file.resolvingSymlinksInPath()}}
+        try await navigatePicker(panel,to:file)
         if panel.isVisible{try await confirmNativePanel(panel)}
         try await wait("native file picker confirms grant"){!panel.isVisible}
+        guard panel.urls.contains(where:{AcceptancePath.matches($0,file)}) else{throw HostError.denied("native picker returned a different fixture")}
     }
     func readSession(_ applicationRoot:URL)throws->(root:URL,snapshot:[String:Any])?{
         guard let directories=try? FileManager.default.contentsOfDirectory(at:applicationRoot.appendingPathComponent("Documents"),includingPropertiesForKeys:nil) else{return nil}

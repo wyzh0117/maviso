@@ -33,3 +33,13 @@ test('native live credentials follow a successful complete secret-free UI baseli
  assert(baseline.includes('bash scripts/native-integration-test.sh --run-only'));
  assert(!baseline.includes('continue-on-error: true'));
 });
+
+test('public media acceptance separates honest unverified fallback from complete-media success before secrets',async()=>{
+ const {readFile}=await import('node:fs/promises');const workflow=await readFile(new URL('../../.github/workflows/application.yml',import.meta.url),'utf8');
+ const gate=workflow.indexOf('Exercise one public CC0 clip through the packaged worker');
+ assert(gate>0&&gate<workflow.indexOf('MAVISO_DEEPSEEK_TEST_KEY:'));
+ assert(workflow.includes('public-video-smoke.mjs "$APP" "$OUT"'));
+ assert(workflow.includes("r.actualPublicTransfer!==true||r.actualDecode!==true"));
+ assert(workflow.includes("r.status!=='unverified'||r.sourceCompletenessVerified!==false||r.honestFallback!==true"));
+ assert(!workflow.includes('public-video-smoke.mjs "$APP" "$OUT" || true'));
+});

@@ -1,5 +1,5 @@
 {
-  "attempt": 11,
-  "scope": "Read-only existing OS event-post authorization before native picker automation",
-  "reason": "Only already-authorized real system keyboard input; no prompt, TCC mutation, private SPI, or synthetic grant"
+  "attempt": 12,
+  "scope": "Authorized foreground native picker and proven Go-to-Folder child",
+  "reason": "Bounded parent ancestry and scalar-safe actual keyboard input; no permission changes or synthetic grants"
 }

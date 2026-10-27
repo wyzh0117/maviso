@@ -26,11 +26,26 @@ test('Quartz picker input requires existing permission and exact own foreground 
  assert.match(source,/panel\.isKeyWindow/);
  assert.match(source,/panel\.sheetParent === controller\.window/);
  assert.doesNotMatch(source,/CGRequestPostEventAccess|AXIsProcessTrustedWithOptions|tccutil|TCC\.db/);
- assert.match(source,/guardPickerInput\(panel\)[\s\S]*event\.post\(tap:\.cghidEventTap\)/);
+ assert.match(source,/guardPickerInput\(panel,folderPhase:folderPhase\)[\s\S]*event\.post\(tap:\.cghidEventTap\)/);
 });
 test('picker authorization is checked before starting the long native UI flow',()=>{
  const main=readFileSync(root+'main.swift','utf8');
  const start=main.indexOf('func run()async');
  const probe=main.indexOf('try requirePickerAuthorization()',start),ui=main.indexOf('configureDisplay()',start);
  assert(probe>start&&probe<ui,'denied OS input must fail before creating the test workspace');
+});
+test('nested picker keys are restricted to explicit folder phase and proven native ancestry',()=>{
+ const source=readFileSync(root+'ImportGate.swift','utf8');
+ assert.match(source,/folderPhase:Bool=false/);
+ assert.match(source,/guard folderPhase else\{return false\}/);
+ assert.match(source,/current === panel/);
+ assert.match(source,/current\.sheetParent \?\? current\.parent/);
+ assert.match(source,/for _ in 0<\.\.8|for _ in 0\.\.<8/);
+ assert.doesNotMatch(source,/firstResponder as\? NSTextView/);
+ assert.match(source,/native picker returned a different fixture/);
+});
+test('Quartz public text is chunked and focus is checked again for every chunk',()=>{
+ const source=readFileSync(root+'ImportGate.swift','utf8');
+ assert.match(source,/AcceptanceInput\.keyChunks\(text\)/);
+ assert.match(source,/for chunk in chunks\{\s*try guardPickerInput/);
 });

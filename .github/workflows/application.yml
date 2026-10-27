@@ -61,6 +61,30 @@ jobs:
           name: maviso-native-build-evidence
           path: artifacts/native-integration/
           if-no-files-found: warn
+      - name: Exercise one public CC0 clip through the packaged worker
+        run: |
+          set -euo pipefail
+          IFS= read -r APP < dist/native-acceptance/relocated-app-path.txt
+          OUT="$GITHUB_WORKSPACE/artifacts/native-public-media"
+          set +e
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" LANG=en_US.UTF-8 "$APP/Contents/Resources/Runtime/node/bin/node" tests/native/public-video-smoke.mjs "$APP" "$OUT"
+          RESULT=$?
+          set -e
+          node - "$OUT/public-video-results.json" "$RESULT" <<'NODE'
+          const fs=require('node:fs'),r=JSON.parse(fs.readFileSync(process.argv[2],'utf8')),status=Number(process.argv[3]);
+          if(![0,2].includes(status)||r.actualPublicTransfer!==true||r.actualDecode!==true||r.modelAPICalls!==0||r.credentialsProvided!==false||r.checks.pinnedSourceBytes!==true||r.checks.actualProductionProxyTransport!==true||r.cleanup.workerExited!==true||r.cleanup.privateDataRemoved!==true||r.cleanup.remainingLiveToolGroups!==0)throw Error('Public transfer/decode or cleanup failed; preserve the evidence without claiming success');
+          if(status===0&&(r.status!=='passed'||r.sourceCompletenessVerified!==true))throw Error('Complete-media evidence mismatch');
+          if(status===2&&(r.status!=='unverified'||r.sourceCompletenessVerified!==false||r.honestFallback!==true))throw Error('Unverified fallback evidence mismatch');
+          console.log(status===0?'Public media completeness verified':'Public bytes and full decode passed; source completeness remains explicitly UNVERIFIED');
+          NODE
+          /usr/bin/codesign --verify --deep --strict "$APP"
+      - name: Upload secret-free public media evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: maviso-native-public-media-evidence
+          path: artifacts/native-public-media/
+          if-no-files-found: warn
       - name: Complete bundled UI baseline without live credentials
         env:
           NATIVE_LIVE_REQUIRED: '0'
