@@ -1,5 +1,6 @@
 // Synthetic process-loader diagnosis only. No document or downloaded executable is run.
 import { describeProcessResult } from './process-result.ts';
+import { diagnoseSyntheticAppKit } from './appkit-diagnosis.ts';
 import path from 'node:path';import {tmpdir,homedir} from 'node:os';
 import {mkdtemp,mkdir,writeFile,readFile,rm,realpath,readdir,stat} from 'node:fs/promises';
 import {spawnSync} from 'node:child_process';import net from 'node:net';
@@ -41,16 +42,9 @@ try{
   }finally{report.keychain.cleanup=run(keychainProbe,['delete',service],keychainEnv);if(report.keychain.cleanup.status!==0||![0,-25300].includes(JSON.parse(report.keychain.cleanup.stdout).status))throw new Error('Synthetic Keychain cleanup failed');}
  }
  if(report.results[0].status===0){
-  const appBundle=path.join(office,'MavisoAppKitProbe.app'),appkitProbe=path.join(appBundle,'Contents/MacOS/maviso-appkit-probe');
-  await mkdir(path.dirname(appkitProbe),{recursive:true});
-  await writeFile(path.join(appBundle,'Contents/Info.plist'),`<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.maviso.runtime.appkit.${path.basename(base)}</string><key>CFBundleExecutable</key><string>maviso-appkit-probe</string><key>CFBundlePackageType</key><string>APPL</string><key>NSPrincipalClass</key><string>NSApplication</string></dict></plist>`);
-  const compiled=run('/usr/bin/xcrun',['clang','-O2',path.join(import.meta.dirname,'appkit-probe.m'),'-framework','AppKit','-o',appkitProbe]);if(compiled.status!==0)throw new Error(JSON.stringify(compiled));
-  report.appkit={};
-  // Fresh bundle runs sandbox-first: a successful unsandboxed launch must not prime LaunchServices.
-  report.appkit.restricted=run('/usr/bin/sandbox-exec',['-D',`JOB=${job}`,'-D',`OFFICE=${office}`,'-f',path.join(base,'production.sb'),appkitProbe]);
-  report.appkit.positive=run(appkitProbe,[]);
-  if(report.appkit.positive.status!==0)throw new Error('AppKit positive bootstrap control failed');
-  if(report.appkit.restricted.status!==0)throw new Error('AppKit sandbox bootstrap failed');
+  report.appkit=await diagnoseSyntheticAppKit(office,job,policy);
+  if(!report.appkit.positivePassed)throw new Error('AppKit positive bootstrap control failed');
+  if(!report.appkit.baselinePassed)throw new Error('AppKit production sandbox bootstrap failed; bounded matrix recorded');
  }
  if(report.results[0].status!==0){
   report.explicitAdHocSign=run('/usr/bin/codesign',['--force','--sign','-',probe]);
