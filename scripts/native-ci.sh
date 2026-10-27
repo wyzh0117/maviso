@@ -5,7 +5,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
 OUT="${NATIVE_ARTIFACTS:-$ROOT/artifacts/native}"; export NATIVE_ARTIFACTS="$OUT"; mkdir -p "$OUT"
 { date -u; sw_vers; uname -a; xcode-select -p; xcodebuild -version; xcrun --sdk macosx --show-sdk-version; swift --version; } | tee "$OUT/toolchain.txt"
 # Accessibility changes are confined to the ephemeral CI runner and restored even on failure.
-OLD="$(defaults read com.apple.universalaccess reduceTransparency 2>/dev/null || echo absent)"
+source "$ROOT/scripts/native-preferences.sh"
+OLD="$(normalize_preference_bool "$(defaults read com.apple.universalaccess reduceTransparency 2>/dev/null || echo absent)")"
 restore() { if [[ -n "${SERVER_PID:-}" ]]; then kill "$SERVER_PID" 2>/dev/null || true; fi; if [[ "$OLD" == absent ]]; then defaults delete com.apple.universalaccess reduceTransparency 2>/dev/null || true; else defaults write com.apple.universalaccess reduceTransparency -bool "$OLD"; fi; }
 trap restore EXIT
 defaults write com.apple.universalaccess reduceTransparency -bool false

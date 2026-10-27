@@ -32,6 +32,13 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
             if let event=NSEvent.keyEvent(with:kind,location:.zero,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,characters:text,charactersIgnoringModifiers:text,isARepeat:false,keyCode:45) {window.sendEvent(event)}
         }
     }
+    func nativeClick(at point:NSPoint) {
+        guard let window=controller.window,let root=window.contentView else{return}
+        let location=root.convert(point,to:nil)
+        for kind in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {
+            if let event=NSEvent.mouseEvent(with:kind,location:location,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:kind == .leftMouseDown ? 1:0) {window.sendEvent(event)}
+        }
+    }
     func nativeScroll(at point:NSPoint,delta:Int32) -> NSView? {
         guard let window=controller.window,let root=window.contentView,
               let target=root.hitTest(point),
@@ -115,10 +122,13 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
             controller.window?.makeFirstResponder(controller.browser.webView)
             _=await wait("browser document becomes focused",condition:{(try? await self.evaluate(self.controller.browser.webView,"document.hasFocus()")) as? Bool == true})
             record("browser receives native focus",controller.window?.firstResponder?.isKind(of:WKWebView.self)==true || (controller.window?.firstResponder as? NSView)?.isDescendant(of:controller.browser.webView)==true)
-            controller.window?.makeFirstResponder(editor)
-            _=try await evaluate(editor,"document.querySelector('#editor').focus();document.querySelector('#editor-scroll').scrollTop=0;window.scrollTo(0,0)")
-            _=await wait("workspace document regains focus",condition:{(try? await self.evaluate(editor,"document.hasFocus() && document.activeElement.id==='editor'")) as? Bool == true})
-            let beforeReturn=try await evaluate(editor,"JSON.stringify({focused:document.hasFocus(),active:document.activeElement.id,inputs:window.__inputEvents,anchor:window.getSelection()?.anchorNode?.parentElement?.id,title:document.querySelector('#title').textContent})") as? String ?? "unknown"
+            _=try await evaluate(editor,"document.querySelector('#editor-scroll').scrollTop=0;window.scrollTo(0,0)")
+            let clickJSON=try await evaluate(editor,"JSON.stringify((()=>{const r=document.querySelector('#title').getBoundingClientRect();return {x:r.x+15,y:r.y+20}})())") as? String ?? "{}"
+            let click=(try? JSONSerialization.jsonObject(with:Data(clickJSON.utf8))) as? [String:Double] ?? [:]
+            // A real return click, not a DOM Range insertion, establishes the user's new caret.
+            nativeClick(at:NSPoint(x:editor.frame.minX+(click["x"] ?? 0),y:editor.frame.minY+(click["y"] ?? 0)))
+            _=await wait("workspace click regains focus and caret",condition:{(try? await self.evaluate(editor,"document.hasFocus() && document.activeElement.id==='editor' && window.getSelection().rangeCount>0")) as? Bool == true})
+            let beforeReturn=try await evaluate(editor,"JSON.stringify({focused:document.hasFocus(),active:document.activeElement.id,inputs:window.__inputEvents,ranges:window.getSelection()?.rangeCount,anchor:window.getSelection()?.anchorNode?.parentElement?.id,title:document.querySelector('#title').textContent})") as? String ?? "unknown"
             print("Focus-return before native key: \(beforeReturn); responder=\(String(describing:controller.window?.firstResponder))")
             nativeType(" RETURN-EDIT")
             let resumed=await wait("focus-return native input arrives",condition:{(try? await self.evaluate(editor,"document.querySelector('#editor').textContent.includes('RETURN-EDIT') && window.__inputEvents >= 2")) as? Bool == true})
