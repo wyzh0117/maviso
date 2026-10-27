@@ -97,7 +97,11 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
             record("independent website stores",controller.workspace.configuration.websiteDataStore !== controller.browser.webView.configuration.websiteDataStore)
             let url=URL(string:"http://127.0.0.1:18765/article.html")!
             try controller.browser.navigate(url)
-            guard await wait("untrusted article loads",condition:{self.controller.browser.webView.title == "来源笔记 · 公开测试样本" && !self.controller.browser.webView.isLoading}) else{finish();return}
+            guard await wait("untrusted article loads",condition:{self.controller.browser.webView.title == "来源笔记 · 公开测试样本" && !self.controller.browser.webView.isLoading}) else{
+                let events=(try? await evaluate(controller.workspace,"JSON.stringify(window.__nativeEvents)")) as? String ?? "unknown"
+                print("Browser load timeout: url=\(String(describing:controller.browser.webView.url)), loading=\(controller.browser.webView.isLoading), events=\(events)")
+                finish();return
+            }
             let probe=try await evaluate(controller.browser.webView,"JSON.stringify(window.__bridgeProbe)") as? String ?? ""
             record("untrusted page has no privileged or isolated bridge",probe.contains("\"host\":\"undefined\"") && probe.contains("\"nativeHandler\":\"undefined\"") && probe.contains("\"selectionHandler\":\"undefined\""),probe)
             let before=controller.acceptedBridgeRequests

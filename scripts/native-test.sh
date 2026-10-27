@@ -6,10 +6,11 @@ OUT="${NATIVE_ARTIFACTS:-$ROOT/artifacts/native}"
 mkdir -p "$OUT"
 swift test --package-path apps/macos 2>&1 | tee "$OUT/swift-tests.log"
 bash scripts/native-build.sh
-python3 -m http.server 18765 --bind 127.0.0.1 --directory tests/native/fixtures > "$OUT/fixture-server.log" 2>&1 &
-SERVER_PID=$!
-trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
-sleep 1
+if [[ "${NATIVE_FIXTURE_SERVER_EXTERNAL:-0}" != 1 ]]; then
+ source "$ROOT/scripts/native-fixture-server.sh"
+ trap stop_native_fixture_server EXIT
+ start_native_fixture_server "$ROOT/tests/native/fixtures" "$OUT/fixture-server.log"
+fi
 # The dedicated selftest executable creates a real NSApplication/window/WKWebView, not an HTML screenshot.
 EXTRA=()
 if [[ "${NATIVE_EXPECT_STANDARD_TRANSPARENCY:-0}" == 1 ]]; then EXTRA+=(--expect-standard-transparency); fi
