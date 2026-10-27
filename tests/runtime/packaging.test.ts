@@ -72,3 +72,9 @@ test('office IPC socket path is fixed to the private cwd and converter gate prec
  const wrapper=await readFile(path.join(root,'runtime/soffice.mjs'),'utf8');assert.match(wrapper,/OSL_SOCKET_PATH:'\.'/);assert.match(wrapper,/cwd:job/);
  const pack=await readFile(path.join(root,'scripts/package-runtime.sh'),'utf8');assert(pack.indexOf('--converter-only')>0);assert(pack.indexOf('--converter-only')<pack.indexOf('bash scripts/runtime-ffmpeg.sh'));
 });
+test('only job-local Unix bind is admitted; IP and outbound permissions remain absent',async()=>{
+ const policy=await readFile(path.join(root,'runtime/soffice.sb'),'utf8');
+ assert(policy.includes('(allow network-bind (local unix-socket (subpath (param "JOB"))))'));
+ assert(policy.includes('(deny network*)'));assert(!policy.includes('(allow network-outbound'));assert(!policy.includes('(allow network-inbound'));assert(!policy.includes('(local ip'));
+ const source=await readFile(path.join(root,'tests/runtime/unix-probe.c'),'utf8');assert(source.includes('AF_UNIX'));assert(source.includes('AF_INET'));assert(source.includes('outsideUnixBindAllowed'));
+});

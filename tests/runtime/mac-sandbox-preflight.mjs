@@ -20,6 +20,11 @@ try{
  async function check(name,extra='') {const file=path.join(base,`${name}.sb`);await writeFile(file,policy+'\n'+extra+'\n');const result=run('/usr/bin/sandbox-exec',['-D',`JOB=${job}`,'-D',`OFFICE=${office}`,'-f',file,probe,'denied',...args]);report.results.push({name,...result});console.log(JSON.stringify({name,...result}));return result;}
  await check('production');
  if(report.results[0].status===0){
+  const unixProbe=path.join(office,'maviso-unix-probe');
+  const unixCompile=run('/usr/bin/xcrun',['clang','-O2',path.join(import.meta.dirname,'unix-probe.c'),'-o',unixProbe]);if(unixCompile.status!==0)throw new Error(JSON.stringify(unixCompile));
+  const unixPositive=run(unixProbe,['allowed']);report.unixBind={positive:unixPositive};if(unixPositive.status!==0)throw new Error('Unix/TCP bind positive control failed');
+  const unixBlocked=run('/usr/bin/sandbox-exec',['-D',`JOB=${job}`,'-D',`OFFICE=${office}`,'-f',path.join(base,'production.sb'),unixProbe,'denied']);
+  report.unixBind.restricted=unixBlocked;if(unixBlocked.status!==0)throw new Error('Unix bind scope control failed');
   const keychainProbe=path.join(office,'maviso-keychain-probe'),service=`com.maviso.runtime-smoke.${path.basename(base)}`,keychainEnv={...env,HOME:homedir()};
   const compiled=run('/usr/bin/xcrun',['clang','-O2',path.join(import.meta.dirname,'keychain-probe.c'),'-framework','Security','-framework','CoreFoundation','-o',keychainProbe]);
   if(compiled.status!==0)throw new Error(JSON.stringify(compiled));

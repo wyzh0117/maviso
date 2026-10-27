@@ -2,6 +2,9 @@
 (deny default)
 ; No blanket file-read*, network, mach-lookup, keychain or user-home permission.
 (deny network*)
+; LibreOffice single-instance IPC may bind only an AF_UNIX pathname inside this job.
+; No IP bind, incoming network, outgoing network, or external Unix socket permission.
+(allow network-bind (local unix-socket (subpath (param "JOB"))))
 (allow process-fork)
 (allow process-exec (subpath (param "OFFICE")))
 (allow signal (target self))

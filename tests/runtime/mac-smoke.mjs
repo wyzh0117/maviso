@@ -28,6 +28,11 @@ try{
  const aliasDenied=JSON.parse(sandbox(d,probe,['denied',dataAlias,'/System/Volumes/Data'+path.join(base,'outside-write'),path.join(d,'allowed-write'),String(port)],probeOffice));
  assert(!aliasDenied.externalReadAllowed&&!aliasDenied.externalWriteAllowed&&!aliasDenied.networkAllowed);
  evidence.checks.sandbox={control,denied,dataVolumeAlias:aliasDenied};
+ const unixProbe=path.join(probeOffice,'maviso-unix-probe');
+ run('/usr/bin/xcrun',['clang','-O2',path.join(import.meta.dirname,'unix-probe.c'),'-o',unixProbe]);
+ const unixPositive=JSON.parse(run(unixProbe,['allowed'],{cwd:d}));assert(unixPositive.jobUnixBindAllowed&&unixPositive.outsideUnixBindAllowed&&unixPositive.tcpBindAllowed);
+ const unixRestricted=JSON.parse(sandbox(d,unixProbe,['denied'],probeOffice));assert(unixRestricted.jobUnixBindAllowed&&!unixRestricted.outsideUnixBindAllowed&&!unixRestricted.tcpBindAllowed);
+ evidence.checks.unixBind={positive:unixPositive,restricted:unixRestricted};
  // Real Keychain API positive/negative control; a missing bootstrap name is not evidence.
  const keychainProbe=path.join(probeOffice,'maviso-keychain-probe'),service=`com.maviso.runtime-smoke.${path.basename(base)}`;
  run('/usr/bin/xcrun',['clang','-O2',path.join(import.meta.dirname,'keychain-probe.c'),'-framework','Security','-framework','CoreFoundation','-o',keychainProbe]);
