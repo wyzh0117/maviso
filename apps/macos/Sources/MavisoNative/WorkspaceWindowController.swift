@@ -137,7 +137,7 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         case "browser.activate":
             let id=try tabID(request.params);_=try tab(id,create:true)
             browser.clearSelection();browser.webView.isHidden=true;activeTabID=id;browserVisible=false;quoteButton.isHidden=true
-            emit("browser.state",payload:["tabId":id,"url":browser.webView.url?.absoluteString ?? "","title":browser.webView.title ?? "网页","loading":browser.webView.isLoading,"canGoBack":browser.webView.canGoBack,"canGoForward":browser.webView.canGoForward]);return ["active":true]
+            browser.publishCurrentState();return ["active":true]
         case "browser.close":
             let id=try tabID(request.params)
             if let closing=browsers[id],id != "proof"{closing.clearSelection();closing.webView.stopLoading();closing.webView.removeFromSuperview();browsers.removeValue(forKey:id)}
@@ -152,7 +152,7 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
             try tab(tabID(request.params),create:true).navigate(url);return ["loading":true]
         case "browser.back","browser.forward","browser.reload":
             let target=try tab(tabID(request.params));target.clearSelection()
-            if request.method=="browser.back"{target.webView.goBack()}else if request.method=="browser.forward"{target.webView.goForward()}else{target.webView.reload()};return [:] as [String:Any]
+            if request.method=="browser.back"{target.webView.goBack()}else if request.method=="browser.forward"{target.webView.goForward()}else{try target.reload()};return [:] as [String:Any]
         case "browser.quoteSelection":
             guard try tabID(request.params)==activeTabID else{throw HostError.denied("只能引用当前网页选区")};return try browser.quoteSelection()
         default:

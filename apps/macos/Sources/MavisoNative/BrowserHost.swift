@@ -8,6 +8,7 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     public var onSelection: (([String:Any]?)->Void)?
     public private(set) var selection: [String:Any]?
     public private(set) var blockedNavigationCount=0
+    private var navigationState=BrowserNavigationState()
     private var generation=0
     private var urlObservation:NSKeyValueObservation?
     public init(configuration: WKWebViewConfiguration = WKWebViewConfiguration()) {
@@ -24,7 +25,10 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     }
     public func navigate(_ url:URL) throws {
         guard BridgePolicy.permitsBrowserURL(url) else { blockedNavigationCount += 1; throw HostError.denied("仅允许 HTTP 或 HTTPS 网页；本地和应用地址已阻止") }
-        clearSelection(); webView.load(URLRequest(url:url))
+        navigationState.request(url);clearSelection(); webView.load(URLRequest(url:url))
+    }
+    public func reload() throws {
+        if let failed=navigationState.retryURL{try navigate(failed)}else{webView.reload()}
     }
     public func clearSelection() { generation += 1; selection=nil; onSelection?(nil) }
     public func quoteSelection() throws -> [String:Any] {
@@ -55,15 +59,29 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
             onEvent?("browser.blocked",["message":"网页请求了未获授权的地址类型"])
             decisionHandler(.cancel);return
         }
+        if navigationAction.targetFrame == nil || navigationAction.targetFrame?.isMainFrame==true{navigationState.request(url)}
         if navigationAction.targetFrame == nil { webView.load(navigationAction.request);decisionHandler(.cancel);return }
         decisionHandler(.allow)
     }
     public func webView(_ webView:WKWebView,didStartProvisionalNavigation navigation:WKNavigation!) { clearSelection();publishState(loading:true,status:"loading") }
-    public func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) { publishState(loading:false,status:"loaded") }
+    public func webView(_ webView:WKWebView,didReceiveServerRedirectForProvisionalNavigation navigation:WKNavigation!){navigationState.request(webView.url);publishState(loading:true,status:"loading")}
+    public func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) { navigationState.finish();publishState(loading:false,status:"loaded") }
     public func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) { publishFailure(error) }
     public func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error) { publishFailure(error) }
-    private func publishFailure(_ error:Error) { clearSelection();onEvent?("browser.failed",["message":error.localizedDescription,"url":webView.url?.absoluteString ?? ""]);publishState(loading:false,status:"failed") }
-    private func publishState(loading:Bool,status:String) { onEvent?("browser.state",["status":status,"url":webView.url?.absoluteString ?? "","title":webView.title ?? "网页","loading":loading,"canGoBack":webView.canGoBack,"canGoForward":webView.canGoForward]) }
+    private func publishFailure(_ error:Error) {
+        guard navigationState.fail(error,committed:webView.url) else{return}
+        clearSelection();onEvent?("browser.failed",["message":error.localizedDescription,"url":navigationState.displayURL(committed:webView.url)?.absoluteString ?? ""]);publishState(loading:false,status:"failed")
+    }
+    public func publishCurrentState(){
+        // Activation republishes failure/loading state but cannot invent a newly
+        // loaded page: only didFinish emits the loaded/recovery transition.
+        let status:String?=webView.isLoading ? "loading":navigationState.retryURL != nil ? "failed":nil
+        publishState(loading:webView.isLoading,status:status)
+    }
+    private func publishState(loading:Bool,status:String?) {
+        var payload:[String:Any]=["url":navigationState.displayURL(committed:webView.url)?.absoluteString ?? "","title":webView.title ?? "网页","loading":loading,"canGoBack":webView.canGoBack,"canGoForward":webView.canGoForward]
+        if let status{payload["status"]=status};onEvent?("browser.state",payload)
+    }
     public func webView(_ webView:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,for navigationAction:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView? {nil}
     public func webView(_ webView:WKWebView,runJavaScriptAlertPanelWithMessage message:String,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping()->Void) {completionHandler()}
     public func webView(_ webView:WKWebView,runJavaScriptConfirmPanelWithMessage message:String,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping(Bool)->Void) {completionHandler(false)}

@@ -169,6 +169,20 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             let failureTrace=try await evaluate(controller.workspace,"JSON.stringify(window.__browserFailureEvents)") as? String ?? "missing"
             print("Browser failure trace: \(failureTrace); nativeURL=\(controller.browser.webView.url?.absoluteString ?? "nil")")
             try await wait("real browser failure visible"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('.browser-pane .inline-error')")) as? Bool==true}
+            let failedAddress="http://127.0.0.1:18766/unavailable"
+            let addressBeforeRetry=try await evaluate(controller.workspace,"document.querySelector('.right-panel:not([hidden]) input[aria-label=\"网页地址\"]').value") as? String
+            record("failed browser address retains the actual attempted URL",addressBeforeRetry==failedAddress)
+            record("failed display URL never replaces committed quote provenance",controller.browser.webView.url?.absoluteString==sourceURL && controller.browser.selection==nil)
+            try await clickElement("Array.from(document.querySelectorAll('[role=tab]')).find(e=>e.textContent==='发现资料')")
+            try await wait("failed browser deactivated"){self.controller.browser.webView.isHidden}
+            try await clickElement("document.querySelector('.workspace-tab [role=tab]')")
+            try await wait("failed browser reactivated with retained attempted address"){let address=(try? await self.evaluate(self.controller.workspace,"document.querySelector('.right-panel:not([hidden]) input[aria-label=\"网页地址\"]')?.value")) as? String;return address==failedAddress && !self.controller.browser.webView.isHidden}
+            record("failed address survives native browser tab reactivation",controller.browser === firstBrowser)
+            let failuresBefore=(try await evaluate(controller.workspace,"window.__browserFailureEvents.filter(x=>x.kind==='browser.failed').length")) as? Int ?? 0
+            try await clickElement("document.querySelector('.right-panel:not([hidden]) button[aria-label=\"刷新网页\"]')")
+            try await wait("actual refresh retries the failed URL"){(try? await self.evaluate(self.controller.workspace,"window.__browserFailureEvents.filter(x=>x.kind==='browser.failed').length>\(failuresBefore)")) as? Bool==true}
+            let retriedURL=try await evaluate(controller.workspace,"window.__browserFailureEvents.filter(x=>x.kind==='browser.failed').at(-1).url") as? String
+            record("native refresh retries failed target instead of old successful page",retriedURL==failedAddress && controller.browser.webView.url?.absoluteString==sourceURL)
             try await capture("browser-failure")
             try await address(sourceURL)
             try await wait("successful browser load clears actual failure UI"){(try? await self.evaluate(self.controller.workspace,"!document.querySelector('.browser-pane .inline-error')")) as? Bool==true && self.controller.browser.webView.url?.absoluteString==sourceURL && !self.controller.browser.webView.isLoading}
@@ -188,7 +202,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             let destination=output.appendingPathComponent("saved-synthetic");try FileManager.default.createDirectory(at:destination,withIntermediateDirectories:true)
             panel.directoryURL=destination;panel.nameFieldStringValue="integration.html"
             await pause(300);print("Native save state directory=\(panel.directoryURL?.lastPathComponent ?? "nil") name=\(panel.nameFieldStringValue) responder=\(String(describing:panel.firstResponder.map{Swift.type(of:$0)}))")
-            try await wait("native save sheet has the requested public destination"){panel.directoryURL?.resolvingSymlinksInPath()==destination.resolvingSymlinksInPath() && panel.nameFieldStringValue=="integration.html"}
+            try await wait("native save sheet has the requested public destination"){AcceptancePath.matches(panel.directoryURL,destination) && panel.nameFieldStringValue=="integration.html"}
             try await capture("native-save-picker")
             mark("confirm native save panel");try await confirmNativePanel(panel);mark("native save panel confirmation returned")
             let saved=destination.appendingPathComponent("integration.html")

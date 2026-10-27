@@ -1,0 +1,42 @@
+import XCTest
+@testable import MavisoNative
+final class BrowserNavigationTests:XCTestCase{
+    let old=URL(string:"https://example.com/committed")!,attempt=URL(string:"https://example.com/unavailable")!
+    func testFailedAddressAndRetryRemainAttemptedNotCommitted(){
+        var state=BrowserNavigationState();state.request(attempt)
+        XCTAssertEqual(state.displayURL(committed:old),attempt)
+        XCTAssertTrue(state.fail(NSError(domain:NSURLErrorDomain,code:NSURLErrorCannotConnectToHost),committed:old))
+        XCTAssertEqual(state.displayURL(committed:old),attempt)
+        XCTAssertEqual(state.retryURL,attempt)
+        // Display/retry state is not a source URL and cannot authorize a quote.
+        XCTAssertFalse(SelectionSourcePolicy.permits(capturedURL:attempt,currentURL:old,frameURL:old,isLoading:false))
+        state.finish();XCTAssertEqual(state.displayURL(committed:old),old);XCTAssertNil(state.retryURL)
+    }
+    func testRedirectFailureUsesOnlyValidatedNativeErrorURL(){
+        let redirected=URL(string:"https://example.org/redirected")!
+        var state=BrowserNavigationState();state.request(attempt)
+        XCTAssertTrue(state.fail(NSError(domain:NSURLErrorDomain,code:NSURLErrorTimedOut,userInfo:[NSURLErrorFailingURLErrorKey:redirected]),committed:old))
+        XCTAssertEqual(state.retryURL,redirected)
+        state.request(attempt)
+        XCTAssertTrue(state.fail(NSError(domain:NSURLErrorDomain,code:NSURLErrorTimedOut,userInfo:[NSURLErrorFailingURLErrorKey:URL(string:"file:///tmp/private")!]),committed:old))
+        XCTAssertEqual(state.retryURL,attempt)
+    }
+    func testCancelledPriorNavigationDoesNotOverwriteCurrentAttempt(){
+        var state=BrowserNavigationState();state.request(attempt)
+        XCTAssertFalse(state.fail(NSError(domain:NSURLErrorDomain,code:NSURLErrorCancelled,userInfo:[NSURLErrorFailingURLErrorKey:old]),committed:old))
+        XCTAssertEqual(state.displayURL(committed:old),attempt);XCTAssertNil(state.retryURL)
+    }
+    func testTabReactivationRepublishesFailedDisplayURLNotCommittedURL()async{
+        await MainActor.run{
+            let host=BrowserHost();var events:[[String:Any]]=[]
+            host.onEvent={kind,payload in if kind=="browser.state"{events.append(payload)}}
+            let error=NSError(domain:NSURLErrorDomain,code:NSURLErrorCannotConnectToHost,userInfo:[NSURLErrorFailingURLErrorKey:self.attempt])
+            host.webView(host.webView,didFailProvisionalNavigation:nil,withError:error)
+            events=[];host.publishCurrentState()
+            XCTAssertEqual(events.last?["url"] as? String,self.attempt.absoluteString)
+            XCTAssertEqual(events.last?["status"] as? String,"failed")
+            XCTAssertThrowsError(try host.quoteSelection())
+        }
+    }
+
+}
