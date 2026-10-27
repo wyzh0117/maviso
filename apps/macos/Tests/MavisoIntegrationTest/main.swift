@@ -1,6 +1,7 @@
 import AppKit
 import WebKit
 import CoreGraphics
+import Darwin
 import MavisoNative
 
 struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
@@ -9,7 +10,10 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
     var checks:[IntegrationCheck]=[],screenshots:[String]=[]
     var originalMode:CGDisplayMode?
     var liveGate:[String:Any]=["status":"not_requested","reason":"No acceptance secret supplied; no live API requests made"]
+    private let acceptanceSecret:String?
+    init(acceptanceSecret:String?=nil){self.acceptanceSecret=acceptanceSecret;super.init()}
     let arguments=CommandLine.arguments
+    var preflight:Bool{arguments.contains("--workspace-preflight")}
     var resources:URL{URL(fileURLWithPath:argument("--resources") ?? "dist/Maviso.app/Contents/Resources")}
     var output:URL{URL(fileURLWithPath:argument("--output") ?? "artifacts/native-integration")}
     lazy var privateRoot=output.appendingPathComponent("private-test-session")
@@ -40,7 +44,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
         guard !secureSheetVisible() else{throw HostError.denied("Screenshot intentionally blocked while native credential sheet is visible")}
         await pause(500);guard let window=controller.window else{throw HostError.unavailable("Missing native window")}
         let size=window.contentView!.bounds.size,file=output.appendingPathComponent(name+"-\(Int(size.width))x\(Int(size.height)).png")
-        let process=Process();process.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture");process.arguments=["-x","-o","-l",String(window.windowNumber),file.path];try process.run();process.waitUntilExit()
+        let process=Process();process.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture");process.arguments=["-x","-o","-l",String(window.windowNumber),file.path];process.environment=SubprocessEnvironment.utility();try process.run();process.waitUntilExit()
         guard process.terminationStatus==0,let image=NSImage(contentsOf:file),image.size.width>500 else{throw HostError.unavailable("Actual AppKit capture failed")};screenshots.append(file.lastPathComponent)
     }
     func address(_ url:String)async throws{
@@ -59,7 +63,8 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             guard FileManager.default.fileExists(atPath:resources.appendingPathComponent("Workspace/index.html").path),!FileManager.default.fileExists(atPath:privateRoot.path) else{throw HostError.invalid("Require complete real app and a fresh synthetic session directory")}
             configureDisplay()
             if let icon=NSImage(contentsOf:resources.appendingPathComponent("AppIcon.icns")){NSApp.applicationIconImage=icon;record("original logo app icon decodes",icon.size.width>0)}else{record("original logo app icon decodes",false)}
-            let secret=ProcessInfo.processInfo.environment["MAVISO_DEEPSEEK_TEST_KEY"],credentialService="app.maviso.integration."+UUID().uuidString
+            let secret=acceptanceSecret,credentialService="app.maviso.integration."+UUID().uuidString
+            if preflight && secret?.isEmpty==false{throw HostError.denied("Workspace preflight refuses live credentials even when invoked directly")}
             let acceptancePolicy:[String:Any]?=secret?.isEmpty==false ? ["maximumModelRequests":16,"allowedModelOrigin":"https://api.deepseek.com"]:nil
             var service=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialService:credentialService,acceptancePolicy:acceptancePolicy)
             controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:service);controller.present();controller.window?.acceptsMouseMovedEvents=true
@@ -165,12 +170,12 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             record("recovery does not restore stale write authority",(try String(contentsOf:saved,encoding:.utf8))==external)
             try await clickElement("document.querySelectorAll('.doc-section')[1].querySelector('input')")
             try await capture("explicit-recovery-restored")
-            if let secret,!secret.isEmpty{liveGate=["status":"running","maximum":16];liveGate=try await runLiveModelGate(secret:secret,service:service,credentialService:credentialService)}
+            if !preflight,let secret,!secret.isEmpty{liveGate=["status":"running","maximum":16];liveGate=try await runLiveModelGate(secret:secret,service:service,credentialService:credentialService)}
         }catch{if liveGate["status"] as? String=="running"{liveGate["status"]="failed"};record("integration runtime",false,error.localizedDescription);try? await capture("integration-failure-diagnostic")}
         controller?.shutdown()
         if let originalMode{_=CGDisplaySetDisplayMode(CGMainDisplayID(),originalMode,nil)}
         let passed=checks.allSatisfy(\.passed)
-        let evidence:[String:Any]=["status":passed ? "passed":"failed","scope":"real full React workspace + bundled native worker and runtime; public synthetic inputs only","checks":checks.map{["name":$0.name,"passed":$0.passed,"detail":$0.detail] as [String:Any]},"screenshots":screenshots,"liveModelGate":liveGate,"microsoftOffice":NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.microsoft.Powerpoint") == nil ? "not_available_on_runner; no Microsoft Office compatibility certification":"installed; separate Office-open verification required","os":ProcessInfo.processInfo.operatingSystemVersionString]
+        let evidence:[String:Any]=["status":passed ? (preflight ? "partial_ui_passed":"passed"):"failed","scope":preflight ? "PARTIAL UI PREFLIGHT: real React/AppKit and pinned Node worker; converter/media/live/release gates NOT RUN":"real full React workspace + bundled native worker and runtime; public synthetic inputs only","checks":checks.map{["name":$0.name,"passed":$0.passed,"detail":$0.detail] as [String:Any]},"screenshots":screenshots,"liveModelGate":liveGate,"microsoftOffice":NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.microsoft.Powerpoint") == nil ? "not_available_on_runner; no Microsoft Office compatibility certification":"installed; separate Office-open verification required","os":ProcessInfo.processInfo.operatingSystemVersionString]
         if let data=try? JSONSerialization.data(withJSONObject:evidence,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("results.json"))}
         // Private recovery state is synthetic but not an intended evidence artifact.
         try? FileManager.default.removeItem(at:privateRoot)
@@ -178,5 +183,8 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
     }
 }
 MainActor.assumeIsolated{
-    let app=NSApplication.shared,delegate=IntegrationVerifier();app.delegate=delegate;app.setActivationPolicy(.regular);app.run()
+    let secret=getenv("MAVISO_DEEPSEEK_TEST_KEY").map{String(cString:$0)}
+    guard unsetenv("MAVISO_DEEPSEEK_TEST_KEY")==0 else{exit(70)}
+    if CommandLine.arguments.contains("--workspace-preflight") && secret?.isEmpty==false{fputs("Workspace preflight refuses live credentials.\n",stderr);exit(65)}
+    let app=NSApplication.shared,delegate=IntegrationVerifier(acceptanceSecret:secret);app.delegate=delegate;app.setActivationPolicy(.regular);app.run()
 }

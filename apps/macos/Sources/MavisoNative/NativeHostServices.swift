@@ -10,6 +10,7 @@ import CryptoKit
     private let dataRoot:URL,resources:URL,models:PublicModelStore,vault:KeychainVault
     private let acceptancePolicy:[String:Any]?
     private var initialization:Task<[String:Any],Error>?
+    private var knownDocuments=Set<String>()
     private var saveTargets:[String:(url:URL,hash:String?)]=[:]
     private var panelBusy=false
     public var runtimeAvailable:Bool{
@@ -22,7 +23,7 @@ import CryptoKit
         try FileManager.default.createDirectory(at:dataRoot,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         assets=DocumentAssetRegistry(dataRoot:dataRoot);models=try PublicModelStore(directory:root)
         worker.onEvent={ [weak self] type,payload in self?.onEvent?(type,payload) }
-        worker.onStop={ [weak self] in self?.initialization=nil;self?.saveTargets.removeAll();self?.onEvent?("worker.stopped",["message":"本地任务已停止；恢复稿保留，可重新打开或恢复文档"])}
+        worker.onStop={ [weak self] in self?.initialization=nil;self?.onEvent?("worker.stopped",["message":"本地任务已停止；恢复稿保留，当前编辑仍在窗口中。下一次操作将重新连接已有会话。"])}
     }
     public func initialize()async throws->[String:Any]{
         if let initialization{return try await initialization.value}
@@ -31,7 +32,16 @@ import CryptoKit
             try worker.launch(node:runtime.appendingPathComponent("node/bin/node"),script:resources.appendingPathComponent("Worker/worker.cjs"))
             let tools:[String:String]=["nodePath":runtime.appendingPathComponent("node/bin/node").path,"sofficePath":runtime.appendingPathComponent("bin/soffice").path,"ffmpegPath":runtime.appendingPathComponent("bin/ffmpeg").path,"ffprobePath":runtime.appendingPathComponent("bin/ffprobe").path,"ytDlpPath":runtime.appendingPathComponent("bin/yt-dlp").path,"pdfRendererPath":resources.appendingPathComponent("Helpers/MavisoRenderPDF").path]
             var params:[String:Any]=["dataRoot":dataRoot.path,"tools":tools];if let acceptancePolicy{params["acceptancePolicy"]=acceptancePolicy}
-            guard let result=try await worker.request("initialize",params:params) as? [String:Any] else{throw HostError.invalid("本地任务初始化响应无效")};return result
+            guard let result=try await worker.request("initialize",params:params) as? [String:Any] else{throw HostError.invalid("本地任务初始化响应无效")}
+            // A worker process restart is not an application restart. Rehydrate only
+            // previously opened native session IDs, never arbitrary renderer refs.
+            // This does not replace the live UI draft or restore authority from disk.
+            for ref in knownDocuments.sorted(){
+                _=try await worker.request("document.recover",params:["documentRef":ref])
+                guard let privateRoot=try await worker.request("document.root",params:["documentRef":ref]) as? [String:String],let path=privateRoot["root"] else{throw HostError.invalid("恢复文档会话无效")}
+                try assets.register(documentRef:ref,root:URL(fileURLWithPath:path))
+            }
+            return result
         }
         initialization=task
         do{return try await task.value}catch{initialization=nil;worker.stop();throw error}
@@ -40,7 +50,7 @@ import CryptoKit
     private func string(_ params:[String:Any],_ name:String)throws->String{guard let value=params[name] as? String,!value.isEmpty,value.count<=512 else{throw HostError.invalid("缺少或无效的参数："+name)};return value}
     private func register(_ value:Any)async throws->[String:Any]{
         guard let result=value as? [String:Any],let ref=result["documentRef"] as? String,let privateRoot=try await worker.request("document.root",params:["documentRef":ref]) as? [String:String],let root=privateRoot["root"] else{throw HostError.invalid("文档会话无效")}
-        try assets.register(documentRef:ref,root:URL(fileURLWithPath:root));return result
+        try assets.register(documentRef:ref,root:URL(fileURLWithPath:root));knownDocuments.insert(ref);return result
     }
     public func handle(_ method:String,params p:[String:Any])async throws->Any{
         let panelMethods:Set<String>=["document.open","document.save","files.chooseDirectory","files.open","files.openResource","media.import","outputs.save","models.save","models.credential"]
