@@ -11,6 +11,16 @@ extension IntegrationVerifier {
             }
         }
     }
+    func confirmNativePanel(_ panel:NSSavePanel)async throws{
+        // Apple explicitly forbids calling NSSavePanel.ok(_:) programmatically
+        // since macOS 10.15. Use a native Return event in the real sheet instead.
+        try await wait("visible native picker ready for user confirmation"){panel.isVisible && panel.sheetParent != nil}
+        await pause(500) // let remote panel apply directory/name updates before input
+        mark("native picker Return input")
+        key("\r",code:36,window:panel)
+        mark("native picker Return dispatched")
+        try await wait("native panel returns an actual grant",seconds:15){!panel.isVisible}
+    }
     func chooseDocumentInNativePanel(_ file:URL)async throws{
         clickNative(try nativeButton("open"))
         try await wait("native import picker or unsaved confirmation"){
@@ -33,7 +43,7 @@ extension IntegrationVerifier {
         guard let input=NSApp.keyWindow?.firstResponder as? NSTextView,let navigationWindow=NSApp.keyWindow else{throw HostError.unavailable("Native file navigation field did not open")}
         input.selectAll(nil);input.insertText(file.path,replacementRange:input.selectedRange());key("\r",code:36,window:navigationWindow)
         try await wait("native picker selects exact public fixture",seconds:10){panel.urls.contains{$0.resolvingSymlinksInPath()==file.resolvingSymlinksInPath()}}
-        if panel.isVisible{panel.ok(nil)}
+        if panel.isVisible{try await confirmNativePanel(panel)}
         try await wait("native file picker confirms grant"){!panel.isVisible}
     }
     func readSession(_ applicationRoot:URL)throws->(root:URL,snapshot:[String:Any])?{

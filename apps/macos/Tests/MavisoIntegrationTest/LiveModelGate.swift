@@ -56,7 +56,7 @@ extension IntegrationVerifier {
         guard let panel=NSApp.windows.compactMap({$0 as? NSOpenPanel}).first(where:{$0.isVisible}),panel.canChooseDirectories,!panel.canChooseFiles else{throw HostError.invalid("Export did not request explicit directory consent")}
         panel.directoryURL=approved
         try await wait("approved native export directory selected"){panel.directoryURL?.resolvingSymlinksInPath()==approved.resolvingSymlinksInPath()}
-        panel.ok(nil)
+        try await confirmNativePanel(panel)
         try await wait("native export complete",seconds:60){(try? await self.evaluate(self.controller.workspace,"document.querySelector('.notice')?.textContent.includes('已导出到')")) as? Bool==true}
         let destination=approved.appendingPathComponent("Maviso-"+String(requestID.prefix(8))).resolvingSymlinksInPath(),prefix="outputs/"+requestID+"/"
         var verified:[[String:Any]]=[]

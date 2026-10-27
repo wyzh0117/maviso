@@ -23,3 +23,13 @@ test('release workflow retains verified source addendum beside exact tested bina
  assert(workflow.includes('sha256sum Maviso-macos26-arm64.zip libreoffice-26.8.1.1.tar.xz maviso-runtime-source-addendum.tar.gz native-acceptance.json > SHA256SUMS'));
  assert(workflow.indexOf('--addendum-only')<workflow.indexOf('gh release create'));
 });
+
+test('native live credentials follow a successful complete secret-free UI baseline',async()=>{
+ const {readFile}=await import('node:fs/promises');const workflow=await readFile(new URL('../../.github/workflows/application.yml',import.meta.url),'utf8');
+ const gate=workflow.indexOf('Complete bundled UI baseline without live credentials');
+ const live=workflow.indexOf('MAVISO_DEEPSEEK_TEST_KEY:');
+ assert(gate>0&&gate<live);const baseline=workflow.slice(gate,live);
+ assert(baseline.includes("NATIVE_LIVE_REQUIRED: '0'"));assert(baseline.includes('artifacts/native-baseline'));
+ assert(baseline.includes('bash scripts/native-integration-test.sh --run-only'));
+ assert(!baseline.includes('continue-on-error: true'));
+});

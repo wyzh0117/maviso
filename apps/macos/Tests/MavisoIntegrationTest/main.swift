@@ -184,7 +184,10 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             try await wait("native save panel"){NSApp.windows.contains{$0 is NSSavePanel}}
             guard let panel=NSApp.windows.compactMap({$0 as? NSSavePanel}).first else{throw HostError.unavailable("No actual NSSavePanel")}
             let destination=output.appendingPathComponent("saved-synthetic");try FileManager.default.createDirectory(at:destination,withIntermediateDirectories:true)
-            panel.directoryURL=destination;panel.nameFieldStringValue="integration.html";mark("confirm native save panel");panel.ok(nil);mark("native save panel confirmation returned")
+            panel.directoryURL=destination;panel.nameFieldStringValue="integration.html"
+            try await wait("native save sheet has the requested public destination"){panel.directoryURL?.resolvingSymlinksInPath()==destination.resolvingSymlinksInPath() && panel.nameFieldStringValue=="integration.html"}
+            try await capture("native-save-picker")
+            mark("confirm native save panel");try await confirmNativePanel(panel);mark("native save panel confirmation returned")
             let saved=destination.appendingPathComponent("integration.html")
             try await wait("actual HTML saved by bundled worker"){FileManager.default.fileExists(atPath:saved.path) && self.controller.window?.isDocumentEdited==false}
             let html=try String(contentsOf:saved,encoding:.utf8)

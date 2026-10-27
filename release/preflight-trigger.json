@@ -1,5 +1,5 @@
 {
-  "attempt": 7,
-  "scope": "bounded secret-free modal diagnostics before paid calls",
-  "reason": "Active visible browser input regression, guarded native clicks, final layout and export harness"
+  "attempt": 8,
+  "scope": "Native user-equivalent save/open confirmation without prohibited panel actions",
+  "reason": "Official NSSavePanel API prohibits programmatic ok; real Return input regression"
 }

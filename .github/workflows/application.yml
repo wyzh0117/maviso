@@ -61,6 +61,18 @@ jobs:
           name: maviso-native-build-evidence
           path: artifacts/native-integration/
           if-no-files-found: warn
+      - name: Complete bundled UI baseline without live credentials
+        env:
+          NATIVE_LIVE_REQUIRED: '0'
+          NATIVE_INTEGRATION_ARTIFACTS: ${{ github.workspace }}/artifacts/native-baseline
+        run: bash scripts/native-integration-test.sh --run-only
+      - name: Upload secret-free complete baseline evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: maviso-native-baseline-evidence
+          path: artifacts/native-baseline/
+          if-no-files-found: warn
       - name: Exercise actual native UI, private worker and bounded live API
         id: native_acceptance
         env:
@@ -88,7 +100,7 @@ jobs:
           path: artifacts/native-integration/
           if-no-files-found: error
       - name: Upload verified runnable app archive and matching evidence
-        if: always() && steps.native_acceptance.outcome == 'success' && steps.evidence_safety.outputs.safe == 'true' 
+        if: always() && steps.native_acceptance.outcome == 'success' && steps.evidence_safety.outputs.safe == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: maviso-macos26-arm64-verified
