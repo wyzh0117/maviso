@@ -1,0 +1,80 @@
+# Reviewed draft. Publish to .github/workflows/application.yml only after runtime artifact is available.
+name: Full native Maviso acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches: [native-proof]
+    paths: ['.github/workflows/application.yml', 'release/acceptance-trigger.json']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: full-native-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  application:
+    if: github.repository == 'wyzh0117/maviso'
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      CONFIGURATION: release
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24.22.1, cache: npm}
+      - name: Restore verified private runtime artifact, preserving executable modes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist/runtime-artifact
+          RUN_ID="$(gh api 'repos/wyzh0117/maviso/actions/workflows/runtime.yml/runs?branch=native-proof&status=success&per_page=1' --jq '.workflow_runs[0].id')"
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo 'No successful packaged-runtime run is available.' >&2; exit 1; }
+          gh run download "$RUN_ID" --repo wyzh0117/maviso --name runtime-macos26-arm64 --dir dist/runtime-artifact
+          tar -xzf dist/runtime-artifact/runtime-macos-arm64.tar.gz -C dist
+          EXPECTED="$(node scripts/runtime-fingerprint.mjs)"
+          ACTUAL="$(cat dist/runtime/evidence/packaging-source.sha256)"
+          [[ "$EXPECTED" == "$ACTUAL" ]] || { echo 'Runtime policy/source fingerprint differs; rebuild runtime before application acceptance.' >&2; exit 1; }
+          printf '%s\n' "$RUN_ID" > dist/verified-runtime-run.txt
+      - run: npm ci
+      - run: npm run typecheck && npm run build
+      - name: Compile and package before a credential enters the test environment
+        run: bash scripts/native-integration-test.sh --build-only
+      - name: Exercise actual native UI, private worker and bounded live API
+        id: native_acceptance
+        env:
+          MAVISO_DEEPSEEK_TEST_KEY: ${{ secrets.MAVISO_DEEPSEEK_TEST_KEY }}
+          NATIVE_LIVE_REQUIRED: '1'
+        run: bash scripts/native-integration-test.sh --run-only
+      - name: Verify whether failed-run evidence is safe to upload
+        id: evidence_safety
+        if: always()
+        run: |
+          python3 - "$GITHUB_OUTPUT" <<'PYCODE'
+          import json,pathlib,sys
+          marker=pathlib.Path('artifacts/native-integration/artifact-upload-safe.json')
+          safe=False
+          if marker.exists():
+              value=json.loads(marker.read_text())
+              safe=value.get('safe') is True and value.get('literalScan')=='passed'
+          with open(sys.argv[1],'a') as output:output.write('safe='+str(safe).lower()+'\n')
+          PYCODE
+      - name: Upload sanitized failure and recovery evidence
+        if: always() && steps.evidence_safety.outputs.safe == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: maviso-native-acceptance-evidence
+          path: artifacts/native-integration/
+          if-no-files-found: error
+      - name: Upload verified runnable app archive and matching evidence
+        if: always() && steps.native_acceptance.outcome == 'success' && steps.evidence_safety.outputs.safe == 'true' 
+        uses: actions/upload-artifact@v4
+        with:
+          name: maviso-macos26-arm64-verified
+          compression-level: 0
+          path: |
+            dist/Maviso-macos26-arm64.zip
+            dist/Maviso-macos26-arm64.zip.sha256
+            artifacts/native-integration/
+          if-no-files-found: error

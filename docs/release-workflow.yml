@@ -1,0 +1,61 @@
+# Install before acceptance. This workflow runs only when an explicit release manifest is added.
+name: Publish verified Maviso release
+on:
+  push:
+    branches: [native-proof]
+    paths: ['release/publish.json']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: maviso-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'wyzh0117/maviso'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24.22.1}
+      - name: Download only the exact successful native acceptance artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const m=require('./release/publish.json');
+          if(!Number.isSafeInteger(m.acceptanceRunId)||m.acceptanceRunId<1||!/^v\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(m.tag)||!/^[a-f0-9]{40}$/.test(m.sourceCommit)||!/^[a-f0-9]{64}$/.test(m.archiveSHA256))throw Error('Invalid release manifest');
+          NODE
+          RUN_ID="$(node -p "require('./release/publish.json').acceptanceRunId")"
+          SOURCE="$(node -p "require('./release/publish.json').sourceCommit")"
+          git merge-base --is-ancestor "$SOURCE" HEAD
+          # Only release metadata may differ from the exact compiled source.
+          if git diff --name-only "$SOURCE" HEAD | grep -vE '^(release/publish.json|docs/release-notes.md)$';then echo 'Application source changed after acceptance.' >&2;exit 1;fi
+          mkdir -p release-download
+          gh api "repos/wyzh0117/maviso/actions/runs/$RUN_ID" > release-download/run.json
+          gh run download "$RUN_ID" --repo wyzh0117/maviso --name maviso-macos26-arm64-verified --dir release-download/artifact
+          node scripts/release-verify.mjs release/publish.json release-download/run.json release-download/artifact > release-download/verified.json
+      - name: Retain exact covered LibreOffice source alongside the binary
+        run: |
+          set -euo pipefail
+          curl --fail --location --proto '=https' --proto-redir '=https' --max-time 600 --retry 1 -o release-download/libreoffice-26.8.1.1.tar.xz 'https://download.documentfoundation.org/libreoffice/src/26.8.1/libreoffice-26.8.1.1.tar.xz'
+          printf '%s  %s\n' '296ba78e7ab0d381b94c3d6342f4ebb2320ee5097ca58781b9b744cab90b9785' 'release-download/libreoffice-26.8.1.1.tar.xz' | sha256sum -c -
+          cp release-download/artifact/dist/Maviso-macos26-arm64.zip release-download/
+          cp release-download/artifact/artifacts/native-integration/results.json release-download/native-acceptance.json
+          (cd release-download;sha256sum Maviso-macos26-arm64.zip libreoffice-26.8.1.1.tar.xz native-acceptance.json > SHA256SUMS)
+      - name: Publish new immutable tag and release; never overwrite an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="$(node -p "require('./release-download/verified.json').tag")"
+          SOURCE="$(node -p "require('./release-download/verified.json').sourceCommit")"
+          # Creating a new ref is atomic; existing tags fail rather than being reused or moved.
+          gh api --method POST repos/wyzh0117/maviso/git/refs -f "ref=refs/tags/$TAG" -f "sha=$SOURCE" > release-download/created-tag.json
+          gh release create "$TAG" --repo wyzh0117/maviso --verify-tag --title "Maviso $TAG" --notes-file docs/release-notes.md release-download/Maviso-macos26-arm64.zip release-download/SHA256SUMS release-download/native-acceptance.json release-download/libreoffice-26.8.1.1.tar.xz
