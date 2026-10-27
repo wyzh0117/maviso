@@ -1,0 +1,33 @@
+import {lstat,realpath,chmod,mkdir,readFile,writeFile} from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+async function safePath(target:string,job:string,directory:boolean):Promise<void>{
+ if(target!==job&&!target.startsWith(job+path.sep))throw new Error('Converter path escapes private job');
+ const relative=path.relative(job,target);let cursor=job;
+ for(const part of relative.split(path.sep).filter(Boolean)){cursor=path.join(cursor,part);if((await lstat(cursor)).isSymbolicLink())throw new Error('Converter symlink rejected');}
+ const s=await lstat(target);if(directory?!s.isDirectory():!s.isFile())throw new Error('Unexpected converter file type');
+ if(await realpath(target)!==target)throw new Error('Converter path is not canonical');
+}
+export async function validateInvocation(cwd:string,args:string[]):Promise<{job:string;args:string[]}>{
+ const job=await realpath(cwd),s=await lstat(job);
+ if(!/^\.maviso-import-[A-Za-z0-9_-]+$/.test(path.basename(job))||!s.isDirectory()||s.uid!==process.getuid?.()||(s.mode&0o077)!==0)throw new Error('Converter requires an owned private import job (0700)');
+ if(args.length!==6&&args.length!==10)throw new Error('Unsupported converter invocation');
+ const expected=['--headless','--nologo','--nodefault','--norestore'];
+ if(!args[0].startsWith('-env:UserInstallation=')||expected.some((v,i)=>args[i+1]!==v))throw new Error('Unsafe converter flags');
+ const profile=fileURLToPath(args[0].slice('-env:UserInstallation='.length));
+ if(profile!==path.join(job,'profile'))throw new Error('Converter profile escapes private job');
+ await safePath(profile,job,true);
+ const normalized=[`-env:UserInstallation=${pathToFileURL(profile).href}`,...expected];
+ if(args.length===6){if(args[5]!=='--version')throw new Error('Unsupported converter mode');return{job,args:[...normalized,'--version']};}
+ if(args[5]!=='--convert-to'||!['docx:Office Open XML Text','pdf:writer_pdf_Export'].includes(args[6])||args[7]!=='--outdir')throw new Error('Unsupported conversion format');
+ const out=args[8],input=args[9];
+ if(![path.join(job,'converted'),path.join(job,'preview')].includes(out)||input!==path.join(job,'input.doc'))throw new Error('Only job input/output paths are allowed');
+ await safePath(out,job,true);await safePath(input,job,false);
+ return{job,args:[...normalized,...args.slice(5)]};
+}
+export async function secureProfile(job:string,template:string):Promise<void>{
+ const user=path.join(job,'profile','user');await mkdir(user,{recursive:true,mode:0o700});await safePath(user,job,true);
+ const config=path.join(user,'registrymodifications.xcu');
+ try{const s=await lstat(config);if(s.isSymbolicLink()||!s.isFile())throw new Error('Unsafe converter profile config');}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
+ await writeFile(config,await readFile(template),{mode:0o600});await chmod(config,0o600);
+}

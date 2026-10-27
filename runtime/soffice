@@ -1,0 +1,5 @@
+#!/bin/bash
+set -euo pipefail
+# Fixed bundled interpreter, no PATH lookup, no caller NODE_OPTIONS or loader hooks.
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
+exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin "$HERE/../node/bin/node" "$HERE/soffice.mjs" "$@"

@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile,mkdtemp,writeFile,rm,symlink} from 'node:fs/promises';
+import {spawnSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+const root=path.resolve(import.meta.dirname,'../..');
+test('packaging rejects non-macOS before downloads or output changes',{skip:process.platform==='darwin'},()=>{
+ const p=spawnSync('bash',['scripts/package-runtime.sh'],{cwd:root,encoding:'utf8'});
+ assert.equal(p.status,78);assert.match(p.stderr,/macOS 26.*arm64/);
+});
+test('manifest pins versioned HTTPS artifacts and known upstream checksums',async()=>{
+ const text=await readFile(path.join(root,'runtime/artifacts.tsv'),'utf8');
+ const lines=text.split('\n').filter(s=>s&&!s.startsWith('#'));const ids=new Set<string>();
+ for(const line of lines){const [id,file,hash,size,url]=line.split('|');assert.equal(line.split('|').length,5);assert(!ids.has(id));ids.add(id);assert.match(hash,/^[a-f0-9]{64}$/);assert.match(size,/^[0-9]+$/);assert(new URL(url).protocol==='https:');assert(!url.includes('/latest/'));assert.equal(path.basename(new URL(url).pathname),file);}
+ assert.deepEqual([...ids].sort(),['ffmpeg','libreoffice','node','ytdlp','ytdlp-source','ytdlp-licenses'].sort());
+ assert.match(text,/89c682593d76cd44233fa53b1563264e7de9cbb189cad169135c5b4fadfbc0a7/);
+ assert.match(text,/0f922c15ccc0b83eefa1c8bc9104e434318c4bf16e408e1ee93b7745a6efe0aa/);
+});
+test('verified cache rejects replaced bytes and symlinks without executing downloads',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'maviso-runtime-test-'));
+ try{const file=path.join(dir,'artifact');await writeFile(file,'known bytes');const hash=createHash('sha256').update('known bytes').digest('hex');
+ const run=(h:string)=>spawnSync('bash',['scripts/runtime-download.sh','--verify',file,h,'11'],{cwd:root,encoding:'utf8'});
+ assert.equal(run(hash).status,0);await writeFile(file,'evil bytes!');assert.notEqual(run(hash).status,0);
+ assert.notEqual(run('x'.repeat(64)).status,0);await rm(file);await writeFile(path.join(dir,'target'),'known bytes');await symlink(path.join(dir,'target'),file);assert.notEqual(run(hash).status,0);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});

@@ -1,0 +1,35 @@
+name: Packaged macOS runtime validation
+on:
+  workflow_dispatch:
+  push:
+    paths: ['runtime/**', 'scripts/package-runtime.sh', 'scripts/runtime-*.sh', 'tests/runtime/**', '.github/workflows/runtime.yml']
+permissions:
+  contents: read
+concurrency:
+  group: runtime-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  runtime:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/cache@v4
+        with:
+          path: dist/runtime-downloads
+          key: runtime-inputs-${{ runner.arch }}-${{ hashFiles('runtime/artifacts.tsv') }}
+      - name: Download hash-pinned runtime, build LGPL media tools and test isolation
+        run: bash scripts/package-runtime.sh
+      - name: Preserve runtime executable modes
+        run: tar -czf dist/runtime-macos-arm64.tar.gz -C dist runtime
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runtime-macos26-arm64
+          path: |
+            dist/runtime-macos-arm64.tar.gz
+            dist/runtime/evidence/
+          if-no-files-found: warn
