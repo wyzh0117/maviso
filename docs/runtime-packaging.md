@@ -20,7 +20,7 @@ Runtime/
 
 ## Pinned inputs and provenance
 
-Research checked 2026-10-27 UTC. These are release-input pins. Actual macOS run 40470262848 verified all input checksums and the LibreOffice upstream signature, then failed FFmpeg compiler configuration; no completed Mac runtime is claimed.
+Research checked 2026-10-27 UTC. These are release-input pins. Actual macOS run 40470262848 verified all input checksums and the LibreOffice upstream signature, then failed FFmpeg compiler configuration; diagnostic run 40470762147 established `ld: library System not found` because no SDK sysroot was supplied. The next build passes the selected Xcode SDK explicitly; no completed Mac runtime is claimed.
 
 | Input | Download bytes | Evidence |
 |---|---:|---|
@@ -45,7 +45,7 @@ The complete original FFmpeg source archive, unmodified source license, build sc
 
 The production converter path is **Runtime/bin/soffice**, never the nested office executable directly. This fixed wrapper removes caller environment variables and invokes only bundled Node. The JS validator requires an owned 0700 `.maviso-import-*` working directory; accepts only the exact headless/version/DOCX/PDF argument shapes; also accepts owned 0700 `.maviso-generation-*` jobs with fixed document.pptx/docx/html inputs, matching impress/writer PDF filters and fixed preview output; confines profile, fixed `input.doc` and output directories to that job; and rejects symlinks and extra switches. It overwrites the job profile with macros/active content disabled and external-link updates blocked.
 
-The wrapper then executes the actual office process through `/usr/bin/sandbox-exec` using a deny-default policy. No network permission, arbitrary home/file-content access, Keychain service, or unrestricted executable permission is granted. Read permissions cover the office bundle, system libraries/resources and system fonts. File-content writes are limited to the exact private job (plus `/dev/null`). A small explicitly named set of OS font/UI/preferences Mach services is allowed; there is no blanket Mach lookup rule. The worker's process-group cancellation remains effective across the wrapper and office child. Missing sandbox support is a hard failure, not a fallback to unsandboxed conversion.
+The wrapper then executes the actual office process through `/usr/bin/sandbox-exec` using a deny-default policy. No network permission, arbitrary home/file-content access, Keychain service, or unrestricted executable permission is granted. Read permissions cover the office bundle, `/System/Library` (not the broader `/System/Volumes/Data` user-data alias), system libraries/resources and system fonts. File-content writes are limited to the exact private job (plus `/dev/null`). A small explicitly named set of OS font/UI/preferences Mach services is allowed; there is no blanket Mach lookup rule. The worker's process-group cancellation remains effective across the wrapper and office child. Missing sandbox support is a hard failure, not a fallback to unsandboxed conversion.
 
 **Headless/safe-mode flags are not the security boundary.** macOS 26 policy compatibility and document behavior must be demonstrated by the actual Mac CI run. This is a process sandbox, not a claim that the whole Maviso app has an App Sandbox entitlement.
 
@@ -53,7 +53,7 @@ The wrapper then executes the actual office process through `/usr/bin/sandbox-ex
 
 `tests/runtime/mac-smoke.mjs` is invoked by assembly and writes `evidence/mac-smoke.json`:
 
-- Compiles a small synthetic probe; unsandboxed positive control reads/writes a synthetic outside-job file and connects to a local test server. The same probe under the production policy must fail external read, external write, network and Keychain-service lookup, while retaining job-local writes.
+- Compiles a small synthetic probe; unsandboxed positive control reads/writes a synthetic outside-job file and connects to a local test server. The same probe under the production policy must fail external read, external write (also through the Data-volume alias), network and Keychain-service lookup, while retaining job-local writes.
 - Executes the bundled wrapper on the checked-in genuine binary DOC fixture and requires nonempty DOCX and valid PDF outputs; records the actual stable LibreOffice version.
 - Converts a synthetic ODF with a Basic OnLoad sentinel and external file/network image references under the wrapper; requires PDF output and absence of the macro sentinel. **The macro activation positive control is not yet established, so this alone is not complete proof of macro resistance.** The fixture is intentionally ODF in a `.doc` filename solely for adversarial format sniffing, never used to claim binary DOC support.
 - Runs bundled ffprobe and strict FFmpeg decode against a checked-in synthetic MP4 and runs yt-dlp with plugins/config/remote-components disabled and bundled Node selected.

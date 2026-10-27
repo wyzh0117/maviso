@@ -19,7 +19,11 @@ try{
  const control=JSON.parse(run(probe,['allowed',...args]));assert(control.externalReadAllowed&&control.externalWriteAllowed&&control.networkAllowed);
  await rm(path.join(base,'outside-write'));
  const denied=JSON.parse(sandbox(d,probe,['denied',...args],probeOffice));assert(!denied.externalReadAllowed&&!denied.externalWriteAllowed&&!denied.networkAllowed&&!denied.keychainLookupAllowed&&denied.jobWriteAllowed);
- evidence.checks.sandbox={control,denied};
+ const dataAlias='/System/Volumes/Data'+external;
+ await stat(dataAlias); // macOS Data volume aliases must not turn system reads into user-file access.
+ const aliasDenied=JSON.parse(sandbox(d,probe,['denied',dataAlias,'/System/Volumes/Data'+path.join(base,'outside-write'),path.join(d,'allowed-write'),String(port)],probeOffice));
+ assert(!aliasDenied.externalReadAllowed&&!aliasDenied.externalWriteAllowed&&!aliasDenied.networkAllowed);
+ evidence.checks.sandbox={control,denied,dataVolumeAlias:aliasDenied};
  await copyFile(path.join(repo,'tests/fixtures/documents/complex.doc'),path.join(d,'input.doc'));
  const version=run(path.join(runtime,'bin/soffice'),[...flags(d),'--version'],{cwd:d});assert.match(version,/LibreOffice 26\.8\.1/);evidence.checks.libreofficeVersion=version.trim();
  run(path.join(runtime,'bin/soffice'),[...flags(d),'--convert-to','docx:Office Open XML Text','--outdir',path.join(d,'converted'),path.join(d,'input.doc')],{cwd:d});

@@ -9,7 +9,7 @@
 (allow file-read-metadata)
 (allow file-read*
  (subpath (param "OFFICE"))
- (subpath "/System")
+ (subpath "/System/Library")
  (subpath "/usr/lib")
  (subpath "/usr/share")
  (subpath "/Library/Fonts")

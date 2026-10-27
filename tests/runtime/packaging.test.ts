@@ -26,3 +26,10 @@ test('verified cache rejects replaced bytes and symlinks without executing downl
  assert.notEqual(run('x'.repeat(64)).status,0);await rm(file);await writeFile(path.join(dir,'target'),'known bytes');await symlink(path.join(dir,'target'),file);assert.notEqual(run(hash).status,0);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+test('FFmpeg configure explicitly selects the SDK and receives no inherited credentials',async()=>{
+ const text=await readFile(path.join(root,'scripts/runtime-ffmpeg.sh'),'utf8');
+ assert.match(text,/--sysroot="\$SDKROOT"/);assert.match(text,/\/usr\/bin\/env -i/);assert.match(text,/xcrun --sdk macosx --show-sdk-path/);
+});
+test('sandbox System reads cannot include the writable Data volume alias',async()=>{
+ const text=await readFile(path.join(root,'runtime/soffice.sb'),'utf8');assert(!text.includes('(subpath "/System")'));assert(text.includes('(subpath "/System/Library")'));
+});

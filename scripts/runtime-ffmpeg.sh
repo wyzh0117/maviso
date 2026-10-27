@@ -9,18 +9,25 @@ tar -xJf "$SOURCE" -C "$BUILD/ffmpeg" --strip-components=1
 cd "$BUILD/ffmpeg"
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export MACOSX_DEPLOYMENT_TARGET=26.0
+SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}"
+mkdir -p "$BUILD/home" "$BUILD/tmp"
+# configure dumps its shell environment to config.log: never inherit CI credentials.
+ENV=(/usr/bin/env -i PATH="$PATH" HOME="$BUILD/home" TMPDIR="$BUILD/tmp"
+ MACOSX_DEPLOYMENT_TARGET=26.0 SDKROOT="$SDKROOT" DEVELOPER_DIR="$DEVELOPER_DIR" LANG=C)
+{ printf 'SDKROOT=%s\n' "$SDKROOT"; xcrun --sdk macosx --show-sdk-version; } > "$OUT/evidence/ffmpeg-sdk.txt"
 CONFIG=(--prefix="$BUILD/ffmpeg-install" --arch=arm64 --target-os=darwin
- --cc="$(xcrun -f clang)" --disable-autodetect --enable-static --disable-shared
+ --sysroot="$SDKROOT" --cc="$(xcrun -f clang)" --disable-autodetect --enable-static --disable-shared
  --disable-gpl --disable-nonfree --disable-version3 --disable-doc --disable-debug
  --disable-ffplay --disable-network --enable-pthreads --enable-videotoolbox
  --enable-audiotoolbox --enable-zlib --enable-bzlib)
 printf '%q ' ./configure "${CONFIG[@]}" > "$OUT/evidence/ffmpeg-configure-command.txt"; printf '\n' >> "$OUT/evidence/ffmpeg-configure-command.txt"
-if ! ./configure "${CONFIG[@]}" 2>&1 | tee "$OUT/evidence/ffmpeg-configure.log"; then
+if ! "${ENV[@]}" /bin/bash ./configure "${CONFIG[@]}" 2>&1 | tee "$OUT/evidence/ffmpeg-configure.log"; then
  [[ ! -f ffbuild/config.log ]] || { cp ffbuild/config.log "$OUT/evidence/ffmpeg-config.log"; cat ffbuild/config.log >&2; }
  exit 1
 fi
 cp ffbuild/config.log "$OUT/evidence/ffmpeg-config.log"
-make -j "$(sysctl -n hw.logicalcpu)" ffmpeg ffprobe 2>&1 | tee "$OUT/evidence/ffmpeg-build.log"
+"${ENV[@]}" /usr/bin/make -j "$(sysctl -n hw.logicalcpu)" ffmpeg ffprobe 2>&1 | tee "$OUT/evidence/ffmpeg-build.log"
 cp ffmpeg ffprobe "$OUT/bin/"
 for BIN in ffmpeg ffprobe; do codesign --force --sign - "$OUT/bin/$BIN"; done
 cp COPYING.LGPLv2.1 LICENSE.md "$OUT/licenses/ffmpeg/"
