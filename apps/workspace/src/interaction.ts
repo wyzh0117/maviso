@@ -1,5 +1,9 @@
 import type {ModelConnection} from '../../../packages/models/src/types.ts';
 import {assetURL,browserURL} from './state.ts';
+const connectionFields:readonly (keyof ModelConnection)[]=['id','name','provider','protocol','baseURL','model','credentialOrigin','timeoutMs','maxOutputTokens','temperature','thinking'];
+/** Native JSON dictionaries have no property-order contract. Optional omitted
+ * and undefined fields are equivalent; actual public values are not. */
+export function sameConnection(a:ModelConnection|undefined,b:ModelConnection|undefined):boolean{return !!a&&!!b&&connectionFields.every(key=>a[key]===b[key]);}
 export type DocumentLink={kind:'web';url:string}|{kind:'resource';path:string}|{kind:'fragment';id:string}|{kind:'unavailable'};
 /** Document hrefs are not address-bar input: never prepend a web scheme to a file. */
 export function documentLink(href:string|null):DocumentLink{
