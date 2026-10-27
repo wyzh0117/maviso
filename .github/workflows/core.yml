@@ -2,7 +2,7 @@ name: Core integration and deterministic exports
 on:
   workflow_dispatch:
   push:
-    paths: ['packages/**', 'workers/**', 'apps/workspace/**', 'tests/**', 'scripts/build.mjs', 'scripts/notices.mjs', 'licenses/**', 'package*.json', 'tsconfig.json', '.github/workflows/core.yml']
+    paths: ['packages/**', 'workers/**', 'apps/workspace/**', 'tests/**/*.test.ts', 'tests/fixtures/**', 'tests/native/*.test.mjs', 'scripts/build.mjs', 'scripts/notices.mjs', 'licenses/**', 'package*.json', 'tsconfig.json', '.github/workflows/core.yml']
 permissions: {contents: read}
 concurrency:
   group: core-${{ github.ref }}

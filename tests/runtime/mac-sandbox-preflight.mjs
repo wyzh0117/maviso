@@ -17,7 +17,7 @@ try{
  const args=[external,path.join(base,'outside-write'),path.join(job,'allowed-write'),port];
  report.positiveControl=run(probe,['allowed',...args]);if(report.positiveControl.status!==0)throw new Error('Synthetic positive control failed');await rm(path.join(base,'outside-write'),{force:true});
  const policy=await readFile(path.join(root,'runtime/soffice.sb'),'utf8');
- async function check(name,extra='') {const file=path.join(base,`${name}.sb`);await writeFile(file,policy+'\n'+extra+'\n');const result=run('/usr/bin/sandbox-exec',['-D',`JOB=${job}`,'-D',`OFFICE=${office}`,'-f',file,probe,'denied',...args]);report.results.push({name,...result});console.log(JSON.stringify({name,...result}));}
+ async function check(name,extra='') {const file=path.join(base,`${name}.sb`);await writeFile(file,policy+'\n'+extra+'\n');const result=run('/usr/bin/sandbox-exec',['-D',`JOB=${job}`,'-D',`OFFICE=${office}`,'-f',file,probe,'denied',...args]);report.results.push({name,...result});console.log(JSON.stringify({name,...result}));return result;}
  await check('production');
  if(report.results[0].status!==0){
   report.explicitAdHocSign=run('/usr/bin/codesign',['--force','--sign','-',probe]);
@@ -28,7 +28,16 @@ try{
   const cryptex='(allow file-read* file-map-executable (subpath "/System/Volumes/Preboot/Cryptexes/OS") (subpath "/System/Cryptexes/OS") (subpath "/private/preboot/Cryptexes/OS"))';
   const dirs='(allow file-read* (literal "/") (literal "/System") (literal "/System/Volumes") (literal "/System/Volumes/Preboot") (literal "/System/Volumes/Preboot/Cryptexes") (literal "/private") (literal "/private/var") (literal "/private/etc") (literal "/etc") (literal "/dev/zero"))';
   const dyld='(allow file-read* (subpath "/private/var/db/dyld") (literal "/private/etc/dyld_environment.plist") (literal "/etc/dyld_environment.plist"))';
-  await check('executable-map',map);await check('os-cryptex',cryptex);await check('literal-directories',dirs);await check('dyld-config',dyld);await check('combined-loader',map+'\n'+cryptex+'\n'+dirs+'\n'+dyld);
+  await check('executable-map',map);await check('os-cryptex',cryptex);const literalResult=await check('literal-directories',dirs);await check('dyld-config',dyld);await check('combined-loader',map+'\n'+cryptex+'\n'+dirs+'\n'+dyld);
+  if(literalResult.status===0){
+   let minimal=['/','/System','/System/Volumes','/System/Volumes/Preboot','/System/Volumes/Preboot/Cryptexes','/private','/private/var','/private/etc','/etc','/dev/zero'];
+   const grant=paths=>paths.length?'(allow file-read* '+paths.map(p=>`(literal "${p}")`).join(' ')+')':'';
+   for(const [index,value] of [...minimal].entries()){
+    const candidate=minimal.filter(p=>p!==value);const result=await check(`literal-reduction-${index}`,grant(candidate));
+    if(result.status===0)minimal=candidate;
+   }
+   report.minimalBootstrapLiteralReads=minimal;await check('minimal-literals-confirm',grant(minimal));
+  }
  }
  // Recent exact synthetic-probe reports, with an explicit allowlist of crash fields.
  await new Promise(resolve=>setTimeout(resolve,1500));
