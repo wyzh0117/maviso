@@ -1,3 +1,4 @@
+import{createAcceptanceFetch}from'./acceptance-policy.ts';
 import{isAbsolute,join}from'node:path';import{mkdir}from'node:fs/promises';
 import{freezeSnapshot,type GenerationRequest}from'../../../packages/contracts/src/index.ts';
 import{ModelAdapter,type ModelConnection}from'../../../packages/models/src/index.ts';
@@ -11,11 +12,11 @@ export function parseRequest(line:string):PrivateRequest{if(Buffer.byteLength(li
 const noAuth=()=>Object.assign(new Error('Configure a model credential before this operation.'),{code:'authentication'});
 const IMAGE_PROBE='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWZkAAAAASUVORK5CYII=';
 export class WorkerService{
- #store?:DocumentStore;#tools?:DocumentTools;#jobs:JobManager;
- constructor(observer:(event:WorkerEvent)=>void=()=>{}){this.#jobs=new JobManager(observer);}
+ #store?:DocumentStore;#tools?:DocumentTools;#jobs:JobManager;#fetch:typeof fetch=fetch;#observer:(event:WorkerEvent)=>void;
+ constructor(observer:(event:WorkerEvent)=>void=()=>{}){this.#observer=observer;this.#jobs=new JobManager(observer);}
  get jobs(){return this.#jobs;}
  async handle(method:string,p:Record<string,any>):Promise<unknown>{if(!methods.has(method))throw new Error('Unknown private method');
-  if(method==='initialize'){if(this.#store)throw new Error('Already initialized');if(typeof p.dataRoot!=='string'||!isAbsolute(p.dataRoot)||!p.tools||['sofficePath','ffmpegPath','ffprobePath'].some(k=>typeof p.tools[k]!=='string'))throw new Error('Invalid private initialization');await mkdir(p.dataRoot,{recursive:true,mode:0o700});this.#tools=structuredClone(p.tools);this.#store=new DocumentStore(p.dataRoot,this.#tools!);return{recovery:await this.#store.recovery()};}
+  if(method==='initialize'){if(this.#store)throw new Error('Already initialized');if(typeof p.dataRoot!=='string'||!isAbsolute(p.dataRoot)||!p.tools||['sofficePath','ffmpegPath','ffprobePath'].some(k=>typeof p.tools[k]!=='string'))throw new Error('Invalid private initialization');if(p.acceptancePolicy)this.#fetch=createAcceptanceFetch(p.acceptancePolicy,fetch,event=>this.#observer({type:'acceptance.http',payload:event}));await mkdir(p.dataRoot,{recursive:true,mode:0o700});this.#tools=structuredClone(p.tools);this.#store=new DocumentStore(p.dataRoot,this.#tools!);return{recovery:await this.#store.recovery()};}
   if(!this.#store||!this.#tools)throw new Error('Worker not initialized');const store=this.#store,tools=this.#tools;
   switch(method){
    case'document.new':return store.create(typeof p.title==='string'?p.title.slice(0,1000):undefined);
@@ -39,7 +40,7 @@ export class WorkerService{
     const needsModel=p.kind!=='media.capture'&&!(p.kind==='generate'&&input.plan);
     if(needsModel&&(!p.connection||typeof p.credential!=='string'||!p.credential))throw noAuth();
     if(needsModel&&input.connectionId!==p.connection.id)throw new Error('Credential connection mismatch');
-    const adapter=needsModel?new ModelAdapter(p.connection as ModelConnection,p.credential):undefined;
+    const adapter=needsModel?new ModelAdapter(p.connection as ModelConnection,p.credential,{fetch:this.#fetch}):undefined;
     // Do not retain the original credential-bearing request after constructing the adapter.
     p.credential=undefined;
     const key=['generate','media.capture','model.check'].includes(p.kind)?p.kind+':'+(entry?.documentRef??p.connection?.id??'')+':'+(input.id??input.assetId??input.connectionId??''):undefined;

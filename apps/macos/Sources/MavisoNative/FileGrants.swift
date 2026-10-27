@@ -52,7 +52,7 @@ public final class DocumentAssetRegistry {
         guard let root=roots[documentRef.lowercased()],!path.isEmpty,!path.hasPrefix("/"),!path.contains("\\"),!path.contains("\0"),!path.contains(":"),!path.split(separator:"/",omittingEmptySubsequences:false).contains(where:{$0.isEmpty || $0=="." || $0==".."}) else{throw HostError.denied("Invalid document resource reference")}
         let file=root.appendingPathComponent(path).resolvingSymlinksInPath().standardizedFileURL
         let allowed=Self.extensions.union(["doc","docx","pdf","html","htm","md","markdown","txt"])
-        guard file.path.hasPrefix(root.path+"/"),allowed.contains(file.pathExtension.lowercased()),(try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile)==true else{throw HostError.denied("Only ordinary document and media resources may be opened")}
+        guard file.path.hasPrefix(root.path+"/"),allowed.contains(file.pathExtension.lowercased()),!FileManager.default.isExecutableFile(atPath:file.path),(try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile)==true else{throw HostError.denied("Only ordinary document and media resources may be opened")}
         return file
     }
     public func resolve(_ url:URL)throws->URL{

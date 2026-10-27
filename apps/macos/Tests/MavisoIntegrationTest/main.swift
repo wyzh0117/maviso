@@ -1,0 +1,158 @@
+import AppKit
+import WebKit
+import CoreGraphics
+import MavisoNative
+
+struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
+@MainActor final class IntegrationVerifier:NSObject,NSApplicationDelegate{
+    var controller:WorkspaceWindowController!
+    var checks:[IntegrationCheck]=[],screenshots:[String]=[]
+    var originalMode:CGDisplayMode?
+    let arguments=CommandLine.arguments
+    var resources:URL{URL(fileURLWithPath:argument("--resources") ?? "dist/Maviso.app/Contents/Resources")}
+    var output:URL{URL(fileURLWithPath:argument("--output") ?? "artifacts/native-integration")}
+    lazy var privateRoot=output.appendingPathComponent("private-test-session")
+    func argument(_ name:String)->String?{guard let i=arguments.firstIndex(of:name),arguments.indices.contains(i+1) else{return nil};return arguments[i+1]}
+    func applicationDidFinishLaunching(_ notification:Notification){Task{@MainActor in await run()}}
+    func record(_ name:String,_ pass:Bool,_ detail:String=""){checks.append(IntegrationCheck(name:name,passed:pass,detail:detail));print("\(pass ? "PASS":"FAIL") \(name): \(detail)")}
+    func pause(_ milliseconds:UInt64=200)async{try? await Task.sleep(nanoseconds:milliseconds*1_000_000)}
+    func evaluate(_ view:WKWebView,_ script:String)async throws->Any?{try await withCheckedThrowingContinuation{c in view.evaluateJavaScript(script){r,e in if let e{c.resume(throwing:e)}else{c.resume(returning:r)}}}}
+    func wait(_ name:String,seconds:Int=20,_ condition:@escaping @MainActor ()async->Bool)async throws{
+        for _ in 0..<(seconds*10){if await condition(){return};await pause(100)}
+        throw HostError.unavailable("Timed out: "+name)
+    }
+    func configureDisplay(){let id=CGMainDisplayID();originalMode=CGDisplayCopyDisplayMode(id);if let mode=(CGDisplayCopyAllDisplayModes(id,nil) as? [CGDisplayMode])?.filter({$0.width>=1600 && $0.height>=1000}).sorted(by:{$0.width*$0.height<$1.width*$1.height}).first{_=CGDisplaySetDisplayMode(id,mode,nil)}}
+    func mouse(_ type:NSEvent.EventType,at rootPoint:NSPoint){
+        guard let window=controller.window,let root=window.contentView else{return};let point=root.convert(rootPoint,to:nil)
+        if let event=NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:type == .leftMouseDown || type == .leftMouseDragged ? 1:0){window.sendEvent(event)}
+    }
+    func click(_ point:NSPoint){mouse(.leftMouseDown,at:point);mouse(.leftMouseUp,at:point)}
+    func clickNative(_ view:NSView){guard let root=controller.window?.contentView else{return};click(view.convert(NSPoint(x:view.bounds.midX,y:view.bounds.midY),to:root))}
+    func type(_ text:String,keyCode:UInt16=45){guard let window=controller.window else{return};for kind in [NSEvent.EventType.keyDown,.keyUp]{if let event=NSEvent.keyEvent(with:kind,location:.zero,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,characters:text,charactersIgnoringModifiers:text,isARepeat:false,keyCode:keyCode){window.sendEvent(event)}}}
+    func clickElement(_ expression:String)async throws{
+        let raw=try await evaluate(controller.workspace,"JSON.stringify((()=>{const e=(\(expression));if(!e)throw Error('Missing UI element');const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})())") as? String ?? "{}"
+        let point=try JSONSerialization.jsonObject(with:Data(raw.utf8)) as! [String:Double],frame=controller.workspace.frame,z=controller.workspace.pageZoom
+        click(NSPoint(x:frame.minX+(point["x"] ?? 0)*z,y:frame.minY+(point["y"] ?? 0)*z));await pause()
+    }
+    func nativeButton(_ id:String)throws->NSButton{guard let button=controller.glassHeader.glass.contentView?.subviews.compactMap({$0 as? NSButton}).first(where:{$0.identifier?.rawValue==id}) else{throw HostError.unavailable("Native button not found: "+id)};return button}
+    func capture(_ name:String)async throws{
+        await pause(500);guard let window=controller.window else{throw HostError.unavailable("Missing native window")}
+        let size=window.contentView!.bounds.size,file=output.appendingPathComponent(name+"-\(Int(size.width))x\(Int(size.height)).png")
+        let process=Process();process.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture");process.arguments=["-x","-o","-l",String(window.windowNumber),file.path];try process.run();process.waitUntilExit()
+        guard process.terminationStatus==0,let image=NSImage(contentsOf:file),image.size.width>500 else{throw HostError.unavailable("Actual AppKit capture failed")};screenshots.append(file.lastPathComponent)
+    }
+    func address(_ url:String)async throws{
+        try await clickElement("document.querySelector('input[aria-label=\"网页地址\"]')")
+        NSApp.sendAction(NSSelectorFromString("selectAll:"),to:nil,from:nil);type(url);type("\r",keyCode:36)
+    }
+    func snapshot()throws->[String:Any]?{
+        let documents=privateRoot.appendingPathComponent("Documents")
+        guard let directories=try? FileManager.default.contentsOfDirectory(at:documents,includingPropertiesForKeys:nil) else{return nil}
+        for directory in directories{let file=directory.appendingPathComponent("recovery-state.json");if let data=try? Data(contentsOf:file),let state=try? JSONSerialization.jsonObject(with:data) as? [String:Any],let snapshot=state["snapshot"] as? [String:Any]{return snapshot}}
+        return nil
+    }
+    func run()async{
+        do{
+            try FileManager.default.createDirectory(at:output,withIntermediateDirectories:true)
+            guard FileManager.default.fileExists(atPath:resources.appendingPathComponent("Workspace/index.html").path),!FileManager.default.fileExists(atPath:privateRoot.path) else{throw HostError.invalid("Require complete real app and a fresh synthetic session directory")}
+            configureDisplay()
+            controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),applicationRoot:privateRoot,serviceResources:resources);controller.present();controller.window?.acceptsMouseMovedEvents=true
+            try await wait("full React workspace"){(try? await self.evaluate(self.controller.workspace,"document.body.innerText.includes('发现资料')")) as? Bool==true}
+            _=try await evaluate(controller.workspace,"window.maviso.request('host.ready').then(x=>window.__nativeCapabilities=x);void 0")
+            try await wait("actual bundled Node worker"){(try? await self.evaluate(self.controller.workspace,"window.__nativeCapabilities?.taskLauncher===true")) as? Bool==true}
+            record("full React and bundled worker initialized",true)
+            record("native global header replaces duplicate React header",(try await evaluate(controller.workspace,"window.__nativeCapabilities.nativeHeader===true&&!document.querySelector('.workspace-header')")) as? Bool==true)
+            record("native glass is real material",controller.glassHeader.glass.contentView?.subviews.contains(controller.glassHeader.primaryButton)==true)
+            clickNative(try nativeButton("new"))
+            try await wait("new document via native action"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('[data-testid=document-editor]')")) as? Bool==true}
+            try await clickElement("document.querySelector('.add-section')")
+            try await clickElement("document.querySelectorAll('.doc-section')[1].querySelector('.insert-row button')")
+            try await clickElement("document.querySelectorAll('.doc-section')[1].querySelector('[contenteditable=true]')")
+            _=try await evaluate(controller.workspace,"window.__inputEvents=0;document.addEventListener('input',()=>window.__inputEvents++);void 0")
+            type("Native integration: preserve source and analysis.")
+            try await wait("real edit checkpoint"){guard let value=try? self.snapshot(),let sections=value["sections"] as? [[String:Any]] else{return false};return String(describing:sections).contains("Native integration")}
+            record("native typing updates live document and private recovery",(try await evaluate(controller.workspace,"window.__inputEvents>0")) as? Bool==true)
+            try await clickElement("document.querySelector('[aria-label=\"新增工作页\"]')")
+            try await clickElement("Array.from(document.querySelectorAll('.popover-menu button')).find(e=>e.textContent.includes('新网页'))")
+            let sourceURL="http://127.0.0.1:18765/article.html"
+            try await address(sourceURL)
+            try await wait("isolated article loaded"){self.controller.browser.webView.url?.absoluteString==sourceURL && !self.controller.browser.webView.isLoading}
+            let firstBrowser=controller.browser
+            let probes=try await evaluate(firstBrowser.webView,"JSON.stringify(window.__bridgeProbe)") as? String ?? ""
+            record("untrusted browser cannot access either privileged bridge",probes.contains("\"host\":\"undefined\"") && probes.contains("\"nativeHandler\":\"undefined\"") && probes.contains("\"selectionHandler\":\"undefined\""),probes)
+            let geometry=try await evaluate(firstBrowser.webView,"JSON.stringify((()=>{const p=document.querySelector('#selected'),r=document.createRange();r.selectNodeContents(p);return Array.from(r.getClientRects()).map(x=>({x:x.x,y:x.y,width:x.width,height:x.height}))})())") as? String ?? "[]"
+            let lines=try JSONSerialization.jsonObject(with:Data(geometry.utf8)) as! [[String:Double]]
+            guard let first=lines.first,let last=lines.last,lines.count>=2 else{throw HostError.invalid("Fixture must wrap into multiple actual lines")}
+            let frame=firstBrowser.webView.frame
+            let start=NSPoint(x:frame.minX+first["x"]!+1,y:frame.minY+first["y"]!+first["height"]!/2)
+            let end=NSPoint(x:frame.minX+last["x"]!+last["width"]!-1,y:frame.minY+last["y"]!+last["height"]!/2)
+            mouse(.leftMouseDown,at:start)
+            for step in 1...12{let fraction=Double(step)/12;mouse(.leftMouseDragged,at:NSPoint(x:start.x+(end.x-start.x)*fraction,y:start.y+(end.y-start.y)*fraction));await pause(30)}
+            mouse(.leftMouseUp,at:end);await pause(150)
+            record("selection alone does not expose quote",firstBrowser.selection==nil)
+            let hover=NSPoint(x:frame.minX+first["x"]!+first["width"]!/2,y:start.y)
+            mouse(.mouseMoved,at:hover)
+            try await wait("native hover capture"){self.controller.browser.selection != nil}
+            guard let selected=firstBrowser.selection,let text=selected["text"] as? String,let captured=selected["rects"] as? [[String:Double]] else{throw HostError.invalid("No native selection snapshot")}
+            let exact=try await evaluate(firstBrowser.webView,"JSON.stringify(Array.from(window.getSelection().getRangeAt(0).getClientRects()).filter(r=>r.width>0&&r.height>0).map(r=>({x:r.x,y:r.y,width:r.width,height:r.height})))") as? String ?? "[]"
+            let actual=try JSONSerialization.jsonObject(with:Data(exact.utf8)) as! [[String:Double]]
+            record("hover uses exact multiline selection rectangles",captured.count>=2 && captured.count==actual.count && zip(captured,actual).allSatisfy{a,b in ["x","y","width","height"].allSatisfy{abs((a[$0] ?? -1)-(b[$0] ?? -10))<1}},"\(captured.count) line rects, \(text.count) characters")
+            try await capture("selection-hover-native-quote")
+            guard let quote=controller.window?.contentView?.subviews.compactMap({$0 as? NSButton}).first(where:{!$0.isHidden && $0.title.contains("引用选定")}) else{throw HostError.unavailable("Native quote button is not visible")}
+            clickNative(quote)
+            try await wait("quote committed into current second section"){guard let value=try? self.snapshot(),let sections=value["sections"] as? [[String:Any]],sections.count>1,let blocks=sections[1]["blocks"] as? [[String:Any]] else{return false};return blocks.contains{$0["kind"] as? String=="quote"}}
+            let quoted=try snapshot()!,sections=quoted["sections"] as! [[String:Any]],sources=quoted["sources"] as! [[String:Any]]
+            let source=sources.first{$0["excerpt"] as? String==text}
+            record("quote provenance and current section are preserved",source?["url"] as? String==sourceURL && source?["capturedAt"] as? String != nil && !(sections[0]["blocks"] as? [[String:Any]] ?? []).contains{$0["kind"] as? String=="quote"})
+            try await capture("full-workspace-light")
+            let themeControl=controller.glassHeader.themeControl
+            click(themeControl.convert(NSPoint(x:themeControl.bounds.width*0.75,y:themeControl.bounds.midY),to:controller.window!.contentView!))
+            try await wait("full UI dark theme"){(try? await self.evaluate(self.controller.workspace,"document.documentElement.dataset.theme==='dark'")) as? Bool==true}
+            try await capture("full-workspace-dark")
+            try await address("http://127.0.0.1:9/native-failure")
+            try await wait("real browser failure visible"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('.browser-pane .inline-error')")) as? Bool==true}
+            try await capture("browser-failure")
+            try await address(sourceURL)
+            try await wait("successful browser load clears actual failure UI"){(try? await self.evaluate(self.controller.workspace,"!document.querySelector('.browser-pane .inline-error')")) as? Bool==true && self.controller.browser.webView.url?.absoluteString==sourceURL && !self.controller.browser.webView.isLoading}
+            record("browser failure recovers without losing editor",(try await evaluate(controller.workspace,"document.querySelector('[data-testid=document-editor]').textContent.includes('Native integration')")) as? Bool==true)
+            try await capture("browser-recovered")
+            try await clickElement("document.querySelector('[aria-label=\"新增工作页\"]')")
+            try await clickElement("Array.from(document.querySelectorAll('.popover-menu button')).find(e=>e.textContent.includes('新网页'))")
+            try await address(sourceURL+"?second-tab=1")
+            try await wait("second independent browser tab"){self.controller.browser !== firstBrowser && !self.controller.browser.webView.isLoading && self.controller.browser.webView.url?.query=="second-tab=1"}
+            record("browser tabs retain separate views and history",firstBrowser.webView.url?.absoluteString==sourceURL && controller.browser.webView !== firstBrowser.webView)
+            clickNative(try nativeButton("primary"))
+            try await wait("native save panel"){NSApp.windows.contains{$0 is NSSavePanel}}
+            guard let panel=NSApp.windows.compactMap({$0 as? NSSavePanel}).first else{throw HostError.unavailable("No actual NSSavePanel")}
+            let destination=output.appendingPathComponent("saved-synthetic");try FileManager.default.createDirectory(at:destination,withIntermediateDirectories:true)
+            panel.directoryURL=destination;panel.nameFieldStringValue="integration.html";panel.ok(nil)
+            let saved=destination.appendingPathComponent("integration.html")
+            try await wait("actual HTML saved by bundled worker"){FileManager.default.fileExists(atPath:saved.path) && self.controller.window?.isDocumentEdited==false}
+            let html=try String(contentsOf:saved,encoding:.utf8)
+            record("native picker save writes genuine roundtrip HTML",html.contains("Native integration") && html.contains(sourceURL) && html.contains("maviso"))
+            let external=html+"\n<!-- external synthetic edit -->";try external.write(to:saved,atomically:true,encoding:.utf8)
+            try await clickElement("document.querySelectorAll('.doc-section')[1].querySelector('[contenteditable=true]')");type(" Recovery checkpoint after external edit.")
+            await pause(1200);clickNative(try nativeButton("primary"));await pause(1800)
+            record("external edit conflict preserves on-disk file",(try String(contentsOf:saved,encoding:.utf8))==external && controller.window?.isDocumentEdited==true)
+            try await capture("save-conflict-preserved")
+            clickNative(try nativeButton("settings"))
+            try await wait("native settings action"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('[data-testid=model-settings]')")) as? Bool==true}
+            record("web model settings never contains a credential input",(try await evaluate(controller.workspace,"!document.querySelector('input[type=password]')")) as? Bool==true)
+            try await capture("native-model-settings-no-key")
+            clickNative(try nativeButton("settings"));await pause()
+            controller.window?.setContentSize(NSSize(width:1280,height:800));await pause(500)
+            try await capture("full-workspace-resized")
+        }catch{record("integration runtime",false,error.localizedDescription);try? await capture("integration-failure-diagnostic")}
+        controller?.shutdown()
+        if let originalMode{_=CGDisplaySetDisplayMode(CGMainDisplayID(),originalMode,nil)}
+        let passed=checks.allSatisfy(\.passed)
+        let evidence:[String:Any]=["status":passed ? "passed":"failed","scope":"real full React workspace + bundled native worker and runtime; public synthetic inputs only","checks":checks.map{["name":$0.name,"passed":$0.passed,"detail":$0.detail] as [String:Any]},"screenshots":screenshots,"liveModelGate":["status":"not_requested","reason":"No live API request is made by the default integration run"],"os":ProcessInfo.processInfo.operatingSystemVersionString]
+        if let data=try? JSONSerialization.data(withJSONObject:evidence,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("results.json"))}
+        // Private recovery state is synthetic but not an intended evidence artifact.
+        try? FileManager.default.removeItem(at:privateRoot)
+        exit(passed ? 0:1)
+    }
+}
+MainActor.assumeIsolated{
+    let app=NSApplication.shared,delegate=IntegrationVerifier();app.delegate=delegate;app.setActivationPolicy(.regular);app.run()
+}

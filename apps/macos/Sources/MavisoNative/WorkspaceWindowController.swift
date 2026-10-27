@@ -21,11 +21,11 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
     private var browserRect:BrowserRect?
     private var browserVisible=false
     private let schemeHandler:BundledSchemeHandler
-    public init(workspaceRoot:URL=NativeResources.workspace,browserConfiguration:WKWebViewConfiguration=WKWebViewConfiguration()) {
+    public init(workspaceRoot:URL=NativeResources.workspace,browserConfiguration:WKWebViewConfiguration=WKWebViewConfiguration(),applicationRoot:URL?=nil,serviceResources:URL?=nil) {
         let proof=workspaceRoot.standardizedFileURL==NativeResources.root.appendingPathComponent("Web").standardizedFileURL
         productMode = !proof
         var service:NativeHostServices?,failure:String?
-        if !proof{do{service=try NativeHostServices()}catch{failure=error.localizedDescription}}
+        if !proof{do{service=try NativeHostServices(applicationRoot:applicationRoot,resourceRoot:serviceResources)}catch{failure=error.localizedDescription}}
         services=service;serviceError=failure
         mediaHandler=service.map{DocumentMediaHandler(registry:$0.assets)}
         let config=WKWebViewConfiguration()

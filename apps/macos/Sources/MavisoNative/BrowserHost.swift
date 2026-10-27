@@ -58,12 +58,12 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         if navigationAction.targetFrame == nil { webView.load(navigationAction.request);decisionHandler(.cancel);return }
         decisionHandler(.allow)
     }
-    public func webView(_ webView:WKWebView,didStartProvisionalNavigation navigation:WKNavigation!) { clearSelection();publishState(loading:true) }
-    public func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) { publishState(loading:false) }
+    public func webView(_ webView:WKWebView,didStartProvisionalNavigation navigation:WKNavigation!) { clearSelection();publishState(loading:true,status:"loading") }
+    public func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) { publishState(loading:false,status:"loaded") }
     public func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) { publishFailure(error) }
     public func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error) { publishFailure(error) }
-    private func publishFailure(_ error:Error) { clearSelection();onEvent?("browser.failed",["message":error.localizedDescription,"url":webView.url?.absoluteString ?? ""]);publishState(loading:false) }
-    private func publishState(loading:Bool) { onEvent?("browser.state",["url":webView.url?.absoluteString ?? "","title":webView.title ?? "网页","loading":loading,"canGoBack":webView.canGoBack,"canGoForward":webView.canGoForward]) }
+    private func publishFailure(_ error:Error) { clearSelection();onEvent?("browser.failed",["message":error.localizedDescription,"url":webView.url?.absoluteString ?? ""]);publishState(loading:false,status:"failed") }
+    private func publishState(loading:Bool,status:String) { onEvent?("browser.state",["status":status,"url":webView.url?.absoluteString ?? "","title":webView.title ?? "网页","loading":loading,"canGoBack":webView.canGoBack,"canGoForward":webView.canGoForward]) }
     public func webView(_ webView:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,for navigationAction:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView? {nil}
     public func webView(_ webView:WKWebView,runJavaScriptAlertPanelWithMessage message:String,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping()->Void) {completionHandler()}
     public func webView(_ webView:WKWebView,runJavaScriptConfirmPanelWithMessage message:String,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping(Bool)->Void) {completionHandler(false)}

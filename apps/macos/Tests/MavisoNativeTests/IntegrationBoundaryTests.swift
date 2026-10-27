@@ -40,6 +40,8 @@ final class IntegrationBoundaryTests:XCTestCase {
         XCTAssertEqual(try registry.resolveForExternal(documentRef:"doc",path:"preview.pdf").lastPathComponent,"preview.pdf")
         for path in ["script.sh","../outside.pdf","/etc/passwd","https://example.com/a.pdf"]{XCTAssertThrowsError(try registry.resolveForExternal(documentRef:"doc",path:path))}
         XCTAssertThrowsError(try registry.resolveForExternal(documentRef:"unknown",path:"preview.pdf"))
+        try FileManager.default.setAttributes([.posixPermissions:0o755],ofItemAtPath:root.appendingPathComponent("preview.pdf").path)
+        XCTAssertThrowsError(try registry.resolveForExternal(documentRef:"doc",path:"preview.pdf"))
     }
     func testModelPublicConfigurationBindsCredentialOriginAndRejectsSecrets() throws {
         var config:[String:Any]=["id":"sample","name":"Test","provider":"openai-compatible","protocol":"openai","baseURL":"https://example.com/v1/","model":"test-model","credentialOrigin":"https://evil.example","timeoutMs":60000,"maxOutputTokens":4096]

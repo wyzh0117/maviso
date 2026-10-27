@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import type {JobEvent,JobRecord} from '../../../packages/contracts/src/index.ts';
-export interface WorkerEvent {type:'job.updated'|'job.delta';payload:any}
+export interface WorkerEvent {type:'job.updated'|'job.delta'|'acceptance.http';payload:any}
 export interface JobContext {signal:AbortSignal;stage:(name:string,progress?:JobEvent['progress'])=>void;delta:(text:string)=>void}
 type Entry={record:JobRecord;controller:AbortController;promise:Promise<unknown>;resolve:(value:unknown)=>void;reject:(error:Error)=>void;key?:string};
 const messages:Record<string,string>={resource_grant_required:'此文件包含相对资源；请选择并授权资源所在文件夹。',cancelled:'Task cancelled.',timeout:'请求超时；可以重试。',authentication:'连接鉴权失败，请检查模型凭据。',rate_limit:'服务暂时限流，请稍后重试。',insufficient_balance:'模型账户额度不足。',network:'网络请求未完成；输入已保留。',incomplete_stream:'回复在完成前中断，请重试。',invalid_response:'模型返回格式不符合要求，未应用结果。',unsupported:'此连接不支持该能力。',ENOSPC:'磁盘空间不足，上一份文件已保留。',EACCES:'没有访问该位置的权限，请重新选择。',conflict:'文件已被其他应用修改，请重新载入或另存副本。'};
