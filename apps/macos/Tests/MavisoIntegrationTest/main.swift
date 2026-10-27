@@ -76,7 +76,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
     func nativeButton(_ id:String)throws->NSButton{guard let button=controller.glassHeader.glass.contentView?.subviews.compactMap({$0 as? NSButton}).first(where:{$0.identifier?.rawValue==id}) else{throw HostError.unavailable("Native button not found: "+id)};return button}
     func capture(_ name:String)async throws{
         guard !secureSheetVisible() else{throw HostError.denied("Screenshot intentionally blocked while native credential sheet is visible")}
-        await pause(500);guard let window=controller.window else{throw HostError.unavailable("Missing native window")}
+        await pause(500);guard let controller,let window=controller.window else{throw HostError.unavailable("Missing native window")}
         let size=window.contentView!.bounds.size,file=output.appendingPathComponent(name+"-\(Int(size.width))x\(Int(size.height)).png")
         let process=Process();process.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture");process.arguments=["-x","-o","-l",String(window.windowNumber),file.path];process.environment=SubprocessEnvironment.utility();try process.run();try await waitForProcess(process)
         guard process.terminationStatus==0,let image=NSImage(contentsOf:file),image.size.width>500 else{throw HostError.unavailable("Actual AppKit capture failed")};screenshots.append(file.lastPathComponent)
@@ -97,6 +97,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             try FileManager.default.createDirectory(at:output,withIntermediateDirectories:true)
             if preflight{startPreflightWatchdog(output:output)}else{startFullAcceptanceWatchdog(output:output)}
             guard FileManager.default.fileExists(atPath:resources.appendingPathComponent("Workspace/index.html").path),!FileManager.default.fileExists(atPath:privateRoot.path) else{throw HostError.invalid("Require complete real app and a fresh synthetic session directory")}
+            try requirePickerAuthorization()
             configureDisplay()
             if let icon=NSImage(contentsOf:resources.appendingPathComponent("AppIcon.icns")){NSApp.applicationIconImage=icon;record("original logo app icon decodes",icon.size.width>0)}else{record("original logo app icon decodes",false)}
             let secret=acceptanceSecret,credentialService="app.maviso.integration."+UUID().uuidString

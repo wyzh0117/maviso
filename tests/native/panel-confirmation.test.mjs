@@ -6,7 +6,7 @@ test('native acceptance never calls the prohibited NSSavePanel OK action program
  }
  const input=readFileSync(root+'ImportGate.swift','utf8');
  assert.match(input,/func confirmNativePanel/);
- assert.match(input,/key\("\\r",code:36,window:panel\)/);
+ assert.match(input,/postPickerKey\(panel,code:36\)/);
  assert.match(input,/native panel returns an actual grant/);
 });
 test('first-save automation selects a visible native sheet, never an arbitrary hidden panel',()=>{
@@ -15,4 +15,22 @@ test('first-save automation selects a visible native sheet, never an arbitrary h
  assert.match(main,/guard let panel=activeNativePanel\(\)/);
  assert.match(open,/func activeNativePanel\(\)/);
  assert.match(open,/\.isVisible.*\.sheetParent === controller\.window/);
+});
+
+test('Quartz picker input requires existing permission and exact own foreground sheet',()=>{
+ const source=readFileSync(root+'ImportGate.swift','utf8');
+ assert.match(source,/CGPreflightPostEventAccess\(\)/);
+ assert.match(source,/AXIsProcessTrusted\(\)/);
+ assert.match(source,/guard allowed else/);
+ assert.match(source,/frontmostApplication\?\.processIdentifier==getpid\(\)/);
+ assert.match(source,/panel\.isKeyWindow/);
+ assert.match(source,/panel\.sheetParent === controller\.window/);
+ assert.doesNotMatch(source,/CGRequestPostEventAccess|AXIsProcessTrustedWithOptions|tccutil|TCC\.db/);
+ assert.match(source,/guardPickerInput\(panel\)[\s\S]*event\.post\(tap:\.cghidEventTap\)/);
+});
+test('picker authorization is checked before starting the long native UI flow',()=>{
+ const main=readFileSync(root+'main.swift','utf8');
+ const start=main.indexOf('func run()async');
+ const probe=main.indexOf('try requirePickerAuthorization()',start),ui=main.indexOf('configureDisplay()',start);
+ assert(probe>start&&probe<ui,'denied OS input must fail before creating the test workspace');
 });

@@ -26,8 +26,8 @@ final class BrowserNavigationTests:XCTestCase{
         XCTAssertFalse(state.fail(NSError(domain:NSURLErrorDomain,code:NSURLErrorCancelled,userInfo:[NSURLErrorFailingURLErrorKey:old]),committed:old))
         XCTAssertEqual(state.displayURL(committed:old),attempt);XCTAssertNil(state.retryURL)
     }
-    func testTabReactivationRepublishesFailedDisplayURLNotCommittedURL()async{
-        await MainActor.run{
+    func testTabReactivationRepublishesFailedDisplayURLNotCommittedURL()async throws{
+        try await MainActor.run{
             let host=BrowserHost();var events:[[String:Any]]=[]
             host.onEvent={kind,payload in if kind=="browser.state"{events.append(payload)}}
             let error=NSError(domain:NSURLErrorDomain,code:NSURLErrorCannotConnectToHost,userInfo:[NSURLErrorFailingURLErrorKey:self.attempt])

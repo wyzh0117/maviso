@@ -1,4 +1,6 @@
 import AppKit
+import ApplicationServices
+import CoreGraphics
 import CryptoKit
 import Foundation
 import MavisoNative
@@ -19,15 +21,49 @@ extension IntegrationVerifier {
             print("Native panel class=\(String(describing:Swift.type(of:window))) id=\(window.windowNumber) visible=\(window.isVisible) key=\(window.isKeyWindow) parent=\(window.sheetParent?.windowNumber ?? -1) expected=\(controller.window?.windowNumber ?? -1)")
         }
     }
+    func requirePickerAuthorization()throws{
+        let allowed=CGPreflightPostEventAccess(),trusted=AXIsProcessTrusted()
+        print("Native picker OS input postAccess=\(allowed) accessibility=\(trusted)")
+        guard allowed else{throw HostError.unavailable("Native picker automation needs existing OS event-post authorization; no event posted or permission requested")}
+    }
+    func guardPickerInput(_ panel:NSSavePanel)throws{
+        try requirePickerAuthorization()
+        guard panel.isVisible,panel.isKeyWindow,NSApp.keyWindow === panel,panel.sheetParent === controller.window,NSWorkspace.shared.frontmostApplication?.processIdentifier==getpid() else{throw HostError.denied("Native picker input requires this test process's exact foreground sheet")}
+    }
+    func postPickerKey(_ panel:NSSavePanel,code:CGKeyCode,flags:CGEventFlags=[],text:String?=nil)async throws{
+        try guardPickerInput(panel)
+        for down in [true,false]{
+            guard let event=CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:down) else{throw HostError.unavailable("Cannot construct authorized native picker key")}
+            event.flags=flags
+            if let text{
+                let utf16=Array(text.utf16);guard utf16.count<=4096 else{throw HostError.invalid("Public picker input is too long")}
+                utf16.withUnsafeBufferPointer{event.keyboardSetUnicodeString(stringLength:utf16.count,unicodeString:$0.baseAddress)}
+            }
+            event.post(tap:.cghidEventTap);await pause(40)
+        }
+        await pause(200)
+    }
     func confirmNativePanel(_ panel:NSSavePanel)async throws{
-        // Apple explicitly forbids calling NSSavePanel.ok(_:) programmatically
-        // since macOS 10.15. Use a native Return event in the real sheet instead.
-        try await wait("visible native picker ready for user confirmation"){panel.isVisible && panel.sheetParent != nil}
-        await pause(500) // let remote panel apply directory/name updates before input
-        print("Native picker Return target key=\(panel.isKeyWindow) keyWindow=\(NSApp.keyWindow?.windowNumber ?? -1) panel=\(panel.windowNumber) responder=\(String(describing:panel.firstResponder.map{Swift.type(of:$0)}))")
-        mark("native picker Return input")
-        key("\r",code:36,window:panel)
-        mark("native picker Return dispatched")
+        // Remote file panels require OS-authorized user input. No local OK action,
+        // synthetic grant, permission prompt, or system authorization mutation.
+        try guardPickerInput(panel)
+        if !(panel is NSOpenPanel){
+            guard let directory=panel.directoryURL else{throw HostError.invalid("Missing public test destination")}
+            let owned=output.resolvingSymlinksInPath().standardizedFileURL.path,chosen=directory.resolvingSymlinksInPath().standardizedFileURL.path
+            guard chosen.hasPrefix(owned+"/"),panel.nameFieldStringValue=="integration.html" else{throw HostError.denied("Save automation is limited to its public synthetic output")}
+            // Post-presentation property setters affect the proxy but not necessarily
+            // the remote view. Enter the public defaults through its real controls.
+            try await postPickerKey(panel,code:0,flags:.maskCommand)
+            try await postPickerKey(panel,code:0,text:panel.nameFieldStringValue)
+            try await postPickerKey(panel,code:5,flags:[.maskCommand,.maskShift]);await pause(500)
+            try await postPickerKey(panel,code:0,flags:.maskCommand)
+            try await postPickerKey(panel,code:0,text:chosen)
+            try await postPickerKey(panel,code:36);await pause(700)
+            try await capture("native-save-picker-actual-input")
+        }
+        mark("authorized native picker Return input")
+        try await postPickerKey(panel,code:36)
+        mark("authorized native picker Return dispatched")
         try await wait("native panel returns an actual grant",seconds:15){!panel.isVisible}
     }
     func chooseDocumentInNativePanel(_ file:URL)async throws{

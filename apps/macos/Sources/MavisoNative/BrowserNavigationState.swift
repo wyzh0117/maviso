@@ -13,7 +13,7 @@ struct BrowserNavigationState{
     @discardableResult mutating func fail(_ error:Error,committed:URL?)->Bool{
         let native=error as NSError
         if native.domain==NSURLErrorDomain && native.code==NSURLErrorCancelled{return false}
-        let failed=(native.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? (native.userInfo[NSURLErrorFailingURLStringErrorKey] as? String).flatMap(URL.init(string:))
+        let failed=native.userInfo[NSURLErrorFailingURLErrorKey] as? URL
         retryURL=[failed,attemptedURL,committed].compactMap{$0}.first{BridgePolicy.permitsBrowserURL($0)}
         attemptedURL=nil;return true
     }
