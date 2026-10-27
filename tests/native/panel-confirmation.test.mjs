@@ -49,3 +49,14 @@ test('Quartz public text is chunked and focus is checked again for every chunk',
  assert.match(source,/AcceptanceInput\.keyChunks\(text\)/);
  assert.match(source,/for chunk in chunks\{\s*try guardPickerInput/);
 });
+test('save uses a native-edited title before presentation and checks the exact granted suffix',()=>{
+ const source=readFileSync(root+'ImportGate.swift','utf8');
+ const confirmation=source.slice(source.indexOf('func confirmNativePanel'),source.indexOf('func chooseDocumentInNativePanel'));
+ assert.doesNotMatch(confirmation,/postPickerKey\(panel,code:0/);
+ assert.match(confirmation,/AcceptancePath\.matches\(panel\.url,expectedSave\)/);
+ assert.match(confirmation,/native-save-grant\.json/);
+ const main=readFileSync(root+'main.swift','utf8');
+ assert.match(main,/type\("integration"\)/);
+ assert.doesNotMatch(main,/panel\.nameFieldStringValue="integration\.html"/);
+ assert.match(main,/"status":"not_started"/);
+});

@@ -102,6 +102,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             if let icon=NSImage(contentsOf:resources.appendingPathComponent("AppIcon.icns")){NSApp.applicationIconImage=icon;record("original logo app icon decodes",icon.size.width>0)}else{record("original logo app icon decodes",false)}
             let secret=acceptanceSecret,credentialService="app.maviso.integration."+UUID().uuidString
             if preflight && secret?.isEmpty==false{throw HostError.denied("Workspace preflight refuses live credentials even when invoked directly")}
+            if secret?.isEmpty==false{liveGate=["status":"not_started","reason":"Native prerequisites must pass before the credential sheet and any live model requests","maximum":16]}
             let acceptancePolicy:[String:Any]?=secret?.isEmpty==false ? ["maximumModelRequests":16,"allowedModelOrigin":"https://api.deepseek.com"]:nil
             var service=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialService:credentialService,acceptancePolicy:acceptancePolicy)
             controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:service);controller.present();controller.window?.acceptsMouseMovedEvents=true
@@ -196,13 +197,17 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             try await address(sourceURL+"?second-tab=1")
             try await wait("second independent browser tab"){self.controller.browser !== firstBrowser && !self.controller.browser.webView.isLoading && self.controller.browser.webView.url?.query=="second-tab=1"}
             record("browser tabs retain separate views and history",firstBrowser.webView.url?.absoluteString==sourceURL && controller.browser.webView !== firstBrowser.webView)
+            try await clickElement("document.querySelector('input[aria-label=\"文档标题\"]')")
+            NSApp.sendAction(NSSelectorFromString("selectAll:"),to:nil,from:nil);type("integration")
+            // The normal native action synchronously blurs/commits this real title
+            // before creating NSSavePanel with its final suggested filename.
             clickNative(try nativeButton("primary"))
             await pause(300);logNativePanelInventory()
             try await wait("visible native save panel for current window"){self.activeNativePanel() != nil}
             guard let panel=activeNativePanel() else{throw HostError.unavailable("No actual current-window NSSavePanel")}
             logNativePanelInventory()
             let destination=output.appendingPathComponent("saved-synthetic");try FileManager.default.createDirectory(at:destination,withIntermediateDirectories:true)
-            panel.directoryURL=destination;panel.nameFieldStringValue="integration.html"
+            panel.directoryURL=destination
             await pause(300);print("Native save state directory=\(panel.directoryURL?.lastPathComponent ?? "nil") name=\(panel.nameFieldStringValue) responder=\(String(describing:panel.firstResponder.map{Swift.type(of:$0)}))")
             try await wait("native save sheet has the requested public destination"){AcceptancePath.matches(panel.directoryURL,destination) && panel.nameFieldStringValue=="integration.html"}
             try await capture("native-save-picker")

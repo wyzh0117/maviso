@@ -15,5 +15,7 @@ final class AcceptancePathTests:XCTestCase{
         XCTAssertFalse(AcceptancePath.matches(root.appendingPathComponent("other"),target))
         XCTAssertFalse(AcceptancePath.matches(nil,target))
         XCTAssertFalse(AcceptancePath.matches(URL(string:"https://example.com"+target.path),target))
+        let html=target.appendingPathComponent("integration.html")
+        XCTAssertFalse(AcceptancePath.matches(target.appendingPathComponent("integration.html.html"),html))
     }
 }

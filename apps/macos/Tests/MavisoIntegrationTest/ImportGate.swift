@@ -86,14 +86,15 @@ extension IntegrationVerifier {
         // Remote file panels require OS-authorized user input. No local OK action,
         // synthetic grant, permission prompt, or system authorization mutation.
         try guardPickerInput(panel)
+        var expectedSave:URL?
         if !(panel is NSOpenPanel){
             guard let directory=panel.directoryURL else{throw HostError.invalid("Missing public test destination")}
             let owned=output.resolvingSymlinksInPath().standardizedFileURL.path,chosen=directory.resolvingSymlinksInPath().standardizedFileURL.path
             guard chosen.hasPrefix(owned+"/"),panel.nameFieldStringValue=="integration.html" else{throw HostError.denied("Save automation is limited to its public synthetic output")}
-            // Post-presentation property setters affect the proxy but not necessarily
-            // the remote view. Enter the public defaults through its real controls.
-            try await postPickerKey(panel,code:0,flags:.maskCommand)
-            try await postPickerKey(panel,code:0,text:panel.nameFieldStringValue)
+            expectedSave=directory.appendingPathComponent("integration.html")
+            // The real document title supplies this suggestion before presentation.
+            // Do not edit the remote filename: Cmd+A can select only its basename,
+            // retaining .html and duplicating a subsequently typed full filename.
             try await navigatePicker(panel,to:directory)
             try await capture("native-save-picker-actual-input")
         }
@@ -101,6 +102,12 @@ extension IntegrationVerifier {
         try await postPickerKey(panel,code:36)
         mark("authorized native picker Return dispatched")
         try await wait("native panel returns an actual grant",seconds:15){!panel.isVisible}
+        if let expectedSave{
+            let exact=AcceptancePath.matches(panel.url,expectedSave)
+            let diagnostic:[String:Any]=["expectedFilename":expectedSave.lastPathComponent,"returnedFilename":panel.url?.lastPathComponent ?? "none","directoryMatches":AcceptancePath.matches(panel.url?.deletingLastPathComponent(),expectedSave.deletingLastPathComponent()),"exactFileMatches":exact]
+            try JSONSerialization.data(withJSONObject:diagnostic,options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("native-save-grant.json"))
+            guard exact else{throw HostError.denied("Native save picker returned a different filename or destination; safe grant diagnostic saved")}
+        }
     }
     func chooseDocumentInNativePanel(_ file:URL)async throws{
         clickNative(try nativeButton("open"))
