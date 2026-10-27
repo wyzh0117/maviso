@@ -14,3 +14,19 @@ test('completed ordinary outputs remain exportable after worker restart without 
   const manifest=join(entry.root,'outputs',id,'.maviso-export.json');await writeFile(manifest,JSON.stringify({...result,outputs:[{...result.outputs[0],relativePath:'recovery.html'}]}));const third=new DocumentStore(join(root,'private'),tools);await third.recover(opened.documentRef);await assert.rejects(third.exportOutputs(opened.documentRef,id,destination2),/Invalid output/);
  }finally{await rm(root,{recursive:true,force:true})}
 });
+
+test('export rejects source mutation between validation and copy rather than approving different bytes',async()=>{
+ const {default:fs}=await import('node:fs'),{syncBuiltinESMExports}=await import('node:module'),{createHash}=await import('node:crypto');
+ const root=await mkdtemp(join(tmpdir(),'maviso-export-race-')),originalStream=fs.createReadStream;
+ try{
+  const store=new DocumentStore(join(root,'private'),tools),opened=await store.create('Export integrity'),entry=store.entry(opened.documentRef),id='generated-race',relative='outputs/'+id+'/document.md',source=join(entry.root,relative),good='# Approved bytes\n',bad='# Changed during export\n';
+  await mkdir(join(entry.root,'outputs',id),{recursive:true});await writeFile(source,good);
+  await store.recordOutput(opened.documentRef,{requestId:id,inputVersion:1,plan:{title:'Integrity',pages:[]},outputs:[{relativePath:relative,kind:'md',sha256:createHash('sha256').update(good).digest('hex')}],previewPaths:[],warnings:[]});
+  const destination=join(root,'export');await mkdir(destination);let changed=false;
+  // Controlled filesystem race: change only this source after the first hash has
+  // consumed approved bytes but before the export performs its separate copy.
+  fs.createReadStream=((file,...args)=>{const stream=originalStream(file,...args);if(String(file)===source&&!changed){changed=true;stream.prependOnceListener('end',()=>fs.writeFileSync(source,bad));}return stream;}) as typeof fs.createReadStream;syncBuiltinESMExports();
+  await assert.rejects(store.exportOutputs(opened.documentRef,id,destination),/changed|digest/i);
+  assert(changed);assert.deepEqual(await (await import('node:fs/promises')).readdir(destination),[]);
+ }finally{fs.createReadStream=originalStream;syncBuiltinESMExports();await rm(root,{recursive:true,force:true});}
+});
