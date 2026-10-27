@@ -49,7 +49,7 @@ export class WorkerService{
       case'chat':return runChat(input,adapter!,ctx);
       case'discover':return runDiscovery(input,adapter!,ctx);
       case'media.capture':return ['image','web'].includes(input.kind)?captureResource(input,entry!.root,{...tools,signal:ctx.signal},state=>ctx.stage(state)):captureMedia(input,entry!.root,{...tools,signal:ctx.signal},state=>ctx.stage(state));
-      case'generate':{const request=input as GenerationRequest;ctx.stage('planning');const result=await generate(request,adapter??{complete:async()=>{throw noAuth();}}, {documentRoot:entry!.root,outputDir:join(entry!.root,'outputs',request.id),...tools,signal:ctx.signal,onProgress:stage=>ctx.stage(stage)});if(ctx.signal.aborted)throw new DOMException('Cancelled','AbortError');store.recordOutput(entry!.documentRef,result);return result;}
+      case'generate':{const request=input as GenerationRequest;ctx.stage('planning');const result=await generate(request,adapter??{complete:async()=>{throw noAuth();}}, {documentRoot:entry!.root,outputDir:join(entry!.root,'outputs',request.id),...tools,signal:ctx.signal,onProgress:stage=>ctx.stage(stage)});if(ctx.signal.aborted)throw new DOMException('Cancelled','AbortError');await store.recordOutput(entry!.documentRef,result);return result;}
      }throw new Error('Unknown task');
     },{key,inputVersion:input.snapshot?.version});
    }
