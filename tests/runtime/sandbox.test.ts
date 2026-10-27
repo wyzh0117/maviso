@@ -23,3 +23,10 @@ test('generation only permits fixed document names and matching PDF export filte
  await assert.rejects(validateInvocation(job,[...args,'--convert-to','pdf:writer_pdf_Export','--outdir',path.join(job,'preview'),path.join(job,'other.html')]));
  }finally{await rm(base,{recursive:true,force:true});}
 });
+test('profile reset never overwrites an outside file through a hard link',async()=>{
+ const {secureProfile}=await import(pathToFileURL(policy).href);const {link,readFile}=await import('node:fs/promises');
+ const base=await mkdtemp(path.join(tmpdir(),'maviso-profile-test-'));const job=path.join(base,'.maviso-import-safe');
+ try{await mkdir(path.join(job,'profile/user'),{recursive:true,mode:0o700});const external=path.join(base,'outside-file');const template=path.join(base,'trusted-template');await writeFile(external,'must stay unchanged');await writeFile(template,'safe profile');await link(external,path.join(job,'profile/user/registrymodifications.xcu'));
+ await secureProfile(job,template);assert.equal(await readFile(external,'utf8'),'must stay unchanged');assert.equal(await readFile(path.join(job,'profile/user/registrymodifications.xcu'),'utf8'),'safe profile');
+ }finally{await rm(base,{recursive:true,force:true});}
+});

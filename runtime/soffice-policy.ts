@@ -1,5 +1,6 @@
-import {lstat,realpath,chmod,mkdir,readFile,writeFile} from 'node:fs/promises';
+import {lstat,realpath,mkdir,readFile,writeFile,rename,rm} from 'node:fs/promises';
 import path from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 async function safePath(target:string,job:string,directory:boolean):Promise<void>{
  if(target!==job&&!target.startsWith(job+path.sep))throw new Error('Converter path escapes private job');
@@ -34,5 +35,8 @@ export async function secureProfile(job:string,template:string):Promise<void>{
  const user=path.join(job,'profile','user');await mkdir(user,{recursive:true,mode:0o700});await safePath(user,job,true);
  const config=path.join(user,'registrymodifications.xcu');
  try{const s=await lstat(config);if(s.isSymbolicLink()||!s.isFile())throw new Error('Unsafe converter profile config');}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
- await writeFile(config,await readFile(template),{mode:0o600});await chmod(config,0o600);
+ // Replace the directory entry, never truncate an inode a prior converter could hard-link.
+ const temporary=path.join(user,`.maviso-registry-${randomUUID()}.tmp`);
+ try{await writeFile(temporary,await readFile(template),{mode:0o600,flag:'wx'});await rename(temporary,config);}
+ finally{await rm(temporary,{force:true});}
 }

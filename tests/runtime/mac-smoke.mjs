@@ -7,7 +7,7 @@ const runtime=await realpath(process.argv[2]),repo=path.resolve(import.meta.dirn
 const base=await realpath(await mkdtemp(path.join(tmpdir(),'maviso-runtime-smoke-')));const evidence={architecture:process.arch,platform:process.platform,checks:{}};
 const server=net.createServer(s=>s.end());await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const port=server.address().port;
 function run(bin,args,options={}){const r=spawnSync(bin,args,{encoding:'utf8',timeout:100_000,maxBuffer:4_000_000,env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:base,TMPDIR:base,LANG:'en_US.UTF-8'},...options});if(r.error||r.status!==0)throw new Error(`${bin} failed (${r.status}): ${r.error||''}\n${r.stdout}\n${r.stderr}`);return r.stdout;}
-async function job(){const d=await mkdtemp(path.join(base,'.maviso-import-'));for(const sub of ['profile/user','converted','preview'])await mkdir(path.join(d,sub),{recursive:true,mode:0o700});return d;}
+async function job(kind='import'){const d=await mkdtemp(path.join(base,`.maviso-${kind}-`));for(const sub of ['profile/user','converted','preview'])await mkdir(path.join(d,sub),{recursive:true,mode:0o700});return d;}
 function flags(d){return [`-env:UserInstallation=${pathToFileURL(path.join(d,'profile')).href}`,'--headless','--nologo','--nodefault','--norestore'];}
 const office=path.join(runtime,'LibreOffice.app');
 const sandbox=(d,bin,args,officeRoot=office)=>run('/usr/bin/sandbox-exec',['-D',`JOB=${d}`,'-D',`OFFICE=${officeRoot}`,'-f',path.join(runtime,'policy','soffice.sb'),bin,...args],{cwd:d,env:{PATH:'/usr/bin:/bin',HOME:d,TMPDIR:d,LANG:'en_US.UTF-8',SAL_USE_VCLPLUGIN:'svp',SAL_DISABLE_OPENCL:'1'}});
@@ -30,6 +30,16 @@ try{
  assert((await readFile(path.join(d,'converted/input.docx'))).subarray(0,2).equals(Buffer.from('PK')));
  run(path.join(runtime,'bin/soffice'),[...flags(d),'--convert-to','pdf:writer_pdf_Export','--outdir',path.join(d,'preview'),path.join(d,'input.doc')],{cwd:d});
  assert.equal((await readFile(path.join(d,'preview/input.pdf'))).subarray(0,5).toString(),'%PDF-');evidence.checks.binaryDOCConversionAndPDF=true;
+ const generationPDF=[];
+ for(const ext of ['docx','pptx','html']){
+  const gd=await job('generation'),input=path.join(gd,`document.${ext}`);
+  if(ext==='docx')await copyFile(path.join(repo,'tests/fixtures/documents/complex.docx'),input);
+  else if(ext==='pptx')await copyFile(path.join(import.meta.dirname,'fixtures/one-slide.pptx'),input);
+  else await writeFile(input,'<!doctype html><html><head><meta charset="utf-8"></head><body><h1>Offline HTML PDF</h1><p>Original synthetic packaging fixture: 123.45.</p></body></html>');
+  run(path.join(runtime,'bin/soffice'),[...flags(gd),'--convert-to',ext==='pptx'?'pdf:impress_pdf_Export':'pdf:writer_pdf_Export','--outdir',path.join(gd,'preview'),input],{cwd:gd});
+  assert.equal((await readFile(path.join(gd,'preview/document.pdf'))).subarray(0,5).toString(),'%PDF-');generationPDF.push(ext);
+ }
+ evidence.checks.generationPDF=generationPDF;
  // New deterministic ODF document carrying an OnLoad Basic sentinel and external links.
  const md=await job(),odf=path.join(md,'odf');await mkdir(path.join(odf,'META-INF'),{recursive:true});await mkdir(path.join(odf,'Basic/Standard'),{recursive:true});
  const sentinel=path.join(md,'macro-executed');

@@ -5,3 +5,11 @@ test('Mach-O closure distinguishes install IDs from dependencies without blessin
  assert.deepEqual(parseLoadCommands(actual),{ids:['/@.__________________________________________________OOO/lib/libCoinMP.1.dylib'],dependencies:['@loader_path/libCbc.3.dylib','/opt/homebrew/lib/evil.dylib'],rpaths:['@loader_path/../../Resources/firebird']});
  assert.deepEqual(parseLoadCommands(actual.replace('LC_ID_DYLIB','LC_LOAD_DYLIB')).dependencies[0],'/@.__________________________________________________OOO/lib/libCoinMP.1.dylib');
 });
+test('only exact unsupported upstream Firebird dependency receives an explicit exception',async()=>{
+ const {isUnsupportedOptionalDependency}=await import(pathToFileURL(path.resolve(import.meta.dirname,'../../runtime/macho-policy.ts')).href);
+ const file='LibreOffice.app/Contents/Frameworks/intl/libfbintl.dylib',dep='@rpath/lib/libfbclient.dylib',hash='ca074e0b13571efb30a31fc531c5f95e997030637325e5d5de92d67aefdf0dfc';
+ assert.equal(isUnsupportedOptionalDependency(file,dep,hash),true);
+ assert.equal(isUnsupportedOptionalDependency(file,'/opt/homebrew/lib/libfbclient.dylib',hash),false);
+ assert.equal(isUnsupportedOptionalDependency('LibreOffice.app/Contents/Frameworks/libswlo.dylib',dep,hash),false);
+ assert.equal(isUnsupportedOptionalDependency(file,dep,'0'.repeat(64)),false);
+});

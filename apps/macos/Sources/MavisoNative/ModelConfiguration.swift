@@ -11,12 +11,13 @@ public enum ModelConfigurationPolicy {
               url.user==nil,url.password==nil,url.query==nil,url.fragment==nil,
               let model=input["model"] as? String,!model.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,model.count<=256,!model.contains("\n"),!model.contains("\r"),
               let timeout=integer(input["timeoutMs"]),(1...300_000).contains(timeout),let tokens=integer(input["maxOutputTokens"]),(1...32_768).contains(tokens) else{throw HostError.invalid("请核对模型配置；只支持 HTTPS，超时 1–300000 ms，输出 1–32768 tokens")}
+        url.host=host.lowercased()
         if url.port==443{url.port=nil}
         var originComponents=url;originComponents.path="";let origin=originComponents.string!
         while url.path.hasSuffix("/"){url.path.removeLast()}
         if provider=="deepseek" && (origin != "https://api.deepseek.com" || !["","/v1"].contains(url.path)){throw HostError.invalid("DeepSeek 连接必须使用官方 https://api.deepseek.com 地址")}
-        if let temperature=input["temperature"] as? NSNumber,CFGetTypeID(temperature)==CFBooleanGetTypeID() || !temperature.doubleValue.isFinite || !(0...2).contains(temperature.doubleValue){throw HostError.invalid("温度必须在 0–2 之间")}
-        if let thinking=input["thinking"] as? String,!["enabled","disabled"].contains(thinking){throw HostError.invalid("思考参数无效")}
+        if let raw=input["temperature"]{guard let temperature=raw as? NSNumber,CFGetTypeID(temperature) != CFBooleanGetTypeID(),temperature.doubleValue.isFinite,(0...2).contains(temperature.doubleValue) else{throw HostError.invalid("温度必须在 0–2 之间")}}
+        if let raw=input["thinking"]{guard let thinking=raw as? String,["enabled","disabled"].contains(thinking) else{throw HostError.invalid("思考参数无效")}}
         var output=input;output["baseURL"]=url.string!;output["credentialOrigin"]=origin;output["model"]=model.trimmingCharacters(in:.whitespacesAndNewlines)
         return output
     }
