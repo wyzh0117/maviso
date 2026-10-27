@@ -1,1 +1,5 @@
-{"attempt":6,"scope":"bounded secret-free modal diagnostics before paid calls"}
+{
+  "attempt": 7,
+  "scope": "bounded secret-free modal diagnostics before paid calls",
+  "reason": "Active visible browser input regression, guarded native clicks, final layout and export harness"
+}

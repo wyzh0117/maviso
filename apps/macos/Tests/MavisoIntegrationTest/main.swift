@@ -3,6 +3,7 @@ import WebKit
 import CoreGraphics
 import Darwin
 import MavisoNative
+import MavisoAcceptanceSupport
 
 struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
 @MainActor final class IntegrationVerifier:NSObject,NSApplicationDelegate{
@@ -18,14 +19,23 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
     var output:URL{URL(fileURLWithPath:argument("--output") ?? "artifacts/native-integration")}
     lazy var privateRoot=output.appendingPathComponent("private-test-session")
     func argument(_ name:String)->String?{guard let i=arguments.firstIndex(of:name),arguments.indices.contains(i+1) else{return nil};return arguments[i+1]}
-    func applicationDidFinishLaunching(_ notification:Notification){Task{@MainActor in await run()}}
+    func applicationDidFinishLaunching(_ notification:Notification){Task{@MainActor in if arguments.contains("--launch-smoke"){await runShippedLauncherSmoke()}else{await run()}}}
     func mark(_ stage:String){print("STAGE \(stage)");try? Data(stage.utf8).write(to:output.appendingPathComponent("runtime-stage.txt"))}
     func record(_ name:String,_ pass:Bool,_ detail:String=""){checks.append(IntegrationCheck(name:name,passed:pass,detail:detail));print("\(pass ? "PASS":"FAIL") \(name): \(detail)")}
     func pause(_ milliseconds:UInt64=200)async{try? await Task.sleep(nanoseconds:milliseconds*1_000_000)}
-    func evaluate(_ view:WKWebView,_ script:String)async throws->Any?{try await withCheckedThrowingContinuation{c in view.evaluateJavaScript(script){r,e in if let e{c.resume(throwing:e)}else{c.resume(returning:r)}}}}
+    func evaluate(_ view:WKWebView,_ script:String)async throws->Any?{
+        try await AcceptanceWait.value(seconds:10){finish in view.evaluateJavaScript(script){value,error in
+            Task{@MainActor in if let error{finish(.failure(error))}else{finish(.success(value))}}
+        }}
+    }
     func wait(_ name:String,seconds:Int=20,_ condition:@escaping @MainActor ()async->Bool)async throws{
-        for _ in 0..<(seconds*10){if await condition(){return};await pause(100)}
+        let deadline=ProcessInfo.processInfo.systemUptime+Double(seconds)
+        while ProcessInfo.processInfo.systemUptime<deadline{if await condition(){return};await pause(100)}
         throw HostError.unavailable("Timed out: "+name)
+    }
+    func waitForProcess(_ process:Process,seconds:Int=10)async throws{
+        do{try await wait("owned screenshot process",seconds:seconds){!process.isRunning}}
+        catch{if process.isRunning{kill(process.processIdentifier,SIGKILL)};throw error}
     }
     func configureDisplay(){let id=CGMainDisplayID();originalMode=CGDisplayCopyDisplayMode(id);if let mode=(CGDisplayCopyAllDisplayModes(id,nil) as? [CGDisplayMode])?.filter({$0.width>=1600 && $0.height>=1000}).sorted(by:{$0.width*$0.height<$1.width*$1.height}).first{_=CGDisplaySetDisplayMode(id,mode,nil)}}
     func mouse(_ type:NSEvent.EventType,at rootPoint:NSPoint){
@@ -56,21 +66,25 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
     func clickNative(_ view:NSView){mark("native click: "+(view.identifier?.rawValue ?? "control"));guard let root=controller.window?.contentView else{return};click(view.convert(NSPoint(x:view.bounds.midX,y:view.bounds.midY),to:root))}
     func type(_ text:String,keyCode:UInt16=45){guard let window=controller.window else{return};for kind in [NSEvent.EventType.keyDown,.keyUp]{if let event=NSEvent.keyEvent(with:kind,location:.zero,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,characters:text,charactersIgnoringModifiers:text,isARepeat:false,keyCode:keyCode){window.sendEvent(event)}}}
     func clickElement(_ expression:String)async throws{
-        let raw=try await evaluate(controller.workspace,"JSON.stringify((()=>{const e=(\(expression));if(!e)throw Error('Missing UI element');e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})())") as? String ?? "{}"
+        mark("DOM click lookup: "+String(expression.prefix(140)))
+        let raw=try await evaluate(controller.workspace,"JSON.stringify((()=>{const e=(\(expression));if(!e)throw Error('Missing UI element');if(e.closest('[hidden]'))throw Error('Hidden UI click target');e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();if(r.width<=0||r.height<=0)throw Error('Empty UI click geometry');const x=r.x+r.width/2,y=r.y+r.height/2,h=document.elementFromPoint(x,y);if(!h||!(h===e||e.contains(h)))throw Error('Obscured UI click target');return {x,y}})())") as? String ?? "{}"
         let point=try JSONSerialization.jsonObject(with:Data(raw.utf8)) as! [String:Double],frame=controller.workspace.frame,z=controller.workspace.pageZoom
-        click(NSPoint(x:frame.minX+(point["x"] ?? 0)*z,y:frame.minY+(point["y"] ?? 0)*z));await pause()
+        guard let x=point["x"],let y=point["y"],x.isFinite,y.isFinite else{throw HostError.invalid("Invalid native click geometry")}
+        mark("DOM native click: "+String(expression.prefix(140)))
+        click(NSPoint(x:frame.minX+x*z,y:frame.minY+y*z));await pause()
     }
     func nativeButton(_ id:String)throws->NSButton{guard let button=controller.glassHeader.glass.contentView?.subviews.compactMap({$0 as? NSButton}).first(where:{$0.identifier?.rawValue==id}) else{throw HostError.unavailable("Native button not found: "+id)};return button}
     func capture(_ name:String)async throws{
         guard !secureSheetVisible() else{throw HostError.denied("Screenshot intentionally blocked while native credential sheet is visible")}
         await pause(500);guard let window=controller.window else{throw HostError.unavailable("Missing native window")}
         let size=window.contentView!.bounds.size,file=output.appendingPathComponent(name+"-\(Int(size.width))x\(Int(size.height)).png")
-        let process=Process();process.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture");process.arguments=["-x","-o","-l",String(window.windowNumber),file.path];process.environment=SubprocessEnvironment.utility();try process.run();process.waitUntilExit()
+        let process=Process();process.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture");process.arguments=["-x","-o","-l",String(window.windowNumber),file.path];process.environment=SubprocessEnvironment.utility();try process.run();try await waitForProcess(process)
         guard process.terminationStatus==0,let image=NSImage(contentsOf:file),image.size.width>500 else{throw HostError.unavailable("Actual AppKit capture failed")};screenshots.append(file.lastPathComponent)
     }
     func address(_ url:String)async throws{
-        try await clickElement("document.querySelector('input[aria-label=\"网页地址\"]')")
-        NSApp.sendAction(NSSelectorFromString("selectAll:"),to:nil,from:nil);type(url);type("\r",keyCode:36)
+        mark("active browser address entry")
+        try await clickElement("document.querySelector('.right-panel:not([hidden]) input[aria-label=\"网页地址\"]')")
+        NSApp.sendAction(NSSelectorFromString("selectAll:"),to:nil,from:nil);type(url);type("\r",keyCode:36);mark("active browser address submitted")
     }
     func snapshot()throws->[String:Any]?{
         let documents=privateRoot.appendingPathComponent("Documents")
@@ -81,7 +95,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
     func run()async{
         do{
             try FileManager.default.createDirectory(at:output,withIntermediateDirectories:true)
-            if preflight{startPreflightWatchdog(output:output)}
+            if preflight{startPreflightWatchdog(output:output)}else{startFullAcceptanceWatchdog(output:output)}
             guard FileManager.default.fileExists(atPath:resources.appendingPathComponent("Workspace/index.html").path),!FileManager.default.fileExists(atPath:privateRoot.path) else{throw HostError.invalid("Require complete real app and a fresh synthetic session directory")}
             configureDisplay()
             if let icon=NSImage(contentsOf:resources.appendingPathComponent("AppIcon.icns")){NSApp.applicationIconImage=icon;record("original logo app icon decodes",icon.size.width>0)}else{record("original logo app icon decodes",false)}
@@ -160,6 +174,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             try await wait("successful browser load clears actual failure UI"){(try? await self.evaluate(self.controller.workspace,"!document.querySelector('.browser-pane .inline-error')")) as? Bool==true && self.controller.browser.webView.url?.absoluteString==sourceURL && !self.controller.browser.webView.isLoading}
             record("browser failure recovers without losing editor",(try await evaluate(controller.workspace,"document.querySelector('[data-testid=document-editor]').textContent.includes('Native integration')")) as? Bool==true)
             try await capture("browser-recovered")
+            try await runSidebarChecks()
             try await clickElement("document.querySelector('[aria-label=\"新增工作页\"]')")
             try await clickElement("Array.from(document.querySelectorAll('.popover-menu button')).find(e=>e.textContent.includes('新网页'))")
             try await address(sourceURL+"?second-tab=1")
@@ -223,6 +238,6 @@ MainActor.assumeIsolated{
     setbuf(stdout,nil)
     let secret=getenv("MAVISO_DEEPSEEK_TEST_KEY").map{String(cString:$0)}
     guard unsetenv("MAVISO_DEEPSEEK_TEST_KEY")==0 else{exit(70)}
-    if CommandLine.arguments.contains("--workspace-preflight") && secret?.isEmpty==false{fputs("Workspace preflight refuses live credentials.\n",stderr);exit(65)}
+    if (CommandLine.arguments.contains("--workspace-preflight") || CommandLine.arguments.contains("--launch-smoke")) && secret?.isEmpty==false{fputs("Secret-free native modes refuse live credentials.\n",stderr);exit(65)}
     let app=NSApplication.shared,delegate=IntegrationVerifier(acceptanceSecret:secret);app.delegate=delegate;app.setActivationPolicy(.regular);app.run()
 }

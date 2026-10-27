@@ -21,3 +21,14 @@ func startPreflightWatchdog(output:URL,seconds:Double=180){
     }
 }
 private func SubprocessEnvironmentForDiagnostics()->[String:String]{["PATH":"/usr/bin:/bin:/usr/sbin:/sbin","HOME":FileManager.default.homeDirectoryForCurrentUser.path,"TMPDIR":NSTemporaryDirectory(),"LANG":"en_US.UTF-8"]}
+
+/// Full acceptance has a hard ceiling even if a synchronous AppKit input stalls.
+/// No image, window enumeration, environment or credential inspection is allowed.
+func startFullAcceptanceWatchdog(output:URL,seconds:Double=720){
+    DispatchQueue.global(qos:.utility).asyncAfter(deadline:.now()+seconds){
+        let stage=String(((try? String(contentsOf:output.appendingPathComponent("runtime-stage.txt"),encoding:.utf8)) ?? "unknown").prefix(200))
+        let result:[String:Any]=["status":"failed","reason":"full acceptance watchdog: native operation deadline","lastStage":stage,"deadlineSeconds":seconds]
+        if let data=try? JSONSerialization.data(withJSONObject:result,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("watchdog-results.json"))}
+        fputs("FAIL full native acceptance exceeded its finite deadline; sanitized diagnostic saved.\n",stderr);fflush(stderr);exit(124)
+    }
+}

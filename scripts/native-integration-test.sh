@@ -17,11 +17,16 @@ if [[ "$MODE" != --run-only ]];then
  BIN="$(swift build --package-path apps/macos --configuration "${CONFIGURATION:-debug}" --show-bin-path)/MavisoIntegrationTest"
  printf '%s\n' "$BIN" > dist/native-acceptance/executable-path.txt
  shasum -a 256 "$BIN" > dist/native-acceptance/executable.sha256
+ bash scripts/native-relocation-test.sh "$BIN" "$OUT"
  if [[ "$MODE" == --build-only ]];then exit 0;fi
 fi
 IFS= read -r BIN < dist/native-acceptance/executable-path.txt
 [[ "$BIN" == "$ROOT/apps/macos/.build/"* && -x "$BIN" ]] || { echo 'Prebuilt trusted native harness is missing.' >&2;exit 66; }
 shasum -a 256 -c dist/native-acceptance/executable.sha256
+IFS= read -r RELOCATED_APP < dist/native-acceptance/relocated-app-path.txt
+[[ "$RELOCATED_APP" == "$ROOT/dist/native-acceptance/Relocated 满视 Workspace/Maviso.app" && -d "$RELOCATED_APP" ]] || { echo 'Verified relocated product is missing.' >&2;exit 66; }
+shasum -a 256 -c dist/native-acceptance/relocated-zip.sha256
+/usr/bin/codesign --verify --deep --strict "$RELOCATED_APP"
 source scripts/native-preferences.sh
 source scripts/native-fixture-server.sh
 ORIGINAL="$(normalize_preference_bool "$(defaults read com.apple.universalaccess reduceTransparency 2>/dev/null || echo absent)")"
@@ -43,7 +48,7 @@ cleanup(){
 import json,os,pathlib,sys,zipfile
 secret=os.environ.get('MAVISO_DEEPSEEK_TEST_KEY','').encode()
 out=pathlib.Path(sys.argv[1]);root=pathlib.Path(sys.argv[2]);leaked=False;scan_failed=False
-scopes=[out]+[root/name for name in ['apps','packages','workers','scripts','tests','docs','runtime','dist/workspace','dist/worker','dist/Maviso.app','dist/Maviso-macos26-arm64.zip']]
+scopes=[out]+[root/name for name in ['apps','packages','workers','scripts','tests','docs','runtime','dist/workspace','dist/worker','dist/Maviso.app','dist/Maviso-macos26-arm64.zip','dist/native-acceptance']]
 def contains(stream):
     tail=b''
     while True:
@@ -84,7 +89,7 @@ defaults write com.apple.universalaccess reduceTransparency -bool false
 start_native_fixture_server "$ROOT/tests/native/fixtures" "$OUT/fixture-server.log"
 # This precompiled test target uses exact shipped Resources. The shipped Maviso
 # executable never reads acceptance secrets or enables test policy from environment.
-MAVISO_DEEPSEEK_TEST_KEY="$NATIVE_SECRET" "$BIN" --resources "$ROOT/dist/Maviso.app/Contents/Resources" --output "$OUT" 2>&1 | tee "$OUT/runtime.log"
+MAVISO_DEEPSEEK_TEST_KEY="$NATIVE_SECRET" "$BIN" --resources "$RELOCATED_APP/Contents/Resources" --output "$OUT" 2>&1 | tee "$OUT/runtime.log"
 python3 - "$OUT/results.json" <<'PY'
 import json,sys
 result=json.load(open(sys.argv[1]))

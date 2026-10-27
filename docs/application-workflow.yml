@@ -21,7 +21,7 @@ jobs:
       CONFIGURATION: release
     steps:
       - uses: actions/checkout@v4
-        with: {persist-credentials: false}
+        with: {persist-credentials: false, fetch-depth: 0}
       - uses: actions/setup-node@v4
         with: {node-version: 24.22.1, cache: npm}
       - name: Restore verified private runtime artifact, preserving executable modes
@@ -29,18 +29,38 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p dist/runtime-artifact
-          RUN_ID="$(gh api 'repos/wyzh0117/maviso/actions/workflows/runtime.yml/runs?branch=native-proof&status=success&per_page=1' --jq '.workflow_runs[0].id')"
-          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo 'No successful packaged-runtime run is available.' >&2; exit 1; }
+          node - <<'NODE'
+          const p=require('./release/acceptance-trigger.json');
+          if(!Number.isSafeInteger(p.runtimeRunId)||p.runtimeRunId<1||!/^[a-f0-9]{40}$/.test(p.runtimeHead)||!/^[a-f0-9]{64}$/.test(p.runtimeFingerprint))throw Error('Invalid pinned runtime acceptance');
+          NODE
+          RUN_ID="$(node -p "require('./release/acceptance-trigger.json').runtimeRunId")"
+          RUNTIME_HEAD="$(node -p "require('./release/acceptance-trigger.json').runtimeHead")"
+          git merge-base --is-ancestor "$RUNTIME_HEAD" HEAD
+          gh api "repos/wyzh0117/maviso/actions/runs/$RUN_ID" > dist/runtime-artifact/run.json
+          node - <<'NODE'
+          const p=require('./release/acceptance-trigger.json'),r=require('./dist/runtime-artifact/run.json');
+          if(r.status!=='completed'||r.conclusion!=='success'||r.head_sha!==p.runtimeHead||r.head_branch!=='native-proof'||r.path!=='.github/workflows/runtime.yml'||r.repository.id!==1435368889||r.repository.private!==true)throw Error('Pinned runtime run was not a successful trusted validation');
+          NODE
           gh run download "$RUN_ID" --repo wyzh0117/maviso --name runtime-macos26-arm64 --dir dist/runtime-artifact
           tar -xzf dist/runtime-artifact/runtime-macos-arm64.tar.gz -C dist
           EXPECTED="$(node scripts/runtime-fingerprint.mjs)"
           ACTUAL="$(cat dist/runtime/evidence/packaging-source.sha256)"
-          [[ "$EXPECTED" == "$ACTUAL" ]] || { echo 'Runtime policy/source fingerprint differs; rebuild runtime before application acceptance.' >&2; exit 1; }
+          PINNED="$(node -p "require('./release/acceptance-trigger.json').runtimeFingerprint")"
+          [[ "$EXPECTED" == "$ACTUAL" && "$EXPECTED" == "$PINNED" ]] || { echo 'Runtime policy/source fingerprint differs; rebuild runtime before application acceptance.' >&2; exit 1; }
           printf '%s\n' "$RUN_ID" > dist/verified-runtime-run.txt
       - run: npm ci
       - run: npm run typecheck && npm run build
+      - name: Test native boundary, recovery, and acceptance predicates before credentials
+        run: swift test --package-path apps/macos --configuration release
       - name: Compile and package before a credential enters the test environment
         run: bash scripts/native-integration-test.sh --build-only
+      - name: Upload secret-free build, relocation and launcher evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: maviso-native-build-evidence
+          path: artifacts/native-integration/
+          if-no-files-found: warn
       - name: Exercise actual native UI, private worker and bounded live API
         id: native_acceptance
         env:

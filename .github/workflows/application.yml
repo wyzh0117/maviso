@@ -1,0 +1,100 @@
+# Reviewed draft. Publish to .github/workflows/application.yml only after runtime artifact is available.
+name: Full native Maviso acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches: [native-proof]
+    paths: ['.github/workflows/application.yml', 'release/acceptance-trigger.json']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: full-native-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  application:
+    if: github.repository == 'wyzh0117/maviso'
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      CONFIGURATION: release
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24.22.1, cache: npm}
+      - name: Restore verified private runtime artifact, preserving executable modes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist/runtime-artifact
+          node - <<'NODE'
+          const p=require('./release/acceptance-trigger.json');
+          if(!Number.isSafeInteger(p.runtimeRunId)||p.runtimeRunId<1||!/^[a-f0-9]{40}$/.test(p.runtimeHead)||!/^[a-f0-9]{64}$/.test(p.runtimeFingerprint))throw Error('Invalid pinned runtime acceptance');
+          NODE
+          RUN_ID="$(node -p "require('./release/acceptance-trigger.json').runtimeRunId")"
+          RUNTIME_HEAD="$(node -p "require('./release/acceptance-trigger.json').runtimeHead")"
+          git merge-base --is-ancestor "$RUNTIME_HEAD" HEAD
+          gh api "repos/wyzh0117/maviso/actions/runs/$RUN_ID" > dist/runtime-artifact/run.json
+          node - <<'NODE'
+          const p=require('./release/acceptance-trigger.json'),r=require('./dist/runtime-artifact/run.json');
+          if(r.status!=='completed'||r.conclusion!=='success'||r.head_sha!==p.runtimeHead||r.head_branch!=='native-proof'||r.path!=='.github/workflows/runtime.yml'||r.repository.id!==1435368889||r.repository.private!==true)throw Error('Pinned runtime run was not a successful trusted validation');
+          NODE
+          gh run download "$RUN_ID" --repo wyzh0117/maviso --name runtime-macos26-arm64 --dir dist/runtime-artifact
+          tar -xzf dist/runtime-artifact/runtime-macos-arm64.tar.gz -C dist
+          EXPECTED="$(node scripts/runtime-fingerprint.mjs)"
+          ACTUAL="$(cat dist/runtime/evidence/packaging-source.sha256)"
+          PINNED="$(node -p "require('./release/acceptance-trigger.json').runtimeFingerprint")"
+          [[ "$EXPECTED" == "$ACTUAL" && "$EXPECTED" == "$PINNED" ]] || { echo 'Runtime policy/source fingerprint differs; rebuild runtime before application acceptance.' >&2; exit 1; }
+          printf '%s\n' "$RUN_ID" > dist/verified-runtime-run.txt
+      - run: npm ci
+      - run: npm run typecheck && npm run build
+      - name: Test native boundary, recovery, and acceptance predicates before credentials
+        run: swift test --package-path apps/macos --configuration release
+      - name: Compile and package before a credential enters the test environment
+        run: bash scripts/native-integration-test.sh --build-only
+      - name: Upload secret-free build, relocation and launcher evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: maviso-native-build-evidence
+          path: artifacts/native-integration/
+          if-no-files-found: warn
+      - name: Exercise actual native UI, private worker and bounded live API
+        id: native_acceptance
+        env:
+          MAVISO_DEEPSEEK_TEST_KEY: ${{ secrets.MAVISO_DEEPSEEK_TEST_KEY }}
+          NATIVE_LIVE_REQUIRED: '1'
+        run: bash scripts/native-integration-test.sh --run-only
+      - name: Verify whether failed-run evidence is safe to upload
+        id: evidence_safety
+        if: always()
+        run: |
+          python3 - "$GITHUB_OUTPUT" <<'PYCODE'
+          import json,pathlib,sys
+          marker=pathlib.Path('artifacts/native-integration/artifact-upload-safe.json')
+          safe=False
+          if marker.exists():
+              value=json.loads(marker.read_text())
+              safe=value.get('safe') is True and value.get('literalScan')=='passed'
+          with open(sys.argv[1],'a') as output:output.write('safe='+str(safe).lower()+'\n')
+          PYCODE
+      - name: Upload sanitized failure and recovery evidence
+        if: always() && steps.evidence_safety.outputs.safe == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: maviso-native-acceptance-evidence
+          path: artifacts/native-integration/
+          if-no-files-found: error
+      - name: Upload verified runnable app archive and matching evidence
+        if: always() && steps.native_acceptance.outcome == 'success' && steps.evidence_safety.outputs.safe == 'true' 
+        uses: actions/upload-artifact@v4
+        with:
+          name: maviso-macos26-arm64-verified
+          compression-level: 0
+          path: |
+            dist/Maviso-macos26-arm64.zip
+            dist/Maviso-macos26-arm64.zip.sha256
+            artifacts/native-integration/
+          if-no-files-found: error

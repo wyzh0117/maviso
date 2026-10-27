@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import CryptoKit
 import Security
 import MavisoNative
 import MavisoAcceptanceSupport
@@ -45,6 +46,32 @@ extension IntegrationVerifier {
         guard let bitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:64,pixelsHigh:64,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:256,bitsPerPixel:32),let pixels=bitmap.bitmapData else{throw HostError.unavailable("Cannot create synthetic reference pixels")}
         for y in 0..<64{for x in 0..<64{let i=y*256+x*4;pixels[i]=y<32 ? 4:225;pixels[i+1]=y<32 ? 45:247;pixels[i+2]=y<32 ? 68:250;pixels[i+3]=255}}
         guard let png=bitmap.representation(using:.png,properties:[:]) else{throw HostError.unavailable("Cannot encode synthetic PNG")};try png.write(to:file)
+    }
+    func exportGeneratedThroughNativePicker(_ result:[String:Any])async throws{
+        guard let requestID=result["requestId"] as? String,let files=result["outputs"] as? [[String:Any]],!files.isEmpty else{throw HostError.invalid("Missing validated output manifest")}
+        let approved=output.appendingPathComponent("approved-generated-export",isDirectory:true)
+        try FileManager.default.createDirectory(at:approved,withIntermediateDirectories:true)
+        try await clickElement("Array.from(document.querySelectorAll('.preview-toolbar button')).find(e=>e.textContent==='导出文件')")
+        try await wait("actual native export directory picker"){NSApp.windows.contains{$0 is NSOpenPanel && $0.isVisible}}
+        guard let panel=NSApp.windows.compactMap({$0 as? NSOpenPanel}).first(where:{$0.isVisible}),panel.canChooseDirectories,!panel.canChooseFiles else{throw HostError.invalid("Export did not request explicit directory consent")}
+        panel.directoryURL=approved
+        try await wait("approved native export directory selected"){panel.directoryURL?.resolvingSymlinksInPath()==approved.resolvingSymlinksInPath()}
+        panel.ok(nil)
+        try await wait("native export complete",seconds:60){(try? await self.evaluate(self.controller.workspace,"document.querySelector('.notice')?.textContent.includes('已导出到')")) as? Bool==true}
+        let destination=approved.appendingPathComponent("Maviso-"+String(requestID.prefix(8))).resolvingSymlinksInPath(),prefix="outputs/"+requestID+"/"
+        var verified:[[String:Any]]=[]
+        for entry in files{
+            guard let path=entry["relativePath"] as? String,path.hasPrefix(prefix),let expected=entry["sha256"] as? String else{throw HostError.invalid("Invalid output manifest path/hash")}
+            let relative=String(path.dropFirst(prefix.count)),file=destination.appendingPathComponent(relative).resolvingSymlinksInPath().standardizedFileURL
+            guard file.path.hasPrefix(destination.path+"/"),(try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile)==true else{throw HostError.denied("Export file is not inside approved destination")}
+            let actual=SHA256.hash(data:try Data(contentsOf:file)).map{String(format:"%02x",$0)}.joined()
+            guard actual==expected else{throw HostError.invalid("Exported file differs from validated output")}
+            verified.append(["relativePath":relative,"sha256":actual])
+        }
+        let paths=verified.compactMap{$0["relativePath"] as? String}
+        record("live actual UI export preserves validated PPTX PDF and style guide bytes",paths.contains{$0.hasSuffix(".pptx")} && paths.contains{$0.hasSuffix(".pdf")} && paths.contains("style-guide.md"),"\(verified.count) ordinary files verified in explicitly approved directory")
+        try JSONSerialization.data(withJSONObject:verified,options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("native-export-hashes.json"))
+        try await capture("live-native-export-complete")
     }
     func runLiveModelGate(secret:String,service:NativeHostServices,credentialService:String)async throws->[String:Any]{
         let origin="https://api.deepseek.com"
@@ -147,6 +174,8 @@ extension IntegrationVerifier {
         if generated["status"] as? String=="succeeded"{
             try await wait("actual generated page image displayed",seconds:30){(try? await self.evaluate(self.controller.workspace,"Array.from(document.querySelectorAll('.actual-preview')).some(i=>i.complete&&i.naturalWidth>0)")) as? Bool==true}
             try await capture("live-generated-native-preview")
+            guard let result=generated["result"] as? [String:Any] else{throw HostError.invalid("Missing generated result")}
+            try await exportGeneratedThroughNativePicker(result)
         }
         _=try await bridge("models.save",["connection":config,"setDefault":true])
         let chatInput:[String:Any]=["connectionId":connectionID,"snapshot":current,"sectionId":section["id"]!,"scope":"section","prompt":"Count all integers from 1 to 10000 slowly, separated by spaces.","history":[]]
