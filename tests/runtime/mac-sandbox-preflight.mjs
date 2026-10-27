@@ -1,0 +1,44 @@
+// Synthetic process-loader diagnosis only. No document or downloaded executable is run.
+import path from 'node:path';import {tmpdir,homedir} from 'node:os';
+import {mkdtemp,mkdir,writeFile,readFile,rm,realpath,readdir,stat} from 'node:fs/promises';
+import {spawnSync} from 'node:child_process';import net from 'node:net';
+if(process.platform!=='darwin'||process.arch!=='arm64'){console.error('Sandbox preflight requires real macOS arm64');process.exit(78);}
+const root=path.resolve(import.meta.dirname,'../..'),start=Date.now();
+const base=await realpath(await mkdtemp(path.join(tmpdir(),'maviso-sandbox-preflight-'))),job=path.join(base,'.maviso-import-probe'),office=path.join(base,'probe-office');
+await mkdir(job,{mode:0o700});await mkdir(office,{mode:0o700});
+const out=path.join(root,'dist/runtime-diagnostics');await mkdir(out,{recursive:true});
+const probe=path.join(office,'maviso-runtime-probe'),external=path.join(base,'outside-synthetic.txt');await writeFile(external,'synthetic only');
+const env={PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:job,TMPDIR:job,LANG:'C'};
+const report={platform:process.platform,architecture:process.arch,results:[],crashes:[]};
+const run=(bin,args)=>{const r=spawnSync(bin,args,{cwd:job,env,encoding:'utf8',timeout:10000,maxBuffer:1000000});return {status:r.status,signal:r.signal,pid:r.pid,error:r.error?.message??null,stdout:(r.stdout??'').slice(-8000),stderr:(r.stderr??'').slice(-8000)};};
+const server=net.createServer(s=>s.end());await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const port=String(server.address().port);
+try{
+ const compile=run('/usr/bin/xcrun',['clang','-O2',path.join(import.meta.dirname,'sandbox-probe.c'),'-o',probe]);if(compile.status!==0)throw new Error(JSON.stringify(compile));
+ const args=[external,path.join(base,'outside-write'),path.join(job,'allowed-write'),port];
+ report.positiveControl=run(probe,['allowed',...args]);if(report.positiveControl.status!==0)throw new Error('Synthetic positive control failed');await rm(path.join(base,'outside-write'),{force:true});
+ const policy=await readFile(path.join(root,'runtime/soffice.sb'),'utf8');
+ async function check(name,extra='') {const file=path.join(base,`${name}.sb`);await writeFile(file,policy+'\n'+extra+'\n');const result=run('/usr/bin/sandbox-exec',['-D',`JOB=${job}`,'-D',`OFFICE=${office}`,'-f',file,probe,'denied',...args]);report.results.push({name,...result});console.log(JSON.stringify({name,...result}));}
+ await check('production');
+ if(report.results[0].status!==0){
+  report.explicitAdHocSign=run('/usr/bin/codesign',['--force','--sign','-',probe]);
+  report.verifyAdHocSign=run('/usr/bin/codesign',['--verify','--strict','--verbose=2',probe]);
+  await check('explicit-adhoc');
+  // Test-only A/B variants on our fixed synthetic C probe. These are NOT production grants.
+  const map='(allow file-map-executable (subpath (param "OFFICE")) (subpath "/usr/lib") (subpath "/System/Library"))';
+  const cryptex='(allow file-read* file-map-executable (subpath "/System/Volumes/Preboot/Cryptexes/OS") (subpath "/System/Cryptexes/OS") (subpath "/private/preboot/Cryptexes/OS"))';
+  const dirs='(allow file-read* (literal "/") (literal "/System") (literal "/System/Volumes") (literal "/System/Volumes/Preboot") (literal "/System/Volumes/Preboot/Cryptexes") (literal "/private") (literal "/private/var") (literal "/private/etc") (literal "/etc") (literal "/dev/zero"))';
+  const dyld='(allow file-read* (subpath "/private/var/db/dyld") (literal "/private/etc/dyld_environment.plist") (literal "/etc/dyld_environment.plist"))';
+  await check('executable-map',map);await check('os-cryptex',cryptex);await check('literal-directories',dirs);await check('dyld-config',dyld);await check('combined-loader',map+'\n'+cryptex+'\n'+dirs+'\n'+dyld);
+ }
+ // Recent exact synthetic-probe reports, with an explicit allowlist of crash fields.
+ await new Promise(resolve=>setTimeout(resolve,1500));
+ const crashDir=path.join(homedir(),'Library/Logs/DiagnosticReports');
+ for(const name of await readdir(crashDir).catch(()=>[])){
+  if(!name.startsWith('maviso-runtime-probe-')||!name.endsWith('.ips'))continue;
+  const file=path.join(crashDir,name);if((await stat(file)).mtimeMs<start)continue;
+  try{const text=await readFile(file,'utf8'),data=JSON.parse(text.slice(text.indexOf('\n')+1));report.crashes.push({process:data.procName,pid:data.pid,exception:data.exception,termination:data.termination,frames:data.threads?.[data.faultingThread]?.frames?.map(x=>({symbol:x.symbol,imageIndex:x.imageIndex})).slice(0,15)});}catch(error){report.crashes.push({parseError:String(error.message)});}
+ }
+ const log=run('/usr/bin/log',['show','--last','2m','--style','compact','--predicate','eventMessage CONTAINS "maviso-runtime-probe"']);await writeFile(path.join(out,'sandbox-preflight.log'),log.stdout+log.stderr);
+ report.status=report.results[0].status===0?'passed':'production-policy-failed';
+ if(report.status!=='passed')process.exitCode=1;
+}finally{await writeFile(path.join(out,'sandbox-preflight.json'),JSON.stringify(report,null,2)+'\n');server.close();await rm(base,{recursive:true,force:true});}

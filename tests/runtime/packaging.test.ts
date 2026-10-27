@@ -43,3 +43,7 @@ test('FFmpeg license check accepts real wrapped LGPL output, rejects GPL and non
  await writeFile(file,'GNU General Public License version 3');assert.notEqual(run().status,0);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+test('synthetic sandbox preflight rejects non-Mac before compilation or policy experiments',{skip:process.platform==='darwin'},()=>{
+ const p=spawnSync(process.execPath,['tests/runtime/mac-sandbox-preflight.mjs'],{cwd:root,encoding:'utf8'});
+ assert.equal(p.status,78);assert.match(p.stderr,/macOS.*arm64/);
+});

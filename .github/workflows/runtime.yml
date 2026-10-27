@@ -21,6 +21,10 @@ jobs:
         with:
           path: dist/runtime-downloads
           key: runtime-inputs-${{ runner.arch }}-${{ hashFiles('runtime/artifacts.tsv') }}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24.22.1}
+      - name: Prove production sandbox bootstrap before expensive runtime builds
+        run: node tests/runtime/mac-sandbox-preflight.mjs
       - name: Download hash-pinned runtime, build LGPL media tools and test isolation
         run: bash scripts/package-runtime.sh
       - name: Preserve runtime executable modes
