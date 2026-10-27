@@ -10,7 +10,7 @@ try {
  await secureProfile(job,path.join(runtime,'policy','registrymodifications.xcu'));
  const office=path.join(runtime,'LibreOffice.app');
  const child=spawn('/usr/bin/sandbox-exec',['-D',`JOB=${job}`,'-D',`OFFICE=${office}`,'-f',path.join(runtime,'policy','soffice.sb'),path.join(office,'Contents','MacOS','soffice'),...args],{
-  cwd:job,stdio:'inherit',env:{PATH:'/usr/bin:/bin',HOME:job,TMPDIR:job,LANG:'en_US.UTF-8',SAL_USE_VCLPLUGIN:'svp',SAL_DISABLE_OPENCL:'1'}
+  cwd:job,stdio:'inherit',env:{PATH:'/usr/bin:/bin',HOME:job,TMPDIR:job,LANG:'en_US.UTF-8',SAL_USE_VCLPLUGIN:'svp',SAL_DISABLE_OPENCL:'1',OSL_SOCKET_PATH:'.'}
  });
  child.on('error',e=>{console.error(`Sandboxed converter could not start: ${e.message}`);process.exitCode=78;});
  child.on('exit',(code,signal)=>{process.exitCode=code??(signal?128:1);});

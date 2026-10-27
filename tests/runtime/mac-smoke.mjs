@@ -2,16 +2,19 @@
 import assert from 'node:assert/strict';import path from 'node:path';import {pathToFileURL} from 'node:url';
 import {mkdtemp,mkdir,writeFile,readFile,copyFile,rm,stat,realpath} from 'node:fs/promises';
 import { describeProcessResult } from './process-result.ts';
+import { proveSyntheticMacroActivation } from './macro-control.ts';
 import {spawnSync} from 'node:child_process';import net from 'node:net';import {tmpdir,homedir} from 'node:os';
 if(process.platform!=='darwin'||process.arch!=='arm64')throw new Error('Mac runtime smoke requires real macOS arm64');
 const runtime=await realpath(process.argv[2]),repo=path.resolve(import.meta.dirname,'../..');
+if(process.argv[3]&&process.argv[3]!=='--converter-only')throw new Error('Unknown smoke mode');
+const converterOnly=process.argv[3]==='--converter-only';
 const base=await realpath(await mkdtemp(path.join(tmpdir(),'maviso-runtime-smoke-')));const evidence={architecture:process.arch,platform:process.platform,checks:{}};
 const server=net.createServer(s=>s.end());await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const port=server.address().port;
 function run(bin,args,options={}){const r=spawnSync(bin,args,{encoding:'utf8',timeout:100_000,maxBuffer:4_000_000,env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:base,TMPDIR:base,LANG:'en_US.UTF-8'},...options});if(r.error||r.status!==0){evidence.failedProcess={executable:path.basename(bin),...describeProcessResult(r)};throw new Error(`${path.basename(bin)} failed: ${JSON.stringify(evidence.failedProcess)}`);}return r.stdout;}
 async function job(kind='import'){const d=await mkdtemp(path.join(base,`.maviso-${kind}-`));for(const sub of ['profile/user','converted','preview'])await mkdir(path.join(d,sub),{recursive:true,mode:0o700});return d;}
 function flags(d){return [`-env:UserInstallation=${pathToFileURL(path.join(d,'profile')).href}`,'--headless','--nologo','--nodefault','--norestore'];}
 const office=path.join(runtime,'LibreOffice.app');
-const sandbox=(d,bin,args,officeRoot=office,extra={})=>run('/usr/bin/sandbox-exec',['-D',`JOB=${d}`,'-D',`OFFICE=${officeRoot}`,'-f',path.join(runtime,'policy','soffice.sb'),bin,...args],{cwd:d,env:{PATH:'/usr/bin:/bin',HOME:d,TMPDIR:d,LANG:'en_US.UTF-8',SAL_USE_VCLPLUGIN:'svp',SAL_DISABLE_OPENCL:'1'},...extra});
+const sandbox=(d,bin,args,officeRoot=office,extra={})=>run('/usr/bin/sandbox-exec',['-D',`JOB=${d}`,'-D',`OFFICE=${officeRoot}`,'-f',path.join(runtime,'policy','soffice.sb'),bin,...args],{cwd:d,env:{PATH:'/usr/bin:/bin',HOME:d,TMPDIR:d,LANG:'en_US.UTF-8',SAL_USE_VCLPLUGIN:'svp',SAL_DISABLE_OPENCL:'1',OSL_SOCKET_PATH:'.'},...extra});
 try{
  const d=await job();const external=path.join(base,'external-sentinel.txt');await writeFile(external,'synthetic outside-job secret');
  const probeOffice=path.join(base,'probe-office');await mkdir(probeOffice);const probe=path.join(probeOffice,'maviso-runtime-probe');
@@ -65,15 +68,18 @@ try{
  await writeFile(path.join(odf,'META-INF/manifest.xml'),`<?xml version="1.0"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">${[['/','application/vnd.oasis.opendocument.text'],['content.xml','text/xml'],['Basic/','application/vnd.sun.star.basic-library'],['Basic/script-lc.xml','text/xml'],['Basic/Standard/','application/vnd.sun.star.basic-library'],['Basic/Standard/script-lb.xml','text/xml'],['Basic/Standard/Module1.xml','text/xml']].map(([p,t])=>`<manifest:file-entry manifest:full-path="${p}" manifest:media-type="${t}"/>`).join('')}</manifest:manifest>`);
  run('/usr/bin/zip',['-q','-r',path.join(md,'input.doc'),'.'],{cwd:odf});
  // ODF under a .doc name is ONLY a security fixture, never claimed as legacy DOC support.
+ const activationPositiveControl=await proveSyntheticMacroActivation(runtime,md);await rm(sentinel);
  run(path.join(runtime,'bin/soffice'),[...flags(md),'--convert-to','pdf:writer_pdf_Export','--outdir',path.join(md,'preview'),path.join(md,'input.doc')],{cwd:md});
  await assert.rejects(stat(sentinel));assert.equal((await readFile(path.join(md,'preview/input.pdf'))).subarray(0,5).toString(),'%PDF-');
- evidence.checks.macroEventSentinel={absent:true,fixture:'synthetic ODF OnLoad Basic',activationPositiveControl:'not yet established; no complete macro-resistance claim'};
+ evidence.checks.macroEventSentinel={absent:true,fixture:'synthetic ODF OnLoad Basic',activationPositiveControl};
+ if(!converterOnly){
  const media=path.join(repo,'tests/fixtures/generation/synthetic.mp4');
  const ffprobe=JSON.parse(run(path.join(runtime,'bin/ffprobe'),['-v','error','-show_format','-show_streams','-of','json',media]));assert(ffprobe.streams.length>0);
  run(path.join(runtime,'bin/ffmpeg'),['-v','error','-xerror','-err_detect','explode','-i',media,'-f','null','-']);evidence.checks.localMediaDecode=true;
  // No live video request: packaging tests use only a checked-in synthetic local media fixture.
  evidence.checks.ytdlp=run(path.join(runtime,'bin/yt-dlp'),['--ignore-config','--no-plugin-dirs','--no-remote-components','--js-runtimes',`node:${runtime}/node/bin/node`,'--version']).trim();
- evidence.status='passed';
+ }
+ evidence.status=converterOnly?'converter-passed':'passed';
 }catch(error){
  evidence.status='failed';evidence.error=String(error.stack||error);
  // Only this synthetic probe/converter's recent sandbox reports, never an environment dump.
@@ -81,4 +87,4 @@ try{
  await writeFile(path.join(runtime,'evidence/sandbox-failure.log'),(logs.stdout??'').slice(-200000)+(logs.stderr??'').slice(-2000));
  throw error;
 }
-finally{await writeFile(path.join(runtime,'evidence/mac-smoke.json'),JSON.stringify(evidence,null,2)+'\n');server.close();await rm(base,{recursive:true,force:true});}
+finally{await writeFile(path.join(runtime,'evidence',converterOnly?'converter-smoke.json':'mac-smoke.json'),JSON.stringify(evidence,null,2)+'\n');server.close();await rm(base,{recursive:true,force:true});}

@@ -68,3 +68,7 @@ test('production fingerprint is stable and changes with path or byte changes',as
 test('dyld bootstrap reads the root directory only, never its whole subtree',async()=>{
  const text=await readFile(path.join(root,'runtime/soffice.sb'),'utf8');assert(text.includes('(literal "/")'));assert(!text.includes('(subpath "/")'));
 });
+test('office IPC socket path is fixed to the private cwd and converter gate precedes media build',async()=>{
+ const wrapper=await readFile(path.join(root,'runtime/soffice.mjs'),'utf8');assert.match(wrapper,/OSL_SOCKET_PATH:'\.'/);assert.match(wrapper,/cwd:job/);
+ const pack=await readFile(path.join(root,'scripts/package-runtime.sh'),'utf8');assert(pack.indexOf('--converter-only')>0);assert(pack.indexOf('--converter-only')<pack.indexOf('bash scripts/runtime-ffmpeg.sh'));
+});
