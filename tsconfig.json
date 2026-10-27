@@ -1,0 +1,34 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": [
+      "ES2023",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "types": [
+      "node"
+    ],
+    "erasableSyntaxOnly": true
+  },
+  "include": [
+    "apps/workspace/**/*.ts",
+    "apps/workspace/**/*.tsx",
+    "packages/**/*.ts",
+    "workers/**/*.ts",
+    "tests/**/*.ts"
+  ],
+  "exclude": [
+    "tests/fixtures/**",
+    "node_modules",
+    "dist"
+  ]
+}

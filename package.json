@@ -1,0 +1,43 @@
+{
+  "name": "maviso",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.22.1"
+  },
+  "scripts": {
+    "test": "node --test tests/**/*.test.ts tests/native/*.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "dev": "vite --config apps/workspace/vite.config.ts",
+    "test:native": "bash scripts/native-test.sh",
+    "build:native": "bash scripts/native-build.sh"
+  },
+  "dependencies": {
+    "adm-zip": "0.6.1",
+    "docx": "9.14.0",
+    "dompurify": "3.4.17",
+    "fast-xml-parser": "5.11.2",
+    "linkedom": "0.18.14",
+    "marked": "16.4.2",
+    "pptxgenjs": "4.0.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "sanitize-html": "2.18.1"
+  },
+  "devDependencies": {
+    "@types/adm-zip": "0.5.7",
+    "@types/node": "24.10.0",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@types/sanitize-html": "2.16.0",
+    "@vitejs/plugin-react": "6.1.2",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "vite": "8.3.5"
+  },
+  "overrides": {
+    "image-size": "2.0.4"
+  }
+}

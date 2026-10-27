@@ -1,0 +1,10 @@
+node_modules/
+reference/
+dist/
+.build/
+**/.build/
+.superpowers/
+artifacts/
+.env*
+*.log
+.DS_Store

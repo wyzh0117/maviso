@@ -1,0 +1,137 @@
+import sanitize from 'sanitize-html';
+import { DOMParser } from 'linkedom';
+import { marked } from 'marked';
+import { newDocument, assertDocument } from '../../contracts/src/index.ts';
+import type { DocumentSnapshot, ContentBlock, BlockKind, MediaAsset, SourceRef } from '../../contracts/src/index.ts';
+export const id=():string=>crypto.randomUUID();
+export const escapeHTML=(s:string):string=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
+export function safeRelative(s:string):boolean {
+ if(!s || s.length>2048 || /[\\\x00-\x1f]/.test(s) || /^[\/]/.test(s) || /^[a-z][\w+.-]*:/i.test(s))return false;
+ try { const decoded=decodeURIComponent(s).split(/[?#]/)[0];return !/^[a-z][\w+.-]*:/i.test(decoded)&&!/[\\\x00-\x1f]/.test(decoded)&&!decoded.split('/').some(x=>x==='..'||x==='.')&&!decoded.startsWith('/'); }catch{return false;}
+}
+export function safeHref(s:string):boolean{return s.startsWith('#')||safeRelative(s)||/^https?:\/\//i.test(s)||/^mailto:[^\s<>]+$/i.test(s);}
+export function sanitizeContentHTML(html:string):string {
+ if(html.length>32_000_000)throw new Error('HTML exceeds the 32 MB text limit');
+ return sanitize(html,{
+  allowedTags:['h1','h2','h3','h4','h5','h6','p','div','section','article','header','footer','aside','figure','figcaption','table','thead','tbody','tfoot','tr','th','td','caption','colgroup','col','ul','ol','li','blockquote','pre','code','strong','b','em','i','u','s','sup','sub','br','hr','a','img','video','audio','source','span'],
+  allowedAttributes:{'*':['id','title','lang','dir','data-*'],a:['href','title','id','data-*'],img:['src','alt','title','width','height','data-*'],video:['src','poster','controls','width','height','data-*'],audio:['src','controls','data-*'],source:['src','type'],td:['colspan','rowspan','scope'],th:['colspan','rowspan','scope'],ol:['start','type'],li:['value'],col:['span']},
+  allowedSchemes:['http','https','mailto'],allowProtocolRelative:false,
+  transformTags:{'*':(tag,attribs)=>{const a={...attribs};for(const key of Object.keys(a))if(key.startsWith('data-')&&!/^data-(maviso|block|section|source|media|review|original|sha256|format|version)/.test(key))delete a[key];
+   if(a.href&&!safeHref(a.href))delete a.href;
+   for(const k of ['src','poster'])if(a[k]&&!safeRelative(a[k]))delete a[k];
+   for(const k of ['colspan','rowspan','span','width','height'])if(a[k]&&!/^[1-9]\d{0,4}$/.test(a[k]))delete a[k];
+   if(tag==='img'&&!a.src)return {tagName:'span',attribs:{},text:a.alt||'[图像未加载]'};
+   return {tagName:tag,attribs:a};}},
+  nonTextTags:['script','style','textarea','option','iframe','object','embed','svg','math'],
+ });
+}
+function kindFor(tag:string):BlockKind {if(/^h[1-6]$/.test(tag))return 'heading';if(tag==='table')return 'table';if(['ul','ol'].includes(tag))return 'list';if(tag==='blockquote')return 'quote';if(tag==='img')return 'image';if(tag==='video'||tag==='audio')return tag;if(tag==='figure'||tag==='aside')return 'object';return 'paragraph';}
+export function parseHTML(html:string,title?:string):DocumentSnapshot {
+ if(html.length>32_000_000)throw new Error('HTML exceeds the 32 MB text limit');
+ const dom=new DOMParser().parseFromString(/<html[\s>]/i.test(html)?html:`<!doctype html><html><body>${html}</body></html>`,'text/html');
+ const inferred=dom.querySelector('title')?.textContent||dom.querySelector('h1')?.textContent||'未命名文档';
+ const result=newDocument(title??inferred);
+ const sanitized=sanitizeContentHTML(dom.body.innerHTML);const clean=new DOMParser().parseFromString(`<html><body>${sanitized}</body></html>`,'text/html');
+ let section=result.sections[0];const pendingSources:Array<{block:ContentBlock;oldId:string}>=[];const pendingMedia:Array<{block:ContentBlock;oldId:string}>=[];
+ const add=(element:any)=>{const tag=element.nodeType===1?element.localName?.toLowerCase():undefined;if(!tag){const text=element.textContent?.trim();if(text)section.blocks.push({id:id(),kind:'paragraph',html:`<p>${escapeHTML(text)}</p>`});return;}
+  if(tag==='section'&&element.getAttribute('data-maviso-section')!==null){const heading=element.querySelector(':scope > h2');section={id:id(),title:heading?.textContent||'正文',blocks:[]};if(result.sections.length===1&&!result.sections[0].blocks.length)result.sections=[];result.sections.push(section);for(const c of Array.from(element.childNodes))if(c!==heading)add(c);return;}
+  if(['article','main','body'].includes(tag)){for(const c of Array.from(element.childNodes))add(c);return;}
+  if(tag==='h1'&&element===clean.body.firstElementChild&&clean.querySelector('section[data-maviso-section]'))return;
+  if((tag==='header'&&element.getAttribute('data-maviso-title')!==null)||(tag==='footer'&&(element.getAttribute('data-maviso-metadata')!==null||element.querySelector('h2')?.textContent==='来源与原文件')))return;
+  const block:ContentBlock={id:id(),kind:kindFor(tag),html:sanitizeContentHTML(element.outerHTML)};
+  if(element.getAttribute('data-review'))block.review=element.getAttribute('data-review');if(element.getAttribute('data-source-id'))pendingSources.push({block,oldId:element.getAttribute('data-source-id')});if(element.getAttribute('data-media-id'))pendingMedia.push({block,oldId:element.getAttribute('data-media-id')});section.blocks.push(block);
+ };
+ for(const el of Array.from(clean.body.childNodes))add(el);
+ // Core source/original links remain standard HTML even when auxiliary metadata is removed.
+ const byHref=new Map<string,SourceRef>(),byOldId=new Map<string,string>();
+ for(const entry of Array.from(clean.querySelectorAll('footer [data-source-record]')) as any[]){
+  const source:SourceRef={id:id(),title:entry.querySelector('[data-source-title]')?.textContent||'来源',capturedAt:entry.getAttribute('data-source-captured-at')||new Date().toISOString()};
+  const href=entry.querySelector('[data-source-title][href]')?.getAttribute('href');if(href&&safeHref(href)){if(/^[a-z]+:/i.test(href))source.url=href;else source.relativePath=href;if(!byHref.has(href))byHref.set(href,source);}
+  const online=entry.querySelector('[data-source-online]')?.getAttribute('href');if(online&&/^https?:\/\//i.test(online)&&safeHref(online))source.url=online;
+  const fields=[['locator','data-source-locator-text'],['excerpt','data-source-excerpt'],['contextBefore','data-source-context-before'],['contextAfter','data-source-context-after']] as const;
+  for(const [field,attr] of fields){const node=entry.querySelector(`[${attr}]`);if(node)source[field]=node.textContent||'';}
+  result.sources.push(source);const old=entry.getAttribute('data-source-id');if(old)byOldId.set(old,source.id);
+ }
+ const anchors=Array.from(clean.querySelectorAll('a[href]')) as any[];
+ anchors.sort((a,b)=>Number(b.hasAttribute('data-source-id'))-Number(a.hasAttribute('data-source-id')));
+ for(const anchor of anchors){
+  // Media-library links are preserved as media, not silently adopted as text sources.
+  if(anchor.closest('[data-media-record],[data-source-record]'))continue;
+  const href=anchor.getAttribute('href');if(!href||href.startsWith('#')||!safeHref(href))continue;
+  let source=byHref.get(href);if(!source){source={id:id(),title:anchor.textContent||href,capturedAt:anchor.getAttribute('data-source-captured-at')||new Date().toISOString(),...(/^[a-z]+:/i.test(href)?{url:href}:{relativePath:href})};if(anchor.getAttribute('data-source-locator'))source.locator=anchor.getAttribute('data-source-locator');result.sources.push(source);byHref.set(href,source);}
+  const oldId=anchor.getAttribute('data-source-id');if(oldId&&!byOldId.has(oldId))byOldId.set(oldId,source.id);
+  if(anchor.hasAttribute('data-original')&&safeRelative(href)&&!result.originals.some(o=>o.relativePath===href))result.originals.push({relativePath:href,sha256:anchor.getAttribute('data-sha256')||'',format:anchor.getAttribute('data-format')||href.split('.').pop()||'unknown'});
+ }
+ for(const pending of pendingSources){const sourceId=byOldId.get(pending.oldId);if(sourceId)pending.block.sourceId=sourceId;}
+ for(const item of Array.from(clean.querySelectorAll('footer[data-maviso-metadata] li[data-review-code]')) as any[]){const severity=item.getAttribute('data-review-severity');const originalPath=item.querySelector('a')?.getAttribute('href');const locator=item.getAttribute('data-source-locator');result.issues.push({code:item.getAttribute('data-review-code')||'review',severity:['info','review','error'].includes(severity)?severity:'review',message:item.querySelector('[data-review-message]')?.textContent||item.textContent||'',...(originalPath&&safeRelative(originalPath)?{originalPath}:{}),...(locator?{sourceLocator:locator}:{})});}
+ const mediaIds=new Map<string,string>();
+ for(const entry of Array.from(clean.querySelectorAll('footer [data-media-record]')) as any[]){
+  const kind=entry.getAttribute('data-media-kind');if(!['image','video','audio','web'].includes(kind))continue;
+  const savedState=entry.getAttribute('data-media-state');const state=['link_only','failed','cancelled','unverified'].includes(savedState)?savedState:'unverified';
+  const media:MediaAsset={id:id(),kind,title:entry.querySelector('[data-media-title]')?.textContent||'素材',state};
+  for(const [field,attr] of [['relativePath','data-media-local'],['posterPath','data-media-poster'],['url','data-media-online']] as const){const href=entry.querySelector(`[${attr}]`)?.getAttribute('href');if(href&&(field==='url'?/^https?:\/\//i.test(href)&&safeHref(href):safeRelative(href)))media[field]=href;}
+  const error=entry.querySelector('[data-media-error]')?.textContent;if(error)media.error=error;
+  const duration=Number(entry.getAttribute('data-media-duration'));if(Number.isFinite(duration)&&duration>0)media.duration=duration;
+  const sourceId=byOldId.get(entry.getAttribute('data-source-id'));if(sourceId)media.sourceId=sourceId;
+  result.media.push(media);const old=entry.getAttribute('data-media-id');if(old)mediaIds.set(old,media.id);
+ }
+ for(const el of Array.from(clean.querySelectorAll('img[src],video[src],audio[src]')) as any[]){const path=el.getAttribute('src');if(safeRelative(path)&&!result.media.some(x=>x.relativePath===path||x.posterPath===path)){const sourceId=byOldId.get(el.closest('[data-source-id]')?.getAttribute('data-source-id'));result.media.push({id:id(),kind:el.localName==='img'?'image':el.localName,title:el.getAttribute('alt')||path,relativePath:path,state:'unverified',...(sourceId?{sourceId}:{})});}}
+ for(const pending of pendingMedia){const mediaId=mediaIds.get(pending.oldId);if(mediaId){pending.block.mediaId=mediaId;const media=result.media.find(m=>m.id===mediaId)!;pending.block.kind=media.kind==='web'?'object':media.kind;pending.block.sourceId??=media.sourceId;}}
+ assertDocument(result);return result;
+}
+function mediaPlayable(media:MediaAsset):boolean {return media.state==='verified'&&media.verification?.decoded===true&&media.verification.fragmentsComplete!==false;}
+function mediaStatus(media:MediaAsset):string {if(media.kind==='image')return media.state==='verified'?'图像已验证（重新打开后需重验）':'图像尚未验证';if(media.kind==='web')return '在线来源链接';return mediaPlayable(media)?'本地媒体已验证（重新打开后需重验）':`${media.state}：尚未验证或未完成，不代表完整媒体`;}
+function mediaFigure(media:MediaAsset):string {
+ const local=media.relativePath&&safeRelative(media.relativePath)?media.relativePath:undefined,poster=media.posterPath&&safeRelative(media.posterPath)?media.posterPath:undefined;
+ let visual='';if(media.kind==='image'&&local)visual=`<img src="${escapeHTML(local)}" alt="${escapeHTML(media.title)}">`;
+ else if((media.kind==='video'||media.kind==='audio')&&local&&mediaPlayable(media))visual=`<${media.kind} controls src="${escapeHTML(local)}"${media.kind==='video'&&poster?` poster="${escapeHTML(poster)}"`:''}></${media.kind}>`;
+ else if(poster)visual=`<img src="${escapeHTML(poster)}" alt="${escapeHTML(media.title)}（封面）">`;
+ const online=media.url&&/^https?:\/\//i.test(media.url)&&safeHref(media.url)?` <a href="${escapeHTML(media.url)}">在线来源</a>`:'';
+ const localLink=local?` <a href="${escapeHTML(local)}">本地资源${media.kind!=='image'&&!mediaPlayable(media)?'（待核验）':''}</a>`:'';
+ return `<figure data-media-rendered="${escapeHTML(media.id)}">${visual}<figcaption>${escapeHTML(media.title)} — ${escapeHTML(mediaStatus(media))}${localLink}${online}</figcaption></figure>`;
+}
+function serializeBlock(block:ContentBlock,snapshot:DocumentSnapshot):string {
+ const doc=new DOMParser().parseFromString(`<html><body>${sanitizeContentHTML(block.html)}</body></html>`,'text/html');
+ const media=block.mediaId?snapshot.media.find(m=>m.id===block.mediaId):undefined;
+ if(media){
+  const rendered=doc.querySelector('[data-media-rendered]');
+  const represented=Array.from(doc.querySelectorAll('img,video,audio,source')).some((node:any)=>[media.relativePath,media.url,media.posterPath].filter(Boolean).includes(node.getAttribute('src')));
+  const unsafePlayer=!mediaPlayable(media)&&['video','audio'].includes(media.kind)?Array.from(doc.querySelectorAll('video,audio')).find((node:any)=>node.getAttribute('src')===media.relativePath):undefined;
+  if(rendered||unsafePlayer){const holder=doc.createElement('div',undefined);holder.innerHTML=mediaFigure(media);(rendered||unsafePlayer as any).replaceWith(holder.firstElementChild!);}
+  else if(!represented){const holder=doc.createElement('div',undefined);holder.innerHTML=mediaFigure(media);doc.body.appendChild(holder.firstElementChild!);}
+ }
+ let el=doc.body.children.length===1?doc.body.firstElementChild:undefined;
+ if(!el){const wrapper=doc.createElement('div',undefined);while(doc.body.firstChild)wrapper.appendChild(doc.body.firstChild);doc.body.appendChild(wrapper);el=wrapper;}
+ if(block.sourceId)el!.setAttribute('data-source-id',block.sourceId);if(block.mediaId)el!.setAttribute('data-media-id',block.mediaId);if(block.review)el!.setAttribute('data-review',block.review);
+ return doc.body.innerHTML;
+}
+function sourceRecord(source:SourceRef):string {
+ const text=(value:string)=>escapeHTML(value).replace(/\r/g,'&#13;').replace(/\n/g,'&#10;');
+ const href=source.relativePath||source.url;const title=href&&safeHref(href)?`<a data-source-title="true" href="${escapeHTML(href)}">${text(source.title)}</a>`:`<span data-source-title="true">${text(source.title)}</span>`;
+ return `<li data-source-record="true" data-source-id="${escapeHTML(source.id)}" data-source-captured-at="${escapeHTML(source.capturedAt)}">${title}${source.relativePath&&source.url&&safeHref(source.url)?` <a data-source-online="true" href="${escapeHTML(source.url)}">原始在线来源</a>`:''}${source.locator!==undefined?` — <span data-source-locator-text="true">${text(source.locator)}</span>`:''}${source.contextBefore!==undefined?`<p>前文：<span data-source-context-before="true">${text(source.contextBefore)}</span></p>`:''}${source.excerpt!==undefined?`<blockquote data-source-excerpt="true">${text(source.excerpt)}</blockquote>`:''}${source.contextAfter!==undefined?`<p>后文：<span data-source-context-after="true">${text(source.contextAfter)}</span></p>`:''}</li>`;
+}
+function mediaRecord(media:MediaAsset):string {
+ const link=(path:string|undefined,attr:string,label:string,online=false)=>path&&(online?/^https?:\/\//i.test(path)&&safeHref(path):safeRelative(path))?` <a ${attr}="true" href="${escapeHTML(path)}">${label}</a>`:'';
+ return `<li data-media-record="true" data-media-id="${escapeHTML(media.id)}" data-media-kind="${escapeHTML(media.kind)}" data-media-state="${escapeHTML(media.state)}"${media.sourceId?` data-source-id="${escapeHTML(media.sourceId)}"`:''}${media.duration?` data-media-duration="${media.duration}"`:''}><span data-media-title="true">${escapeHTML(media.title)}</span> — ${escapeHTML(mediaStatus(media))}${link(media.relativePath,'data-media-local','本地资源')}${link(media.posterPath,'data-media-poster','封面')}${link(media.url,'data-media-online','在线来源',true)}${media.error?`<p data-media-error="true">${escapeHTML(media.error)}</p>`:''}</li>`;
+}
+function metadataFooter(snapshot:DocumentSnapshot):string {
+ const origins=snapshot.originals.filter(o=>safeRelative(o.relativePath)).map(o=>`<li><a href="${escapeHTML(o.relativePath)}" data-original="true" data-sha256="${escapeHTML(o.sha256)}" data-format="${escapeHTML(o.format)}">原文件（${escapeHTML(o.format)}）</a></li>`).join('');
+ const sources=snapshot.sources.map(sourceRecord).join('');const library=snapshot.media.map(mediaRecord).join('');
+ const issues=snapshot.issues.map(i=>`<li data-review-code="${escapeHTML(i.code)}" data-review-severity="${escapeHTML(i.severity)}"${i.sourceLocator?` data-source-locator="${escapeHTML(i.sourceLocator)}"`:''}><span data-review-message="true">${escapeHTML(i.message)}</span>${i.originalPath&&safeRelative(i.originalPath)?` <a href="${escapeHTML(i.originalPath)}">查看原文件</a>`:''}</li>`).join('');
+ return origins||sources||issues||library?`<footer data-maviso-metadata="true"><h2>来源与原文件</h2><ul>${origins}${sources}</ul>${library?`<h3>素材库（仅收集不等于采用）</h3><ul data-media-library="true">${library}</ul>`:''}${issues?`<h3>待核对</h3><ul>${issues}</ul>`:''}</footer>`:'';
+}
+export function serializeHTML(snapshot:DocumentSnapshot):string {
+ assertDocument(snapshot);
+ const sections=snapshot.sections.map(s=>`<section data-maviso-section="${escapeHTML(s.id)}"><h2>${escapeHTML(s.title)}</h2>${s.blocks.map(b=>serializeBlock(b,snapshot)).join('\n')}</section>`).join('\n');
+ return `<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHTML(snapshot.title)}</title><style>body{max-width:1000px;margin:2rem auto;padding:1rem;font:16px/1.6 system-ui,sans-serif;color:#222;background:#fff}table{border-collapse:collapse;max-width:100%}td,th{border:1px solid #aaa;padding:.35em;vertical-align:top}img,video{max-width:100%;height:auto}aside,figure{border-left:3px solid #aaa;padding-left:1em}a{overflow-wrap:anywhere}</style></head><body><header data-maviso-title="true"><h1>${escapeHTML(snapshot.title)}</h1></header><article>${sections}</article>${metadataFooter(snapshot)}</body></html>`;
+}
+export function parseMarkdown(text:string,title?:string):DocumentSnapshot {if(text.length>32_000_000)throw new Error('Markdown exceeds the text limit');return parseHTML(marked.parse(text,{async:false,gfm:true}) as string,title);}
+export function serializeMarkdown(snapshot:DocumentSnapshot):string {
+ assertDocument(snapshot);
+ const title=escapeHTML(snapshot.title.replace(/[\r\n]/g,' ')).replace(/[\\`*_\[\]]/g,'\\$&');
+ let out=`# ${title}\n\n`;
+ // CommonMark permits standard HTML for structures its table syntax cannot express.
+ // No private JSON is needed to recover nested tables, merges, notes or source links.
+ for(const section of snapshot.sections)out+=`<section data-maviso-section="${escapeHTML(section.id)}">\n<h2>${escapeHTML(section.title)}</h2>\n${section.blocks.map(b=>serializeBlock(b,snapshot)).join('\n')}\n</section>\n\n`;
+ return out+metadataFooter(snapshot)+'\n';
+}

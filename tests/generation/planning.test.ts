@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {validatePlan,planGeneration} from '../../packages/generation/src/index.ts';
+import {sampleRequest,samplePlan} from '../fixtures/generation/sample.ts';
+
+test('validates a concrete plan and returns an independent editable copy',()=>{const request=sampleRequest();const plan=samplePlan();const result=validatePlan(plan,request);assert.deepEqual(result,plan);result.pages[0].title='Edited';assert.notEqual(plan.pages[0].title,'Edited');});
+test('rejects omitted required content, unknown IDs, page mismatch and executable extra fields',()=>{
+ for(const mutate of [(p:any)=>p.pages[1].blockIds=[],(p:any)=>p.pages[0].blockIds=['invented'],(p:any)=>p.pages.pop(),(p:any)=>p.pages[0].sourceIds=['unused-source'],(p:any)=>p.pages[0].mediaIds=['unused-media'],(p:any)=>p.code='process.exit()',(p:any)=>p.pages[0].title='https://invented.example.org']){const plan=samplePlan();mutate(plan);assert.throws(()=>validatePlan(plan,sampleRequest()));}
+});
+test('model sees immutable adopted content only and returns validated JSON',async()=>{const request=sampleRequest();let prompt='';const promise=planGeneration(request,{complete:async req=>{prompt=JSON.stringify(req.messages);assert.equal(req.json,true);await new Promise(r=>setTimeout(r,10));return {text:JSON.stringify(samplePlan()),finishReason:'stop',model:'synthetic'};}});request.snapshot.version=8;request.snapshot.sections[0].blocks[0].html='MUTATED_AFTER_START';const result=await promise;assert.equal(result.pages.length,2);assert.ok(prompt.includes('1,234.50'));assert.ok(!prompt.includes('SECRET_UNUSED'));assert.ok(!prompt.includes('MUTATED_AFTER_START'));});
+test('rejects length-truncated, malformed, fenced and cancelled model output',async()=>{for(const reply of [{text:JSON.stringify(samplePlan()),finishReason:'length'},{text:'```json\n'+JSON.stringify(samplePlan())+'\n```',finishReason:'stop'},{text:'{',finishReason:'stop'}])await assert.rejects(()=>planGeneration(sampleRequest(),{complete:async()=>({...reply,model:'synthetic'})}));const controller=new AbortController();controller.abort();await assert.rejects(()=>planGeneration(sampleRequest(),{complete:async()=>{throw new Error('MUST_NOT_CALL');}},controller.signal),{name:'AbortError'});});

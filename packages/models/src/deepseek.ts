@@ -1,0 +1,237 @@
+import type { Capability, CapabilityReport, ChatMessage, CompleteRequest, FetchedPage, ModelCatalog, ModelConnection, ModelDescriptor, ModelErrorCode, ModelReply, ModelUsage, SearchResult } from './types.ts';
+
+const MAX_BODY_BYTES = 16 * 1024 * 1024;
+const transientStatuses = new Set([408, 429, 500, 502, 503, 504]);
+/** Safe errors never retain a provider body, Request, headers, secret, or raw cause. */
+export class ModelAdapterError extends Error {
+  readonly code: ModelErrorCode;
+  readonly status?: number;
+  readonly retryable: boolean;
+  constructor(code: ModelErrorCode, message: string, status?: number, retryable = false) {
+    super(message); this.name = 'ModelAdapterError'; this.code = code; this.status = status; this.retryable = retryable;
+  }
+}
+function invalidConfiguration(): never { throw new ModelAdapterError('invalid_configuration', 'Invalid model connection or credential origin binding.'); }
+function invalidRequest(message = 'The model request is invalid.'): never { throw new ModelAdapterError('invalid_request', message); }
+function invalidResponse(): never { throw new ModelAdapterError('invalid_response', 'The provider returned an empty, malformed, or invalid response.'); }
+function object(value: unknown): Record<string, any> | undefined { return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : undefined; }
+function string(value: unknown, fallback = ''): string { return typeof value === 'string' ? value : fallback; }
+function usage(value: unknown): ModelUsage | undefined {
+  const item = object(value);
+  return item && Number.isSafeInteger(item.prompt_tokens) && item.prompt_tokens >= 0 && Number.isSafeInteger(item.completion_tokens) && item.completion_tokens >= 0 ? { promptTokens: item.prompt_tokens, completionTokens: item.completion_tokens } : undefined;
+}
+function publicURL(value: string): string | undefined {
+  try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && url.hostname ? url.href : undefined; } catch { return undefined; }
+}
+function normalizeConnection(value: ModelConnection): ModelConnection {
+  if (!value || value.protocol !== 'openai' || !['deepseek', 'openai-compatible'].includes(value.provider)) invalidConfiguration();
+  let url: URL, binding: URL;
+  try { url = new URL(value.baseURL); binding = new URL(value.credentialOrigin); } catch { invalidConfiguration(); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || binding.protocol !== 'https:' || binding.username || binding.password || binding.search || binding.hash || binding.pathname !== '/' || url.origin !== binding.origin) invalidConfiguration();
+  const path = url.pathname.replace(/\/+$/, '');
+  if (value.provider === 'deepseek' && (url.origin !== 'https://api.deepseek.com' || !['', '/v1'].includes(path))) invalidConfiguration();
+  if (!Number.isSafeInteger(value.timeoutMs) || value.timeoutMs < 1 || value.timeoutMs > 300_000 || !Number.isSafeInteger(value.maxOutputTokens) || value.maxOutputTokens < 1 || value.maxOutputTokens > 32_768) invalidConfiguration();
+  if (!string(value.model).trim() || value.model.length > 256 || /[\r\n]/.test(value.model) || (value.temperature !== undefined && (!Number.isFinite(value.temperature) || value.temperature < 0 || value.temperature > 2)) || (value.thinking !== undefined && !['disabled', 'enabled'].includes(value.thinking))) invalidConfiguration();
+  return Object.freeze({ id: string(value.id), name: string(value.name), provider: value.provider, protocol: 'openai', baseURL: url.origin + path, model: value.model.trim(), credentialOrigin: binding.origin, timeoutMs: value.timeoutMs, maxOutputTokens: value.maxOutputTokens, ...(value.temperature === undefined ? {} : { temperature: value.temperature }), ...(value.thinking === undefined ? {} : { thinking: value.thinking }) });
+}
+function validateMessages(messages: ChatMessage[]): ChatMessage[] {
+  if (!Array.isArray(messages) || messages.length < 1 || messages.length > 200) invalidRequest();
+  return messages.map(message => {
+    if (!message || !['user', 'assistant', 'system'].includes(message.role)) invalidRequest();
+    if (typeof message.content === 'string') return { role: message.role, content: message.content };
+    if (!Array.isArray(message.content) || message.content.length < 1 || message.content.length > 100) invalidRequest();
+    return { role: message.role, content: message.content.map(part => {
+      if (part?.type === 'text' && typeof part.text === 'string') return { type: 'text' as const, text: part.text };
+      if (part?.type === 'image_url' && message.role === 'user' && typeof part.image_url?.url === 'string') {
+        const src = part.image_url.url;
+        if (!/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(src) && !publicURL(src)) invalidRequest('Image input must be a supported image data URL or public HTTP(S) URL.');
+        return { type: 'image_url' as const, image_url: { url: src } };
+      }
+      return invalidRequest('Images are supported only in user messages.');
+    }) };
+  });
+}
+function safeHTTPError(status: number): ModelAdapterError {
+  const entry: Partial<Record<number, [ModelErrorCode, string]>> = {
+    400: ['invalid_request', 'The provider rejected the request parameters.'], 401: ['authentication', 'Authentication failed. Check the selected connection.'], 402: ['insufficient_balance', 'The provider reports insufficient balance. No automatic retry was made.'], 403: ['forbidden', 'The provider rejected this request under its access policy.'], 404: ['not_found', 'The model or requested resource was not found.'], 408: ['timeout', 'The provider timed out reading the request.'], 429: ['rate_limit', 'The provider rate limit was reached. Try again later.']
+  };
+  const [code, message] = entry[status] ?? (status >= 500 ? ['service_unavailable', 'The provider is temporarily unavailable.'] : ['http_error', 'The provider rejected the request.']);
+  return new ModelAdapterError(code, message, status, transientStatuses.has(status));
+}
+function aborted(signal: AbortSignal): void { if (signal.aborted) throw signal.reason; }
+function awaitSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => { cleanup(); reject(signal.reason); };
+    const cleanup = () => signal.removeEventListener('abort', onAbort);
+    promise.then(value => { cleanup(); resolve(value); }, error => { cleanup(); reject(error); });
+    if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+async function delay(ms: number, signal: AbortSignal): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { await awaitSignal(new Promise<void>(resolve => { timer = setTimeout(resolve, ms); }), signal); } finally { clearTimeout(timer); }
+}
+async function readJSON(response: Response, signal: AbortSignal): Promise<any> {
+  if (!response.body) invalidResponse();
+  const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let length = 0;
+  try {
+    while (true) {
+      aborted(signal); const { value, done } = await awaitSignal(reader.read(), signal); if (done) break;
+      length += value.byteLength; if (length > MAX_BODY_BYTES) invalidResponse(); chunks.push(value);
+    }
+    const bytes = new Uint8Array(length); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+    try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { return invalidResponse(); }
+  } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+}
+
+/** Worker/native-only adapter. Create one per job; do not pass this object to a renderer. */
+export class ModelAdapter {
+  #connection: ModelConnection;
+  #secret: string;
+  #fetch: typeof fetch;
+  constructor(connection: ModelConnection, ephemeralSecret: string, options: { fetch?: typeof fetch } = {}) {
+    this.#connection = normalizeConnection(connection);
+    if (typeof ephemeralSecret !== 'string' || !ephemeralSecret.trim() || /[\r\n]/.test(ephemeralSecret) || ephemeralSecret.length > 8192) invalidConfiguration();
+    this.#secret = ephemeralSecret.trim(); this.#fetch = options.fetch ?? globalThis.fetch;
+  }
+  async #request<T>(path: string, payload: unknown | undefined, externalSignal: AbortSignal | undefined, consume: (response: Response, signal: AbortSignal) => Promise<T>, standalone = false): Promise<T> {
+    const controller = new AbortController();
+    const cancel = () => controller.abort(new ModelAdapterError('cancelled', 'The request was cancelled. Partial output was not marked complete.'));
+    if (externalSignal?.aborted) cancel(); else externalSignal?.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(() => controller.abort(new ModelAdapterError('timeout', 'The model request timed out.')), this.#connection.timeoutMs);
+    const signal = controller.signal;
+    try {
+      aborted(signal);
+      const url = (standalone ? 'https://api.deepseek.com' : this.#connection.baseURL) + path;
+      if (new URL(url).origin !== this.#connection.credentialOrigin) invalidConfiguration();
+      const body = payload === undefined ? undefined : JSON.stringify(payload);
+      if (body && new TextEncoder().encode(body).length > MAX_BODY_BYTES) invalidRequest('The model request exceeds the local size limit.');
+      for (let attempt = 0; attempt < 2; attempt++) {
+        aborted(signal);
+        const response = await awaitSignal(this.#fetch(url, { method: payload === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${this.#secret}`, 'Content-Type': 'application/json' }, body, redirect: 'manual', signal }), signal);
+        if (response.redirected || (response.url && response.url !== url) || (response.status >= 300 && response.status < 400)) { await response.body?.cancel(); throw new ModelAdapterError('redirect_refused', 'Authenticated redirects are not allowed.'); }
+        if (!response.ok) {
+          const error = safeHTTPError(response.status); const retry = response.headers.get('retry-after');
+          const retryMs = retry === null ? 250 : /^\d+(\.\d+)?$/.test(retry) ? Number(retry) * 1000 : Math.max(0, Date.parse(retry) - Date.now());
+          await response.body?.cancel();
+          if (attempt === 0 && error.retryable && Number.isFinite(retryMs) && retryMs <= 10_000) { await delay(retryMs, signal); continue; }
+          throw error;
+        }
+        // No retry after receiving a successful response: prevents duplicate paid output.
+        return await consume(response, signal);
+      }
+      throw new ModelAdapterError('service_unavailable', 'The bounded retry budget was exhausted.');
+    } catch (error) {
+      if (signal.aborted) throw signal.reason;
+      if (error instanceof ModelAdapterError) throw error;
+      throw new ModelAdapterError('network', 'The provider connection failed. The request was not automatically repeated.');
+    } finally { clearTimeout(timer); externalSignal?.removeEventListener('abort', cancel); }
+  }
+  #payload(request: CompleteRequest, maxTokens = this.#connection.maxOutputTokens): Record<string, unknown> {
+    let messages = validateMessages(request.messages);
+    if (request.json && !messages.some(m => JSON.stringify(m.content).toLowerCase().includes('json'))) messages = [{ role: 'system', content: 'Return only valid JSON data. Do not use Markdown code fences.' }, ...messages];
+    return { model: this.#connection.model, messages, max_tokens: maxTokens, ...(request.json ? { response_format: { type: 'json_object' } } : {}), ...(request.onDelta ? { stream: true, stream_options: { include_usage: true } } : {}), ...(this.#connection.provider === 'deepseek' ? { thinking: { type: this.#connection.thinking ?? 'disabled' } } : {}), ...(this.#connection.temperature === undefined || this.#connection.thinking === 'enabled' ? {} : { temperature: this.#connection.temperature }) };
+  }
+  async complete(request: CompleteRequest): Promise<ModelReply> { return this.#complete(request); }
+  async #complete(request: CompleteRequest, maxTokens?: number): Promise<ModelReply> {
+    const payload = this.#payload(request, maxTokens);
+    const reply = await this.#request('/chat/completions', payload, request.signal, async (response, signal) => {
+      if (request.onDelta) return this.#stream(response, signal, request.onDelta);
+      const value = object(await readJSON(response, signal)); const choice = object(value?.choices?.[0]); const message = object(choice?.message);
+      const text = string(message?.content); if (!text.trim() || !choice) invalidResponse();
+      return { text, model: string(value?.model, this.#connection.model), finishReason: string(choice.finish_reason, 'unknown'), ...(usage(value?.usage) ? { usage: usage(value?.usage) } : {}) } as ModelReply;
+    });
+    if (request.json) { try { const parsed = JSON.parse(reply.text); if (!object(parsed)) invalidResponse(); } catch { invalidResponse(); } }
+    return reply;
+  }
+  async #stream(response: Response, signal: AbortSignal, onDelta: (text: string) => void): Promise<ModelReply> {
+    if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) invalidResponse();
+    const reader = response.body.getReader(); const decoder = new TextDecoder('utf-8', { fatal: true });
+    let buffer = '', text = '', model = this.#connection.model, finishReason = 'unknown', totalBytes = 0, doneMarker = false;
+    let receivedUsage: ModelUsage | undefined;
+    const frame = (raw: string) => {
+      const data = raw.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+      if (!data) return; if (data.trim() === '[DONE]') { doneMarker = true; return; }
+      let value: Record<string, any> | undefined; try { value = object(JSON.parse(data)); } catch { invalidResponse(); }
+      if (!value || value.error) invalidResponse();
+      if (typeof value.model === 'string') model = value.model;
+      if (usage(value.usage)) receivedUsage = usage(value.usage);
+      if (!Array.isArray(value.choices)) invalidResponse();
+      for (const item of value.choices) {
+        const choice = object(item); if (!choice) invalidResponse();
+        const part = choice.delta?.content;
+        if (typeof part === 'string' && part) { aborted(signal); text += part; onDelta(part); aborted(signal); }
+        if (typeof choice.finish_reason === 'string') finishReason = choice.finish_reason;
+      }
+    };
+    try {
+      while (!doneMarker) {
+        aborted(signal); const { value, done } = await awaitSignal(reader.read(), signal); if (done) { buffer += decoder.decode(); break; }
+        totalBytes += value.byteLength; if (totalBytes > MAX_BODY_BYTES) invalidResponse(); buffer += decoder.decode(value, { stream: true });
+        let match: RegExpExecArray | null;
+        while ((match = /\r?\n\r?\n/.exec(buffer))) { const raw = buffer.slice(0, match.index); buffer = buffer.slice(match.index + match[0].length); frame(raw); if (doneMarker) break; }
+      }
+      aborted(signal);
+      if (!doneMarker) throw new ModelAdapterError('incomplete_stream', 'The stream ended before completion. Partial output was not marked complete.');
+      if (!text.trim()) invalidResponse();
+      return { text, model, finishReason, ...(receivedUsage ? { usage: receivedUsage } : {}) };
+    } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+  }
+  async models(signal?: AbortSignal): Promise<ModelCatalog> {
+    return this.#request('/models', undefined, signal, async (response, internalSignal) => {
+      const raw = object(await readJSON(response, internalSignal)); if (!Array.isArray(raw?.data)) invalidResponse();
+      const data: ModelDescriptor[] = raw.data.flatMap((item: unknown) => {
+        const value = object(item); if (!value || typeof value.id !== 'string') return [];
+        return [{ id: value.id, ...(typeof value.name === 'string' ? { name: value.name } : {}), ...(Array.isArray(value.input_modalities) ? { input_modalities: value.input_modalities.filter((x: unknown) => x === 'text' || x === 'image') } : {}), ...(Array.isArray(value.output_modalities) ? { output_modalities: value.output_modalities.filter((x: unknown) => typeof x === 'string') } : {}), ...(Number.isSafeInteger(value.context_window) ? { context_window: value.context_window } : {}), ...(Number.isSafeInteger(value.max_output_tokens) ? { max_output_tokens: value.max_output_tokens } : {}) }];
+      });
+      return { object: 'list', data };
+    });
+  }
+  async search(query: string, count = 5, signal?: AbortSignal): Promise<SearchResult[]> {
+    if (this.#connection.provider !== 'deepseek') throw new ModelAdapterError('unsupported', 'Search is not available for this provider adapter.');
+    if (typeof query !== 'string' || !query.trim() || [...query].length > 128 || !Number.isSafeInteger(count) || count < 1 || count > 50) invalidRequest('Search requires a 1–128 character query and 1–50 results.');
+    return this.#request('/v1/tools/search', { query, count, need_content: false }, signal, async (response, internalSignal) => {
+      const raw = object(await readJSON(response, internalSignal)); if (!Array.isArray(raw?.results)) invalidResponse();
+      return raw.results.flatMap((item: unknown) => {
+        const r = object(item); const url = publicURL(string(r?.url)); if (!r || !url) return [];
+        return [{ title: string(r.title), url, snippet: string(r.snippet), summary: string(r.summary), content: string(r.content), ...(typeof r.site_name === 'string' ? { siteName: r.site_name } : {}), ...(typeof r.date === 'string' ? { publishedAt: r.date } : {}), ...(typeof r.rerank_score === 'number' ? { score: r.rerank_score } : {}) }];
+      });
+    }, true);
+  }
+  async fetchPage(url: string, signal?: AbortSignal): Promise<FetchedPage> {
+    if (this.#connection.provider !== 'deepseek') throw new ModelAdapterError('unsupported', 'Page fetch is not available for this provider adapter.');
+    if (typeof url !== 'string' || url.length > 8192 || !publicURL(url)) invalidRequest('Page fetch requires a public HTTP(S) URL without credentials.');
+    return this.#request('/v1/tools/fetch', { url }, signal, async (response, internalSignal) => {
+      const raw = object(await readJSON(response, internalSignal)); if (typeof raw?.content !== 'string' || !raw.content.trim()) invalidResponse();
+      return { url, title: string(raw.title), content: raw.content };
+    }, true);
+  }
+  async checkCapabilities(options: { signal?: AbortSignal; includeImage?: boolean; imageDataURL?: string } = {}): Promise<CapabilityReport> {
+    const unverified = (): Capability => ({ status: 'unverified' });
+    const report: CapabilityReport = { model: this.#connection.model, checkedAt: new Date().toISOString(), authentication: unverified(), text: unverified(), image: unverified(), structuredOutput: unverified() };
+    let catalog: ModelCatalog;
+    try { catalog = await this.models(options.signal); report.authentication = { status: 'verified', detail: 'Authenticated model catalog request succeeded.' }; }
+    catch (error) { if (error instanceof ModelAdapterError && error.code === 'cancelled') throw error; report.authentication = { status: 'failed', detail: error instanceof ModelAdapterError ? error.message : 'Capability check failed.' }; return report; }
+    const model = catalog.data.find(m => m.id === this.#connection.model);
+    if (model?.input_modalities && !model.input_modalities.includes('image')) report.image = { status: 'unsupported', detail: 'Model catalog declares no image input.' };
+    let terminalFailure = false;
+    const check = async (key: 'text' | 'structuredOutput' | 'image', request: CompleteRequest, verify: (reply: ModelReply) => boolean) => {
+      try { const reply = await this.#complete({ ...request, signal: options.signal }, Math.min(this.#connection.maxOutputTokens, 96)); report[key] = verify(reply) ? { status: 'verified', detail: 'A real bounded capability request succeeded.' } : { status: 'failed', detail: 'The returned value did not match the capability check.' }; }
+      catch (error) {
+        if (error instanceof ModelAdapterError && error.code === 'cancelled') throw error;
+        report[key] = { status: 'failed', detail: error instanceof ModelAdapterError ? error.message : 'Capability check failed.' };
+        if (error instanceof ModelAdapterError && ['authentication', 'insufficient_balance'].includes(error.code)) {
+          terminalFailure = true;
+          if (error.code === 'authentication') report.authentication = { status: 'failed', detail: error.message };
+        }
+      }
+    };
+    await check('text', { messages: [{ role: 'user', content: 'Return exactly MAVISO_CAPABILITY_OK and nothing else.' }] }, r => r.text.trim() === 'MAVISO_CAPABILITY_OK');
+    if (terminalFailure) return report;
+    await check('structuredOutput', { messages: [{ role: 'user', content: 'Return exactly this JSON object: {"ok":true}. The value of ok MUST be the JSON boolean literal true, not the number 1 or a string. No other keys or text.' }], json: true }, r => JSON.parse(r.text).ok === true);
+    if (terminalFailure) return report;
+    if (options.includeImage && options.imageDataURL && report.image.status !== 'unsupported') await check('image', { messages: [{ role: 'user', content: [{ type: 'text', text: 'Describe the visible image in one short sentence.' }, { type: 'image_url', image_url: { url: options.imageDataURL } }] }] }, r => Boolean(r.text.trim()));
+    else if (report.image.status === 'unverified') report.image.detail = 'Image input requires an explicit real image check; catalog support alone is not verification.';
+    return report;
+  }
+}

@@ -1,0 +1,8 @@
+import type { GenerationRequest, GenerationPlan } from '../../../packages/contracts/src/index.ts';
+export function sampleRequest(format:GenerationRequest['brief']['format']='pptx'):GenerationRequest {
+ return {id:'generation-fixture', connectionId:'local-test', snapshot:{id:'document-fixture',version:7,title:'海运入门 / Shipping',sections:[{id:'section-a',title:'海运',blocks:[
+ {id:'block-p',kind:'paragraph',html:'<p>必须保留：海运成本为 1,234.50 元，增长 12.5%。</p>',sourceId:'source-a'},
+ {id:'block-t',kind:'table',html:'<table><thead><tr><th>港口</th><th>箱量</th></tr></thead><tbody><tr><td>上海</td><td>123.40</td></tr><tr><td>宁波</td><td>56.78</td></tr></tbody></table>',sourceId:'source-a'}
+ ]}],sources:[{id:'source-a',title:'Synthetic source / 教学样本',url:'https://example.org/shipping',capturedAt:'2026-10-27T00:00:00Z',locator:'Table 1'},{id:'unused-source',title:'SECRET_UNUSED_SOURCE',url:'https://unused.example.org',capturedAt:'2026-10-27T00:00:00Z'}],media:[{id:'unused-media',kind:'image',title:'SECRET_UNUSED_MEDIA',relativePath:'assets/unused.png',state:'verified'}],originals:[],issues:[]},brief:{format,audience:'本科生',takeaway:'理解海运费用和规模',targetPages:2,requiredBlockIds:['block-p','block-t'],mustKeep:'保留原始数字和表格',exclude:'未核实事实',visualDescription:'清晰留白，深色文字，以蓝色强调数字',accentColor:'#2255AA',contentBalance:'balanced',referenceImageIds:[],aspectRatio:'16:9',pageSize:'A4'}};
+}
+export function samplePlan():GenerationPlan {return {title:'海运入门',pages:[{id:'page-a',title:'运输费用',body:[],blockIds:['block-p'],sourceIds:['source-a'],mediaIds:[],layout:'text'},{id:'page-b',title:'港口箱量',body:[],blockIds:['block-t'],sourceIds:['source-a'],mediaIds:[],layout:'table'}]};}

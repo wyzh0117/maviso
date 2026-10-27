@@ -1,0 +1,44 @@
+name: Core integration and deterministic exports
+on:
+  workflow_dispatch:
+  push:
+    paths: ['packages/**', 'workers/**', 'apps/workspace/**', 'tests/**', 'scripts/build.mjs', 'scripts/notices.mjs', 'licenses/**', 'package*.json', 'tsconfig.json', '.github/workflows/core.yml']
+permissions: {contents: read}
+concurrency:
+  group: core-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      MAVISO_YTDLP_PATH: /tmp/maviso-yt-dlp-run
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          cache: npm
+      - name: Install test-only Linux renderers (not the macOS runtime)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-impress ffmpeg poppler-utils python3-pip fonts-noto-cjk
+          python3 -m pip install --target /tmp/maviso-yt-dlp yt-dlp==2026.10.26
+          printf '#!/bin/sh\nPYTHONPATH=/tmp/maviso-yt-dlp exec /usr/bin/python3 -m yt_dlp "$@"\n' > /tmp/maviso-yt-dlp-run
+          chmod 700 /tmp/maviso-yt-dlp-run
+      - run: npm ci
+      - name: Type and integration tests
+        run: |
+          mkdir -p artifacts/core
+          node --version | tee artifacts/core/toolchain.txt
+          soffice --version | tee -a artifacts/core/toolchain.txt
+          ffmpeg -version | head -1 | tee -a artifacts/core/toolchain.txt
+          npm run typecheck
+          npm test 2>&1 | tee artifacts/core/tests.log
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: core-test-evidence
+          path: artifacts/core/
