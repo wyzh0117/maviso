@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@v4
         with: {persist-credentials: false}
       - uses: actions/cache@v4
+        id: runtime_cache
         with:
           path: dist/runtime-downloads
           key: runtime-inputs-${{ runner.arch }}-${{ hashFiles('runtime/artifacts.tsv') }}
@@ -47,3 +48,9 @@ jobs:
             dist/runtime/evidence/
             dist/runtime-diagnostics/
           if-no-files-found: warn
+      - name: Retain hash-reverified input downloads even after diagnostic failure
+        uses: actions/cache/save@v4
+        if: always() && steps.runtime_cache.outputs.cache-hit != 'true' && hashFiles('dist/runtime-downloads/*') != ''
+        with:
+          path: dist/runtime-downloads
+          key: runtime-inputs-${{ runner.arch }}-${{ hashFiles('runtime/artifacts.tsv') }}

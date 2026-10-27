@@ -1,13 +1,15 @@
 // All document execution, including synthetic macro controls, stays in the production sandbox.
 import assert from 'node:assert/strict';import path from 'node:path';import {pathToFileURL} from 'node:url';
-import {mkdtemp,mkdir,writeFile,readFile,copyFile,rm,stat,realpath} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,copyFile,rm,stat,realpath,readdir} from 'node:fs/promises';
 import { describeProcessResult } from './process-result.ts';
+import { compactSandboxDenials, safeCrashFields } from './diagnostics.ts';
 import { proveSyntheticMacroActivation } from './macro-control.ts';
 import {spawnSync} from 'node:child_process';import net from 'node:net';import {tmpdir,homedir} from 'node:os';
 if(process.platform!=='darwin'||process.arch!=='arm64')throw new Error('Mac runtime smoke requires real macOS arm64');
 const runtime=await realpath(process.argv[2]),repo=path.resolve(import.meta.dirname,'../..');
 if(process.argv[3]&&process.argv[3]!=='--converter-only')throw new Error('Unknown smoke mode');
 const converterOnly=process.argv[3]==='--converter-only';
+const started=Date.now();
 const base=await realpath(await mkdtemp(path.join(tmpdir(),'maviso-runtime-smoke-')));const evidence={architecture:process.arch,platform:process.platform,checks:{}};
 const server=net.createServer(s=>s.end());await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const port=server.address().port;
 function run(bin,args,options={}){const r=spawnSync(bin,args,{encoding:'utf8',timeout:100_000,maxBuffer:4_000_000,env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:base,TMPDIR:base,LANG:'en_US.UTF-8'},...options});if(r.error||r.status!==0){evidence.failedProcess={executable:path.basename(bin),...describeProcessResult(r)};throw new Error(`${path.basename(bin)} failed: ${JSON.stringify(evidence.failedProcess)}`);}return r.stdout;}
@@ -87,9 +89,19 @@ try{
  evidence.status=converterOnly?'converter-passed':'passed';
 }catch(error){
  evidence.status='failed';evidence.error=String(error.stack||error);
- // Only this synthetic probe/converter's recent sandbox reports, never an environment dump.
- const logs=spawnSync('/usr/bin/log',['show','--last','1m','--style','compact','--predicate',`processID == ${Number(evidence.failedProcess?.pid)||0} OR eventMessage CONTAINS "maviso-runtime-probe" OR eventMessage CONTAINS "soffice("`],{encoding:'utf8',timeout:10000,maxBuffer:1000000,env:{PATH:'/usr/bin:/bin',HOME:base,TMPDIR:base,LANG:'C'}});
- await writeFile(path.join(runtime,'evidence/sandbox-failure.log'),(logs.stdout??'').slice(-200000)+(logs.stderr??'').slice(-2000));
+ // Separate process messages from denial floods; wrapper pid is not the office child pid.
+ const readLog=predicate=>spawnSync('/usr/bin/log',['show','--last','2m','--style','compact','--predicate',predicate],{encoding:'utf8',timeout:10000,maxBuffer:4_000_000,env:{PATH:'/usr/bin:/bin',HOME:base,TMPDIR:base,LANG:'C'}});
+ const converterLog=readLog('process == "soffice"');
+ const denials=readLog('eventMessage CONTAINS "soffice(" OR eventMessage CONTAINS "maviso-runtime-probe"');
+ await writeFile(path.join(runtime,'evidence/sandbox-failure.log'),JSON.stringify(describeProcessResult(converterLog),null,2)+'\n'+compactSandboxDenials(denials.stdout??''));
+ evidence.crashes=[];
+ await new Promise(resolve=>setTimeout(resolve,1500));
+ const crashDir=path.join(homedir(),'Library/Logs/DiagnosticReports');
+ for(const name of await readdir(crashDir).catch(()=>[])){
+  if(!name.startsWith('soffice-')||!name.endsWith('.ips'))continue;
+  const file=path.join(crashDir,name);if((await stat(file)).mtimeMs<started)continue;
+  try{const text=await readFile(file,'utf8');evidence.crashes.push(safeCrashFields(JSON.parse(text.slice(text.indexOf('\n')+1))));}catch(error){evidence.crashes.push({parseError:String(error.message)});}
+ }
  throw error;
 }
 finally{await writeFile(path.join(runtime,'evidence',converterOnly?'converter-smoke.json':'mac-smoke.json'),JSON.stringify(evidence,null,2)+'\n');server.close();await rm(base,{recursive:true,force:true});}

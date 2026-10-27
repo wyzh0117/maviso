@@ -41,11 +41,15 @@ try{
   }finally{report.keychain.cleanup=run(keychainProbe,['delete',service],keychainEnv);if(report.keychain.cleanup.status!==0||![0,-25300].includes(JSON.parse(report.keychain.cleanup.stdout).status))throw new Error('Synthetic Keychain cleanup failed');}
  }
  if(report.results[0].status===0){
-  const appkitProbe=path.join(office,'maviso-appkit-probe');
+  const appBundle=path.join(office,'MavisoAppKitProbe.app'),appkitProbe=path.join(appBundle,'Contents/MacOS/maviso-appkit-probe');
+  await mkdir(path.dirname(appkitProbe),{recursive:true});
+  await writeFile(path.join(appBundle,'Contents/Info.plist'),`<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.maviso.runtime.appkit.${path.basename(base)}</string><key>CFBundleExecutable</key><string>maviso-appkit-probe</string><key>CFBundlePackageType</key><string>APPL</string><key>NSPrincipalClass</key><string>NSApplication</string></dict></plist>`);
   const compiled=run('/usr/bin/xcrun',['clang','-O2',path.join(import.meta.dirname,'appkit-probe.m'),'-framework','AppKit','-o',appkitProbe]);if(compiled.status!==0)throw new Error(JSON.stringify(compiled));
-  report.appkit={positive:run(appkitProbe,[])};
-  if(report.appkit.positive.status!==0)throw new Error('AppKit positive bootstrap control failed');
+  report.appkit={};
+  // Fresh bundle runs sandbox-first: a successful unsandboxed launch must not prime LaunchServices.
   report.appkit.restricted=run('/usr/bin/sandbox-exec',['-D',`JOB=${job}`,'-D',`OFFICE=${office}`,'-f',path.join(base,'production.sb'),appkitProbe]);
+  report.appkit.positive=run(appkitProbe,[]);
+  if(report.appkit.positive.status!==0)throw new Error('AppKit positive bootstrap control failed');
   if(report.appkit.restricted.status!==0)throw new Error('AppKit sandbox bootstrap failed');
  }
  if(report.results[0].status!==0){
@@ -79,4 +83,4 @@ try{
  const log=run('/usr/bin/log',['show','--last','2m','--style','compact','--predicate','eventMessage CONTAINS "maviso-runtime-probe"']);await writeFile(path.join(out,'sandbox-preflight.log'),log.stdout+log.stderr);
  report.status=report.results[0].status===0?'passed':'production-policy-failed';
  if(report.status!=='passed')process.exitCode=1;
-}catch(error){report.status='failed';report.error=String(error.stack||error);const log=run('/usr/bin/log',['show','--last','1m','--style','compact','--predicate','eventMessage CONTAINS "maviso-keychain-probe" OR eventMessage CONTAINS "maviso-appkit-probe"']);await writeFile(path.join(out,'keychain-preflight.log'),log.stdout+log.stderr);throw error;}finally{await writeFile(path.join(out,'sandbox-preflight.json'),JSON.stringify(report,null,2)+'\n');server.close();await rm(base,{recursive:true,force:true});}
+}catch(error){report.status='failed';report.error=String(error.stack||error);const log=run('/usr/bin/log',['show','--last','1m','--style','compact','--predicate','eventMessage CONTAINS "maviso-keychain-probe" OR eventMessage CONTAINS "maviso-appkit-probe" OR process == "maviso-appkit-probe"']);await writeFile(path.join(out,'keychain-preflight.log'),log.stdout+log.stderr);throw error;}finally{await writeFile(path.join(out,'sandbox-preflight.json'),JSON.stringify(report,null,2)+'\n');server.close();await rm(base,{recursive:true,force:true});}

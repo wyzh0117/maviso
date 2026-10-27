@@ -72,7 +72,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             _=try await evaluate(controller.workspace,"window.maviso.request('host.ready').then(x=>window.__nativeCapabilities=x);void 0")
             try await wait("actual bundled Node worker"){(try? await self.evaluate(self.controller.workspace,"window.__nativeCapabilities?.taskLauncher===true")) as? Bool==true}
             record("full React and bundled worker initialized",true)
-            record("native global header replaces duplicate React header",(try await evaluate(controller.workspace,"window.__nativeCapabilities.nativeHeader===true&&!document.querySelector('.workspace-header')")) as? Bool==true)
+            record("native global header replaces duplicate React header",(try await evaluate(controller.workspace,"window.__nativeCapabilities.nativeHeader===true&&(()=>{const h=document.querySelector('.workspace-header');return h?.hidden&&h.getBoundingClientRect().height===0&&getComputedStyle(h).display==='none'})()")) as? Bool==true)
             record("native glass is real material",controller.glassHeader.glass.contentView?.subviews.contains(controller.glassHeader.primaryButton)==true)
             clickNative(try nativeButton("new"))
             try await wait("new document via native action"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('[data-testid=document-editor]')")) as? Bool==true}
@@ -91,6 +91,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             let firstBrowser=controller.browser
             let probes=try await evaluate(firstBrowser.webView,"JSON.stringify(window.__bridgeProbe)") as? String ?? ""
             record("untrusted browser cannot access either privileged bridge",probes.contains("\"host\":\"undefined\"") && probes.contains("\"nativeHandler\":\"undefined\"") && probes.contains("\"selectionHandler\":\"undefined\""),probes)
+            _=try await evaluate(firstBrowser.webView,"window.__nativePointerEvents=[];for(const type of ['mousedown','mouseup','mousemove'])document.addEventListener(type,e=>{window.__nativePointerEvents.push({type:e.type,trusted:e.isTrusted,buttons:e.buttons,x:e.clientX,y:e.clientY});window.__nativePointerEvents=window.__nativePointerEvents.slice(-20)},true);void 0")
             let geometry=try await evaluate(firstBrowser.webView,"JSON.stringify((()=>{const p=document.querySelector('#selected'),r=document.createRange();r.selectNodeContents(p);return Array.from(r.getClientRects()).map(x=>({x:x.x,y:x.y,width:x.width,height:x.height}))})())") as? String ?? "[]"
             let lines=try JSONSerialization.jsonObject(with:Data(geometry.utf8)) as! [[String:Double]]
             guard let first=lines.first,let last=lines.last,lines.count>=2 else{throw HostError.invalid("Fixture must wrap into multiple actual lines")}
@@ -103,6 +104,9 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             record("selection alone does not expose quote",firstBrowser.selection==nil)
             let hover=NSPoint(x:frame.minX+first["x"]!+first["width"]!/2,y:start.y)
             mouse(.mouseMoved,at:hover)
+            await pause(400)
+            let pointerDiagnostic=try await evaluate(firstBrowser.webView,"JSON.stringify({events:window.__nativePointerEvents,text:getSelection()?.toString(),ranges:getSelection()?.rangeCount,rects:getSelection()?.rangeCount?Array.from(getSelection().getRangeAt(0).getClientRects()).map(r=>({x:r.x,y:r.y,width:r.width,height:r.height})):[]})") as? String ?? "missing"
+            print("Native selection diagnostic: \(pointerDiagnostic); browserFrame=\(frame), hover=\(hover)")
             try await wait("native hover capture"){self.controller.browser.selection != nil}
             guard let selected=firstBrowser.selection,let text=selected["text"] as? String,let captured=selected["rects"] as? [[String:Double]] else{throw HostError.invalid("No native selection snapshot")}
             let exact=try await evaluate(firstBrowser.webView,"JSON.stringify(Array.from(window.getSelection().getRangeAt(0).getClientRects()).filter(r=>r.width>0&&r.height>0).map(r=>({x:r.x,y:r.y,width:r.width,height:r.height})))") as? String ?? "[]"
