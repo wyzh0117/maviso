@@ -1,0 +1,414 @@
+{
+  "schemaVersion": 1,
+  "runtimeSourceFingerprint": "aaeced4378d3026b72535532c936be5eeb10947064f184354648df223ea6b1fd",
+  "upstreamYtDlpCommit": "f264a6cbd1f630894da0f368df00f8aae50140e0",
+  "artifacts": [
+    {
+      "id": "astring",
+      "version": "1.9.0",
+      "filename": "astring-1.9.0.tar.gz",
+      "url": "https://codeload.github.com/davidbonnet/astring/tar.gz/refs/tags/v1.9.0",
+      "bytes": 153338,
+      "sha256": "dae80ff54c154215c607f99b7f52292e38844a20b07d3654dbda6c3fba804284",
+      "license": "MIT",
+      "scope": "addendum"
+    },
+    {
+      "id": "boringssl",
+      "version": "156c7b75ae9b8c3b3f847acf264f17594c3859fb",
+      "filename": "boringssl-156c7b75ae9b8c3b3f847acf264f17594c3859fb.zip",
+      "url": "https://github.com/google/boringssl/archive/156c7b75ae9b8c3b3f847acf264f17594c3859fb.zip",
+      "bytes": 80313844,
+      "sha256": "450e169b284697c6eafe523cb7679f4221fbe1a0993f773a566c33b188762844",
+      "license": "Apache-2.0",
+      "scope": "addendum"
+    },
+    {
+      "id": "brotli",
+      "version": "1.2.1",
+      "filename": "brotli-1.2.1.tar.gz",
+      "bytes": 7389447,
+      "sha256": "02b2f7b5a83485efe448a44ddf7983def05c3bb1dcf917d4f7154070260e13de",
+      "url": "https://files.pythonhosted.org/packages/cf/81/1546c983678a9b4e77cb4718eaedd1b2caf24a6cdbf1eb8775938d22aff7/brotli-1.2.1.tar.gz",
+      "license": "MIT",
+      "scope": "addendum"
+    },
+    {
+      "id": "brotli-native",
+      "version": "1.2.1",
+      "filename": "brotli-native-1.2.1.tar.gz",
+      "url": "https://github.com/google/brotli/archive/refs/tags/v1.2.1.tar.gz",
+      "bytes": 646598,
+      "sha256": "98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f",
+      "license": "MIT",
+      "scope": "addendum"
+    },
+    {
+      "id": "c-ares",
+      "version": "1.34.9",
+      "filename": "c-ares-1.34.9.tar.gz",
+      "url": "https://github.com/c-ares/c-ares/releases/download/v1.34.9/c-ares-1.34.9.tar.gz",
+      "bytes": 1083895,
+      "sha256": "9364b70a12eb59a06830fb488d9357f90100dff0d98b23ea3593a183d43e6f2f",
+      "license": "MIT",
+      "scope": "addendum"
+    },
+    {
+      "id": "certifi",
+      "version": "2026.10.23",
+      "filename": "certifi-2026.10.23.tar.gz",
+      "bytes": 136225,
+      "sha256": "a9895e6e2758b371e0545e321a3a8fd1fcfd9829ada8824a936dfb16aaaf36cd",
+      "url": "https://files.pythonhosted.org/packages/fd/11/b524cbd9bbdaca58608e4cf4053fd463417549e1959fa8d3aa18319f9555/certifi-2026.10.23.tar.gz",
+      "license": "MPL-2.0",
+      "scope": "addendum"
+    },
+    {
+      "id": "cffi",
+      "version": "2.1.1",
+      "filename": "cffi-2.1.1.tar.gz",
+      "bytes": 530807,
+      "sha256": "dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be",
+      "url": "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz",
+      "license": "MIT-0",
+      "scope": "addendum"
+    },
+    {
+      "id": "charset-normalizer",
+      "version": "3.5.2",
+      "filename": "charset_normalizer-3.5.2.tar.gz",
+      "bytes": 172659,
+      "sha256": "39de2a259fc954455c57274dc94c79d5842774e1247a016aff30bc0efed0f4ef",
+      "url": "https://files.pythonhosted.org/packages/33/1c/f41d4e74c28ab327ff3acd36053f7ea506c55872d7a90b0fa71aa3ab0c89/charset_normalizer-3.5.2.tar.gz",
+      "license": "MIT",
+      "scope": "addendum"
+    },
+    {
+      "id": "cpython",
+      "version": "3.14.7",
+      "filename": "Python-3.14.7.tar.xz",
+      "url": "https://www.python.org/ftp/python/3.14.7/Python-3.14.7.tar.xz",
+      "license": "PSF-2.0",
+      "scope": "addendum",
+      "bytes": 24053924,
+      "sha256": "3b48dac8fb59f62eaa67ac83c1eb12bda1b7a08406dd286e252c11a66be27f81"
+    },
+    {
+      "id": "curl",
+      "version": "curl-8_23_0",
+      "filename": "curl-curl-8_23_0.tar.gz",
+      "url": "https://github.com/curl/curl/archive/curl-8_23_0.tar.gz",
+      "bytes": 3750602,
+      "sha256": "d0605d5883124ef5ae64c6d2b307e1417c482b362583b57491fdf37d9a99a792",
+      "license": "curl",
+      "scope": "addendum"
+    },
+    {
+      "id": "curl-cffi",
+      "version": "0.17.0",
+      "filename": "curl_cffi-0.17.0.tar.gz",
+      "bytes": 282294,
+      "sha256": "31ee8500d06d6502ce1ec0b7ded1c5aa8e8f3401bbe37ccd78d6153d859d8f3c",
+      "url": "https://files.pythonhosted.org/packages/96/4c/69074f9797d83a5401b3c6bc58c5de5aad6d1a085d0497b87a093a152e87/curl_cffi-0.17.0.tar.gz",
+      "license": "MIT",
+      "scope": "addendum"
+    },
+    {
+      "id": "curl-impersonate",
+      "version": "2.3.1",
+      "filename": "curl-impersonate-2.3.1.tar.gz",
+      "url": "https://codeload.github.com/lexiforest/curl-impersonate/tar.gz/refs/tags/v2.3.1",
+      "bytes": 268217,
+      "sha256": "7ba6eb87aefa6fb5c0974945e84783bf55faed0d08c70972e3f2807125264451",
+      "license": "MIT",
+      "scope": "addendum"
+    },
+    {
+      "id": "idna",
+      "version": "3.20",
+      "filename": "idna-3.20.tar.gz",
+      "bytes": 216463,
+      "sha256": "a7db850025b95ded1eae8a46181a1a6c56c92c96f0e2b005d9ff8dc0210cab44",
+      "url": "https://files.pythonhosted.org/packages/f5/08/8eea9d4b8302028f3abb2c0813953f7aec26d33b7a8960ed760e65ff29fa/idna-3.20.tar.gz",
+      "license": "BSD-3-Clause",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-core",
+      "version": "26.8.1.1",
+      "filename": "libreoffice-26.8.1.1.tar.xz",
+      "url": "https://download.documentfoundation.org/libreoffice/src/26.8.1/libreoffice-26.8.1.1.tar.xz",
+      "license": "MPL-2.0 and file-specific terms",
+      "scope": "separate",
+      "bytes": 302435508,
+      "sha256": "296ba78e7ab0d381b94c3d6342f4ebb2320ee5097ca58781b9b744cab90b9785"
+    },
+    {
+      "id": "meriyah",
+      "version": "6.1.4",
+      "filename": "meriyah-6.1.4.tar.gz",
+      "url": "https://codeload.github.com/meriyah/meriyah/tar.gz/refs/tags/v6.1.4",
+      "bytes": 942326,
+      "sha256": "047ad1407d17df3aa78ea4f3d97c2f7953fcb9399e9cec8c2cc91a35a932a630",
+      "license": "ISC",
+      "scope": "addendum"
+    },
+    {
+      "id": "mpdecimal",
+      "version": "4.0.1",
+      "filename": "mpdecimal-4.0.1.tar.gz",
+      "url": "https://www.bytereef.org/software/mpdecimal/releases/mpdecimal-4.0.1.tar.gz",
+      "sha256": "96d33abb4bb0070c7be0fed4246cd38416188325f820468214471938545b1ac8",
+      "bytes": 316268,
+      "license": "BSD-2-Clause",
+      "scope": "addendum"
+    },
+    {
+      "id": "mutagen",
+      "version": "1.48.1",
+      "filename": "mutagen-1.48.1.tar.gz",
+      "bytes": 1276978,
+      "sha256": "8f95637ab9f6f305cec6bd1294e197debe207998e3e068596563c74f86b0a173",
+      "url": "https://files.pythonhosted.org/packages/df/70/1675da133ea92227da41bf5b24e1c66be597ff736a1533ade41da986852f/mutagen-1.48.1.tar.gz",
+      "license": "GPL-2.0-or-later",
+      "scope": "addendum"
+    },
+    {
+      "id": "nghttp2",
+      "version": "1.63.0",
+      "filename": "nghttp2-1.63.0.tar.bz2",
+      "url": "https://github.com/nghttp2/nghttp2/releases/download/v1.63.0/nghttp2-1.63.0.tar.bz2",
+      "bytes": 2012107,
+      "sha256": "607b174554d22a828bc532d1d734fe0f729b5d5ed207f2f12e96a62e83f29c55",
+      "license": "MIT",
+      "scope": "addendum"
+    },
+    {
+      "id": "nghttp3",
+      "version": "1.15.0",
+      "filename": "nghttp3-1.15.0.tar.bz2",
+      "url": "https://github.com/ngtcp2/nghttp3/releases/download/v1.15.0/nghttp3-1.15.0.tar.bz2",
+      "bytes": 519681,
+      "sha256": "c6c491a52804814098e446630e6efc459afc0d3da7952ffe6cbdc0b3f99b2b62",
+      "license": "MIT",
+      "scope": "addendum"
+    },
+    {
+      "id": "ngtcp2",
+      "version": "1.20.0",
+      "filename": "ngtcp2-1.20.0.tar.bz2",
+      "url": "https://github.com/ngtcp2/ngtcp2/releases/download/v1.20.0/ngtcp2-1.20.0.tar.bz2",
+      "bytes": 898205,
+      "sha256": "871ec97ad86803cf312901b0c393b0ee70163e25a87c9b2894d1234341ce4e97",
+      "license": "MIT",
+      "scope": "addendum"
+    },
+    {
+      "id": "openssl",
+      "version": "3.5.7",
+      "filename": "openssl-3.5.7.tar.gz",
+      "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.7/openssl-3.5.7.tar.gz",
+      "bytes": 53153930,
+      "sha256": "a8c0d28a529ca480f9f36cf5792e2cd21984552a3c8e4aa11a24aa31aeac98e8",
+      "license": "Apache-2.0",
+      "scope": "addendum"
+    },
+    {
+      "id": "pycparser",
+      "version": "3.11",
+      "filename": "pycparser-3.11.tar.gz",
+      "bytes": 113796,
+      "sha256": "d875f09c3507d00e1aba0eecc6dcadc1352f30fff09dc6bff2f1c2935e97c2bc",
+      "url": "https://files.pythonhosted.org/packages/da/a8/c5fdbeee588bb8ada9458774f43adf1bdd30bd59157055142183e769a024/pycparser-3.11.tar.gz",
+      "license": "BSD-3-Clause",
+      "scope": "addendum"
+    },
+    {
+      "id": "pycryptodomex",
+      "version": "3.24.1",
+      "filename": "pycryptodomex-3.24.1.tar.gz",
+      "bytes": 4934627,
+      "sha256": "09081666ffc599976c0b8b29caf2cf82212c0f05bed233c8f8ed53e4f6e1d356",
+      "url": "https://files.pythonhosted.org/packages/f4/e7/50e72301e32acb73a314e663c2014e1ddefc019d5f434ff14ec89861d664/pycryptodomex-3.24.1.tar.gz",
+      "license": "BSD, Public Domain",
+      "scope": "addendum"
+    },
+    {
+      "id": "pyinstaller",
+      "version": "6.22.0",
+      "filename": "pyinstaller-6.22.0.tar.gz",
+      "bytes": 4072247,
+      "sha256": "8b0166fff4583b374bbe7fa044bf03ddc33cab0f792a665807d96048e63f060e",
+      "url": "https://files.pythonhosted.org/packages/05/03/669d06735cf57d7e2e5dfc3c2e1643554b34c559eff21449c58172ca0335/pyinstaller-6.22.0.tar.gz",
+      "license": "See original source archive license",
+      "scope": "addendum"
+    },
+    {
+      "id": "pyinstaller-hooks-contrib",
+      "version": "2026.8",
+      "filename": "pyinstaller_hooks_contrib-2026.8.tar.gz",
+      "bytes": 176955,
+      "sha256": "4d825786ad7a9b7dbcc52d612748a34562fe273461bcfd88f4d549c594bbf8f9",
+      "url": "https://files.pythonhosted.org/packages/c9/3b/fab1a12a21bf9223af012e5dd002b7d4265683d21d9fabbd0ccb347316e4/pyinstaller_hooks_contrib-2026.8.tar.gz",
+      "license": "See original source archive license",
+      "scope": "addendum"
+    },
+    {
+      "id": "requests",
+      "version": "2.34.2",
+      "filename": "requests-2.34.2.tar.gz",
+      "bytes": 142856,
+      "sha256": "f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed",
+      "url": "https://files.pythonhosted.org/packages/ac/c3/e2a2b89f2d3e2179abd6d00ebd70bff6273f37fb3e0cc209f48b39d00cbf/requests-2.34.2.tar.gz",
+      "license": "Apache-2.0",
+      "scope": "addendum"
+    },
+    {
+      "id": "sqlite",
+      "version": "3.50.4",
+      "filename": "sqlite-autoconf-3500400.tar.gz",
+      "url": "https://www.sqlite.org/2025/sqlite-autoconf-3500400.tar.gz",
+      "sha256": "a3db587a1b92ee5ddac2f66b3edb41b26f9c867275782d46c3a088977d6a5b18",
+      "bytes": 3173050,
+      "license": "Public Domain",
+      "scope": "addendum"
+    },
+    {
+      "id": "typing-extensions",
+      "version": "4.16.0",
+      "filename": "typing_extensions-4.16.0.tar.gz",
+      "bytes": 113555,
+      "sha256": "dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5",
+      "url": "https://files.pythonhosted.org/packages/f6/cc/6253133b5bb138fc3306cebfbda2c520f545d36b5be2c7255cc528bb45d6/typing_extensions-4.16.0.tar.gz",
+      "license": "PSF-2.0",
+      "scope": "addendum"
+    },
+    {
+      "id": "urllib3",
+      "version": "2.8.0",
+      "filename": "urllib3-2.8.0.tar.gz",
+      "bytes": 458972,
+      "sha256": "63bf2ead4c879426ebf22ef2a781eeb4aa3b4ae798a0435506f8687fd5bb9b63",
+      "url": "https://files.pythonhosted.org/packages/e3/05/b17359e1cefb4f909b5e40b1b90a496d987258916dbbf88e842c729f510e/urllib3-2.8.0.tar.gz",
+      "license": "MIT",
+      "scope": "addendum"
+    },
+    {
+      "id": "websockets",
+      "version": "17.3",
+      "filename": "websockets-17.3.tar.gz",
+      "bytes": 188878,
+      "sha256": "1c7dd93a1c9f89297471493674b1fc1d9467cafd45374f2172213046bdb3a329",
+      "url": "https://files.pythonhosted.org/packages/30/4b/4692be6d5bf739ed049b3813901c42091f8c054df89d5c089343823dea0d/websockets-17.3.tar.gz",
+      "license": "BSD-3-Clause",
+      "scope": "addendum"
+    },
+    {
+      "id": "xz-liblzma",
+      "version": "5.2.3",
+      "filename": "xz-5.2.3.tar.gz",
+      "url": "https://tukaani.org/xz/xz-5.2.3.tar.gz",
+      "sha256": "71928b357d0a09a12a4b4c5fafca8c31c19b0e7d3b8ebb19622e96f26dbf28cb",
+      "bytes": 1490665,
+      "license": "Public Domain (liblzma); archive has tool-specific terms",
+      "scope": "addendum"
+    },
+    {
+      "id": "yt-dlp-build-source",
+      "version": "f264a6cbd1f630894da0f368df00f8aae50140e0",
+      "filename": "yt-dlp-f264a6cbd1f630894da0f368df00f8aae50140e0.tar.gz",
+      "url": "https://codeload.github.com/yt-dlp/yt-dlp/tar.gz/f264a6cbd1f630894da0f368df00f8aae50140e0",
+      "license": "Unlicense; dependency terms separately",
+      "scope": "addendum",
+      "bytes": 3085727,
+      "sha256": "958a811c7b0ffa187ff7a92051af28e8b87fa1febbb2a6239d24bfc917b55ad0"
+    },
+    {
+      "id": "yt-dlp-ejs",
+      "version": "0.8.0",
+      "filename": "yt_dlp_ejs-0.8.0.tar.gz",
+      "bytes": 96571,
+      "sha256": "d5fa1639f63b5c4af8d932495f60689d5370f1a095782c944f7f62a303eb104e",
+      "url": "https://files.pythonhosted.org/packages/d3/e6/cceb9530e8f4e5940f6f7822d90e9d94f1b85343329a16baaf47bbbb3de1/yt_dlp_ejs-0.8.0.tar.gz",
+      "license": "Unlicense AND MIT AND ISC",
+      "scope": "addendum"
+    },
+    {
+      "id": "yt-dlp-notices",
+      "version": "f264a6cbd1f630894da0f368df00f8aae50140e0",
+      "filename": "THIRD_PARTY_LICENSES.txt",
+      "url": "https://raw.githubusercontent.com/yt-dlp/yt-dlp/f264a6cbd1f630894da0f368df00f8aae50140e0/THIRD_PARTY_LICENSES.txt",
+      "scope": "addendum",
+      "license": "Original full third-party license texts",
+      "bytes": 243550,
+      "sha256": "472aefe951c7db35e1657c1d13fd337140511ed6f2b329205105ad441c5a02b7"
+    },
+    {
+      "id": "yt-dlp-release-source",
+      "version": "2026.10.26",
+      "filename": "yt-dlp-2026.10.26.tar.gz",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.tar.gz",
+      "scope": "addendum",
+      "license": "Unlicense; embedded ISC/MIT components",
+      "bytes": 6019106,
+      "sha256": "21f942d258d25cc4e60b4982a25c423460f0bebb835f38e6dfd1fcb140087f95"
+    },
+    {
+      "id": "zlib",
+      "version": "1.3.1",
+      "filename": "zlib-1.3.1.tar.gz",
+      "url": "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
+      "bytes": 1512791,
+      "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
+      "license": "Zlib",
+      "scope": "addendum"
+    },
+    {
+      "id": "zstd",
+      "version": "1.5.7",
+      "filename": "zstd-1.5.7.tar.gz",
+      "url": "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz",
+      "bytes": 2434947,
+      "sha256": "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3",
+      "license": "BSD-3-Clause OR GPL-2.0-only",
+      "scope": "addendum"
+    }
+  ],
+  "binaryInspection": {
+    "assetSHA256": "0f922c15ccc0b83eefa1c8bc9104e434318c4bf16e408e1ee93b7745a6efe0aa",
+    "assetBytes": 37466304,
+    "executed": false,
+    "python": "3.14.7",
+    "embeddedNoticeSHA256": "472aefe951c7db35e1657c1d13fd337140511ed6f2b329205105ad441c5a02b7",
+    "mutagen": "1.48.1",
+    "certifi": "2026.10.23",
+    "curl_cffi": "0.17.0",
+    "websockets": "17.3",
+    "openssl": "3.5.7",
+    "zstd": "1.5.7",
+    "curl-impersonate": "2.3.1",
+    "thirdPartyModulePresence": [
+      "Cryptodome",
+      "brotli",
+      "certifi",
+      "cffi",
+      "charset_normalizer",
+      "curl_cffi",
+      "idna",
+      "mutagen",
+      "pycparser",
+      "requests",
+      "typing_extensions",
+      "urllib3",
+      "websockets",
+      "yt_dlp_ejs"
+    ]
+  },
+  "provenance": {
+    "pythonPins": "yt-dlp pinned commit bundle/requirements/macos.txt and macos-curl_cffi.txt",
+    "nativeCurlPins": "curl-impersonate2.3.1 CMakeLists.txt exact URLs and SHA256",
+    "pythonNativePins": "CPython3.14.7 Mac/BuildScript/build-installer.py; libzstd1.5.7 confirmed in binary",
+    "javascriptPins": "yt-dlp-ejs0.8.0 package.json/package-lock.json",
+    "note": "Unmodified upstream source inputs. System libSystem/libbz2/libffi supplied by macOS are not redistributed source assets."
+  }
+}

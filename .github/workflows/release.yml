@@ -14,7 +14,7 @@ jobs:
   release:
     if: github.repository == 'wyzh0117/maviso'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     permissions:
       contents: write
       actions: read
@@ -41,14 +41,15 @@ jobs:
           gh api "repos/wyzh0117/maviso/actions/runs/$RUN_ID" > release-download/run.json
           gh run download "$RUN_ID" --repo wyzh0117/maviso --name maviso-macos26-arm64-verified --dir release-download/artifact
           node scripts/release-verify.mjs release/publish.json release-download/run.json release-download/artifact > release-download/verified.json
-      - name: Retain exact covered LibreOffice source alongside the binary
+      - name: Retain exact covered source alongside the binary
         run: |
           set -euo pipefail
           curl --fail --location --proto '=https' --proto-redir '=https' --max-time 600 --retry 1 -o release-download/libreoffice-26.8.1.1.tar.xz 'https://download.documentfoundation.org/libreoffice/src/26.8.1/libreoffice-26.8.1.1.tar.xz'
           printf '%s  %s\n' '296ba78e7ab0d381b94c3d6342f4ebb2320ee5097ca58781b9b744cab90b9785' 'release-download/libreoffice-26.8.1.1.tar.xz' | sha256sum -c -
+          bash scripts/release-runtime-sources.sh --addendum-only release-download
           cp release-download/artifact/dist/Maviso-macos26-arm64.zip release-download/
           cp release-download/artifact/artifacts/native-integration/results.json release-download/native-acceptance.json
-          (cd release-download;sha256sum Maviso-macos26-arm64.zip libreoffice-26.8.1.1.tar.xz native-acceptance.json > SHA256SUMS)
+          (cd release-download;sha256sum Maviso-macos26-arm64.zip libreoffice-26.8.1.1.tar.xz maviso-runtime-source-addendum.tar.gz native-acceptance.json > SHA256SUMS)
       - name: Publish new immutable tag and release; never overwrite an existing release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -58,4 +59,4 @@ jobs:
           SOURCE="$(node -p "require('./release-download/verified.json').sourceCommit")"
           # Creating a new ref is atomic; existing tags fail rather than being reused or moved.
           gh api --method POST repos/wyzh0117/maviso/git/refs -f "ref=refs/tags/$TAG" -f "sha=$SOURCE" > release-download/created-tag.json
-          gh release create "$TAG" --repo wyzh0117/maviso --verify-tag --title "Maviso $TAG" --notes-file docs/release-notes.md release-download/Maviso-macos26-arm64.zip release-download/SHA256SUMS release-download/native-acceptance.json release-download/libreoffice-26.8.1.1.tar.xz
+          gh release create "$TAG" --repo wyzh0117/maviso --verify-tag --title "Maviso $TAG" --notes-file docs/release-notes.md release-download/Maviso-macos26-arm64.zip release-download/SHA256SUMS release-download/native-acceptance.json release-download/libreoffice-26.8.1.1.tar.xz release-download/maviso-runtime-source-addendum.tar.gz

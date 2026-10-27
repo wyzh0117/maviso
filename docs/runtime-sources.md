@@ -1,0 +1,53 @@
+# Runtime source addendum
+
+This is an additive release-source package for the **already tested** Maviso runtime fingerprint `aaeced4378d3026b72535532c936be5eeb10947064f184354648df223ea6b1fd`. It does not modify or rebuild the app/runtime. Publish `maviso-runtime-source-addendum.tar.gz` and the separate `libreoffice-26.8.1.1.tar.xz` alongside the private binary release, with their checksums. A private delivery does not silently remove third-party source obligations.
+
+## Exact yt-dlp inventory and license boundary
+
+The original upstream [2026.10.26 README](https://github.com/yt-dlp/yt-dlp/tree/f264a6cbd1f630894da0f368df00f8aae50140e0#licensing) identifies its **combined standalone executable as GPL-3.0-or-later**, although yt-dlp's own code is Unlicense. The standalone executable is retained unmodified and independently invoked; this source inventory does not purport to relicense unrelated Maviso code.
+
+The actual `yt-dlp_macos` was downloaded and SHA-256 verified (`0f922c15ccc0b83eefa1c8bc9104e434318c4bf16e408e1ee93b7745a6efe0aa`). Its PyInstaller archive was parsed **without executing it**. `tests/runtime/inspect-ytdlp-archive.py` reproduces the inspection, refuses any other asset digest and reports embedded metadata/constants. The embedded full third-party notice digest matches the release's pinned notice (`472aefe951c7db35e1657c1d13fd337140511ed6f2b329205105ad441c5a02b7`).
+
+| Actual component | Exact version | Terms/source treatment |
+|---|---|---|
+| Mutagen | 1.48.1, confirmed code constants | GPL-2.0-or-later. Original complete sdist retained. |
+| Certifi | 2026.10.23, confirmed code constants | MPL-2.0. Original complete sdist including certificate data retained. |
+| CPython | 3.14.7, confirmed framework Info.plist | PSF-2.0 and embedded notices. Complete original source retained. |
+| PyInstaller build/bootloader | 6.22.0, pinned upstream build requirements | GPL-2.0-or-later **with bootloader embedding exception**; runtime hooks Apache-2.0. Original source and COPYING retained; no modified bootloader is asserted. |
+| yt-dlp-ejs | 0.8.0, exact upstream requirements | Unlicense; original TypeScript/build source retained, with Astring1.9.0 MIT and Meriyah6.1.4 ISC original sources. |
+| curl_cffi / curl-impersonate | 0.17.0 / 2.3.1, confirmed embedded metadata/strings | MIT; original sources plus exact native dependency sources and patches retained. |
+| OpenSSL / zstd | 3.5.7 / 1.5.7, confirmed embedded version strings | Apache-2.0 / BSD-3-Clause option. Original sources retained. |
+
+GNU Readline, libintl, libidn2 and libunistring entries in the generic upstream notice are explicitly **Linux-only**, not falsely identified as bundled macOS components. The macOS curl build also disables libidn2 by default. No Linux-only source packages are added merely because their license appears in the cross-platform notice.
+
+To avoid claiming the combined-work source is just Mutagen and Certifi, the manifest additionally retains exact source sdists for all observed bundled third-party Python module families, the pinned PyInstaller hooks, native curl's BoringSSL/nghttp2/ngtcp2/nghttp3/c-ares/zlib/Brotli sources, and CPython's statically incorporated SQLite/mpdecimal/liblzma sources. The original CPython and curl build scripts pin their source versions/checksums; their patches and configurations stay in the original archives. Python's dynamic `/usr/lib/libbz2.1.0.dylib`, `/usr/lib/libffi.dylib` and libSystem are operating-system libraries, not independently redistributed binaries. The full exact yt-dlp git archive retains the universal2 build workflow, hash-locked requirements, bundling scripts and license texts; the original release tar retains generated vendored solver assets as well.
+
+All exact filenames, byte lengths, HTTPS URLs and SHA-256 values are in `release/runtime-sources.json`, reproduced as `manifest.json` inside the addendum. PyPI sdists were checked against official version-specific PyPI JSON metadata; upstream curl native inputs were checked against its pinned CMake SHA-256 values. The artifact bytes were also downloaded and hash-verified locally. No downloaded source is executed during packaging. Source archives are retained intact, not extracted by the packaging script.
+
+## FFmpeg reconstruction
+
+The app already contains the original complete FFmpeg8.1.3 source, LGPL-2.1-or-later license, exact configure invocation, config.h/config.mak and build script. The addendum retains **both** Maviso's exact `scripts/runtime-ffmpeg.sh` and its `scripts/runtime-download.sh` checksum helper, plus the license checker, in their original relative layout. On a supported macOS ARM64 build machine with Xcode, the reproduction entry point is:
+
+```sh
+bash runtime-sources/maviso/scripts/runtime-ffmpeg.sh \
+  /path/to/ffmpeg-8.1.3-source.tar.xz /private/build-dir /private/output-dir
+```
+
+Create `/private/output-dir/bin` beforehand. Use the source archive from `Runtime/licenses/ffmpeg`; the script verifies its exact digest before extraction. Build paths/Xcode versions can differ, so byte-identical output is not promised. Original source modifications: none. Maviso's runtime wrappers remain in the user's private application repository and are not substitutes for upstream source.
+
+## Packaging and release integration
+
+```sh
+# All source inputs, including a reverified separate LO archive:
+bash scripts/release-runtime-sources.sh --all release-download
+
+# If the release workflow already fetches/verifies the exact LO core archive:
+bash scripts/release-runtime-sources.sh --addendum-only release-download
+
+# Validate the manifest only; no downloads:
+bash scripts/release-runtime-sources.sh --check
+```
+
+Existing input files are reverified rather than redownloaded; wrong bytes or symlinks fail closed. `--verify-only` and `--verify-addendum` check cached files without network access. The source tar includes an internal SHA256SUMS inventory; `SOURCE-ADDENDUM-SHA256SUMS` records its outer digest. The script compares the unchanged production runtime fingerprint before packaging build helpers. It never tags, publishes or changes repository visibility.
+
+**Remaining boundary:** this addendum concretely closes the identified yt-dlp macOS source/recipe gaps and the FFmpeg helper gap. LibreOffice remains the complete unmodified upstream bundle with notices plus its separately retained covered core source. The core archive alone is not a factual inventory of every LibreOffice external component's corresponding source; any wider redistribution/source-offer review must account for those notices, rather than claiming this yt-dlp addendum establishes all-LibreOffice legal clearance. Actual release upload and final-app acceptance are separate gates.

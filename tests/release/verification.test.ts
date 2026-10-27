@@ -13,3 +13,13 @@ test('rejects missing live acceptance, failed checks, leaked archive and undelet
 test('rejects foreign/untrusted workflow, mismatched run or mutable tag inputs',()=>{
  for(const change of [(x:Evidence)=>x.run.repository.private=false,(x:Evidence)=>x.run.repository.id=1,(x:Evidence)=>x.run.event='pull_request',(x:Evidence)=>x.run.path='.github/workflows/native.yml',(x:Evidence)=>x.run.head_sha='d'.repeat(40),(x:Evidence)=>x.run.id=124,(x:Evidence)=>x.run.conclusion='failure',(x:Evidence)=>x.manifest.tag='../main',(x:Evidence)=>x.manifest.sourceCommit='main']){const f=fixture();change(f);assert.throws(()=>verifyReleaseEvidence(f));}
 });
+
+test('release workflow retains verified source addendum beside exact tested binary before publishing',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const workflow=await readFile(new URL('../../.github/workflows/release.yml',import.meta.url),'utf8');
+ assert(workflow.includes('bash scripts/release-runtime-sources.sh --addendum-only release-download'));
+ const publish=workflow.split('gh release create')[1];
+ assert(publish.includes('release-download/maviso-runtime-source-addendum.tar.gz'));
+ assert(workflow.includes('sha256sum Maviso-macos26-arm64.zip libreoffice-26.8.1.1.tar.xz maviso-runtime-source-addendum.tar.gz native-acceptance.json > SHA256SUMS'));
+ assert(workflow.indexOf('--addendum-only')<workflow.indexOf('gh release create'));
+});
