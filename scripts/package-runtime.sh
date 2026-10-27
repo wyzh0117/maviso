@@ -48,6 +48,8 @@ cp runtime/artifacts.tsv "$OUT/evidence/inputs.tsv"
 cp runtime/THIRD_PARTY_NOTICES.md "$OUT/licenses/THIRD_PARTY_NOTICES.md"
 # Never modify the signed upstream LibreOffice contents. Its bundled licenses stay in their original locations.
 find "$OUT/LibreOffice.app" -iname '*license*' -o -iname '*notice*' > "$OUT/evidence/libreoffice-notices.txt"
+"$OUT/node/bin/node" scripts/runtime-fingerprint.mjs > "$OUT/evidence/packaging-source.sha256"
+"$OUT/node/bin/node" scripts/runtime-fingerprint.mjs --list > "$OUT/evidence/packaging-inputs.json"
 bash scripts/runtime-verify.sh "$OUT"
 "$OUT/node/bin/node" tests/runtime/mac-smoke.mjs "$OUT"
 du -sk "$OUT" > "$OUT/evidence/installed-kib.txt"

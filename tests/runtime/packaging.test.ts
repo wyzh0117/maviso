@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile,mkdtemp,writeFile,rm,symlink} from 'node:fs/promises';
+import {readFile,mkdtemp,writeFile,rm,symlink,mkdir,rename} from 'node:fs/promises';
 import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -46,4 +46,25 @@ test('FFmpeg license check accepts real wrapped LGPL output, rejects GPL and non
 test('synthetic sandbox preflight rejects non-Mac before compilation or policy experiments',{skip:process.platform==='darwin'},()=>{
  const p=spawnSync(process.execPath,['tests/runtime/mac-sandbox-preflight.mjs'],{cwd:root,encoding:'utf8'});
  assert.equal(p.status,78);assert.match(p.stderr,/macOS.*arm64/);
+});
+test('Keychain probe is restricted to one synthetic item and never prints its data',async()=>{
+ const text=await readFile(path.join(root,'tests/runtime/keychain-probe.c'),'utf8');
+ assert.match(text,/com\.maviso\.runtime-smoke\./);assert.match(text,/kSecAttrService/);assert.match(text,/kSecAttrAccount/);
+ assert.match(text,/kSecUseAuthenticationUIFail/);assert(!text.includes('kSecMatchLimitAll'));assert.match(text,/SecItemCopyMatching/);assert.match(text,/SecItemDelete/);
+ assert(!text.includes('CFShow('));assert(!text.includes('CFDataGetBytePtr(result)'));
+});
+test('production fingerprint is stable and changes with path or byte changes',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'maviso-fingerprint-'));
+ try{await Promise.all([mkdir(path.join(dir,'scripts')),mkdir(path.join(dir,'runtime'))]);
+ await writeFile(path.join(dir,'scripts/runtime-fingerprint.mjs'),await readFile(path.join(root,'scripts/runtime-fingerprint.mjs')));
+ await writeFile(path.join(dir,'scripts/package-runtime.sh'),'#!/bin/bash\n');await writeFile(path.join(dir,'runtime/policy.txt'),'deny');
+ const run=()=>spawnSync(process.execPath,['scripts/runtime-fingerprint.mjs'],{cwd:dir,encoding:'utf8'});
+ const a=run();assert.equal(a.status,0);assert.match(a.stdout.trim(),/^[a-f0-9]{64}$/);assert.equal(run().stdout,a.stdout);
+ await writeFile(path.join(dir,'runtime/policy.txt'),'allow');assert.notEqual(run().stdout,a.stdout);
+ await writeFile(path.join(dir,'runtime/policy.txt'),'deny');await rename(path.join(dir,'runtime/policy.txt'),path.join(dir,'runtime/renamed.txt'));assert.notEqual(run().stdout,a.stdout);
+ await symlink(path.join(dir,'runtime/renamed.txt'),path.join(dir,'runtime/link.txt'));assert.notEqual(run().status,0);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('dyld bootstrap reads the root directory only, never its whole subtree',async()=>{
+ const text=await readFile(path.join(root,'runtime/soffice.sb'),'utf8');assert(text.includes('(literal "/")'));assert(!text.includes('(subpath "/")'));
 });

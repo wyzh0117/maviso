@@ -25,6 +25,17 @@ try{
  const aliasDenied=JSON.parse(sandbox(d,probe,['denied',dataAlias,'/System/Volumes/Data'+path.join(base,'outside-write'),path.join(d,'allowed-write'),String(port)],probeOffice));
  assert(!aliasDenied.externalReadAllowed&&!aliasDenied.externalWriteAllowed&&!aliasDenied.networkAllowed);
  evidence.checks.sandbox={control,denied,dataVolumeAlias:aliasDenied};
+ // Real Keychain API positive/negative control; a missing bootstrap name is not evidence.
+ const keychainProbe=path.join(probeOffice,'maviso-keychain-probe'),service=`com.maviso.runtime-smoke.${path.basename(base)}`;
+ run('/usr/bin/xcrun',['clang','-O2',path.join(import.meta.dirname,'keychain-probe.c'),'-framework','Security','-framework','CoreFoundation','-o',keychainProbe]);
+ try{
+  const created=JSON.parse(run(keychainProbe,['create',service]));assert.equal(created.status,0);
+  const positive=JSON.parse(run(keychainProbe,['read',service]));assert.equal(positive.status,0);assert(positive.syntheticValueMatches);
+  const blocked=JSON.parse(sandbox(d,keychainProbe,['read',service],probeOffice));assert.notEqual(blocked.status,0);assert(!blocked.syntheticValueMatches);
+  evidence.checks.syntheticKeychain={positive,blocked};
+ }finally{
+  const deleted=JSON.parse(run(keychainProbe,['delete',service]));assert([0,-25300].includes(deleted.status));evidence.checks.syntheticKeychainCleanup=deleted.status;
+ }
  await copyFile(path.join(repo,'tests/fixtures/documents/complex.doc'),path.join(d,'input.doc'));
  const version=run(path.join(runtime,'bin/soffice'),[...flags(d),'--version'],{cwd:d});assert.match(version,/LibreOffice 26\.8\.1/);evidence.checks.libreofficeVersion=version.trim();
  run(path.join(runtime,'bin/soffice'),[...flags(d),'--convert-to','docx:Office Open XML Text','--outdir',path.join(d,'converted'),path.join(d,'input.doc')],{cwd:d});

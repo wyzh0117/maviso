@@ -7,7 +7,10 @@
 (allow signal (target self))
 (allow sysctl-read)
 (allow file-read-metadata)
+; macOS 26 dyld ignition opens the root directory itself. NOT its descendants.
+; Minimal literal confirmed by synthetic A/B run 40477100079.
 (allow file-read*
+ (literal "/")
  (subpath (param "OFFICE"))
  (subpath "/System/Library")
  (subpath "/usr/lib")
