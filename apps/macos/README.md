@@ -94,3 +94,11 @@ Original logo SHA-256: `ba5c8163092d5d3eb8865bb4437e14b9bd0497a0af4e38b030649eab
 - The full app contains the PDFKit CLI and all private worker/runtime resources. Upstream LibreOffice nested signatures are verified and preserved; the app is ad-hoc signed, not Developer ID signed or notarized.
 - Native global controls reside inside `NSGlassEffectView`, emitting `host.action`; `host.state` updates their state without giving web content arbitrary native controls. Relative original resources use scoped `files.openResource`, never an absolute-path bridge.
 - Dialogs cancel after nine minutes; worker RPC deadlines terminate the worker after fifteen minutes. Stateful JS promises wait for that authoritative native completion rather than reporting an early failure followed by a late save/import.
+
+### Full native acceptance
+
+Run `bash scripts/native-integration-test.sh --build-only` without any live credential. A separate trusted step runs `bash scripts/native-integration-test.sh --run-only` against the recorded, hash-checked executable. The default run makes no model API calls. Only the test executable recognizes `MAVISO_DEEPSEEK_TEST_KEY`; the product executable does not.
+
+When that optional environment secret is explicitly authorized, the harness uses a unique temporary Keychain service and the actual native secure input sheet. It initializes a private official-origin-only policy with a hard maximum of 16 actual HTTP calls including retries. Ordinary outputs are bounded to 256 tokens and the single image-guided planning request to 1024. Capabilities/chat/discovery use the actual UI; image-generation/cancellation/negative-model subtests use the same trusted page bridge with synthetic native-prepared media. No credential is placed in JavaScript, arguments, clipboard, ordinary logs or screenshots. The shell removes the secret from compiler, logger and fixture-server environments, and performs cleanup plus a literal artifact scan even on failure. Live results are a separate gate; skipped is not a live pass.
+
+The acceptance evidence records whether Microsoft PowerPoint is actually installed. LibreOffice/PDFKit preview success is not represented as Microsoft Office interoperability certification.

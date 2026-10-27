@@ -8,6 +8,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
     var controller:WorkspaceWindowController!
     var checks:[IntegrationCheck]=[],screenshots:[String]=[]
     var originalMode:CGDisplayMode?
+    var liveGate:[String:Any]=["status":"not_requested","reason":"No acceptance secret supplied; no live API requests made"]
     let arguments=CommandLine.arguments
     var resources:URL{URL(fileURLWithPath:argument("--resources") ?? "dist/Maviso.app/Contents/Resources")}
     var output:URL{URL(fileURLWithPath:argument("--output") ?? "artifacts/native-integration")}
@@ -30,12 +31,13 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
     func clickNative(_ view:NSView){guard let root=controller.window?.contentView else{return};click(view.convert(NSPoint(x:view.bounds.midX,y:view.bounds.midY),to:root))}
     func type(_ text:String,keyCode:UInt16=45){guard let window=controller.window else{return};for kind in [NSEvent.EventType.keyDown,.keyUp]{if let event=NSEvent.keyEvent(with:kind,location:.zero,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,characters:text,charactersIgnoringModifiers:text,isARepeat:false,keyCode:keyCode){window.sendEvent(event)}}}
     func clickElement(_ expression:String)async throws{
-        let raw=try await evaluate(controller.workspace,"JSON.stringify((()=>{const e=(\(expression));if(!e)throw Error('Missing UI element');const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})())") as? String ?? "{}"
+        let raw=try await evaluate(controller.workspace,"JSON.stringify((()=>{const e=(\(expression));if(!e)throw Error('Missing UI element');e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})())") as? String ?? "{}"
         let point=try JSONSerialization.jsonObject(with:Data(raw.utf8)) as! [String:Double],frame=controller.workspace.frame,z=controller.workspace.pageZoom
         click(NSPoint(x:frame.minX+(point["x"] ?? 0)*z,y:frame.minY+(point["y"] ?? 0)*z));await pause()
     }
     func nativeButton(_ id:String)throws->NSButton{guard let button=controller.glassHeader.glass.contentView?.subviews.compactMap({$0 as? NSButton}).first(where:{$0.identifier?.rawValue==id}) else{throw HostError.unavailable("Native button not found: "+id)};return button}
     func capture(_ name:String)async throws{
+        guard !secureSheetVisible() else{throw HostError.denied("Screenshot intentionally blocked while native credential sheet is visible")}
         await pause(500);guard let window=controller.window else{throw HostError.unavailable("Missing native window")}
         let size=window.contentView!.bounds.size,file=output.appendingPathComponent(name+"-\(Int(size.width))x\(Int(size.height)).png")
         let process=Process();process.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture");process.arguments=["-x","-o","-l",String(window.windowNumber),file.path];try process.run();process.waitUntilExit()
@@ -56,7 +58,11 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             try FileManager.default.createDirectory(at:output,withIntermediateDirectories:true)
             guard FileManager.default.fileExists(atPath:resources.appendingPathComponent("Workspace/index.html").path),!FileManager.default.fileExists(atPath:privateRoot.path) else{throw HostError.invalid("Require complete real app and a fresh synthetic session directory")}
             configureDisplay()
-            controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),applicationRoot:privateRoot,serviceResources:resources);controller.present();controller.window?.acceptsMouseMovedEvents=true
+            if let icon=NSImage(contentsOf:resources.appendingPathComponent("AppIcon.icns")){NSApp.applicationIconImage=icon;record("original logo app icon decodes",icon.size.width>0)}else{record("original logo app icon decodes",false)}
+            let secret=ProcessInfo.processInfo.environment["MAVISO_DEEPSEEK_TEST_KEY"],credentialService="app.maviso.integration."+UUID().uuidString
+            let acceptancePolicy:[String:Any]?=secret?.isEmpty==false ? ["maximumModelRequests":16,"allowedModelOrigin":"https://api.deepseek.com"]:nil
+            var service=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialService:credentialService,acceptancePolicy:acceptancePolicy)
+            controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:service);controller.present();controller.window?.acceptsMouseMovedEvents=true
             try await wait("full React workspace"){(try? await self.evaluate(self.controller.workspace,"document.body.innerText.includes('发现资料')")) as? Bool==true}
             _=try await evaluate(controller.workspace,"window.maviso.request('host.ready').then(x=>window.__nativeCapabilities=x);void 0")
             try await wait("actual bundled Node worker"){(try? await self.evaluate(self.controller.workspace,"window.__nativeCapabilities?.taskLauncher===true")) as? Bool==true}
@@ -142,11 +148,25 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             clickNative(try nativeButton("settings"));await pause()
             controller.window?.setContentSize(NSSize(width:1280,height:800));await pause(500)
             try await capture("full-workspace-resized")
-        }catch{record("integration runtime",false,error.localizedDescription);try? await capture("integration-failure-diagnostic")}
+            controller.shutdown();controller.close();await pause(300)
+            service=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialService:credentialService,acceptancePolicy:acceptancePolicy)
+            controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:service);controller.present();controller.window?.acceptsMouseMovedEvents=true
+            try await wait("explicit recovery offer after native restart"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('.recovery-banner')")) as? Bool==true}
+            try await clickElement("Array.from(document.querySelectorAll('.recovery-banner button')).find(e=>e.textContent==='恢复整理稿')")
+            try await wait("recovered actual unsaved edit"){(try? await self.evaluate(self.controller.workspace,"document.querySelector('[data-testid=document-editor]')?.textContent.includes('Recovery checkpoint after external edit')")) as? Bool==true}
+            record("native restart offers explicit recovery without overwriting original",(try String(contentsOf:saved,encoding:.utf8))==external)
+            clickNative(try nativeButton("primary"))
+            try await wait("recovery requires fresh save grant"){NSApp.windows.contains{$0 is NSSavePanel && $0.isVisible}}
+            NSApp.windows.compactMap{$0 as? NSSavePanel}.first(where:{$0.isVisible})?.cancel(nil);await pause(300)
+            record("recovery does not restore stale write authority",(try String(contentsOf:saved,encoding:.utf8))==external)
+            try await clickElement("document.querySelectorAll('.doc-section')[1].querySelector('input')")
+            try await capture("explicit-recovery-restored")
+            if let secret,!secret.isEmpty{liveGate=["status":"running","maximum":16];liveGate=try await runLiveModelGate(secret:secret,service:service,credentialService:credentialService)}
+        }catch{if liveGate["status"] as? String=="running"{liveGate["status"]="failed"};record("integration runtime",false,error.localizedDescription);try? await capture("integration-failure-diagnostic")}
         controller?.shutdown()
         if let originalMode{_=CGDisplaySetDisplayMode(CGMainDisplayID(),originalMode,nil)}
         let passed=checks.allSatisfy(\.passed)
-        let evidence:[String:Any]=["status":passed ? "passed":"failed","scope":"real full React workspace + bundled native worker and runtime; public synthetic inputs only","checks":checks.map{["name":$0.name,"passed":$0.passed,"detail":$0.detail] as [String:Any]},"screenshots":screenshots,"liveModelGate":["status":"not_requested","reason":"No live API request is made by the default integration run"],"os":ProcessInfo.processInfo.operatingSystemVersionString]
+        let evidence:[String:Any]=["status":passed ? "passed":"failed","scope":"real full React workspace + bundled native worker and runtime; public synthetic inputs only","checks":checks.map{["name":$0.name,"passed":$0.passed,"detail":$0.detail] as [String:Any]},"screenshots":screenshots,"liveModelGate":liveGate,"microsoftOffice":NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.microsoft.Powerpoint") == nil ? "not_available_on_runner; no Microsoft Office compatibility certification":"installed; separate Office-open verification required","os":ProcessInfo.processInfo.operatingSystemVersionString]
         if let data=try? JSONSerialization.data(withJSONObject:evidence,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("results.json"))}
         // Private recovery state is synthetic but not an intended evidence artifact.
         try? FileManager.default.removeItem(at:privateRoot)

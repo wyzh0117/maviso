@@ -14,6 +14,7 @@ CONFIGURATION="${CONFIGURATION:-debug}"
 swift build --package-path apps/macos --configuration "$CONFIGURATION"
 BIN="$(swift build --package-path apps/macos --configuration "$CONFIGURATION" --show-bin-path)"
 mkdir -p dist
+bash scripts/native-icon.sh apps/macos/Sources/MavisoNative/Resources/originalLogo.png "$ROOT/dist/AppIcon.icns"
 for EXECUTABLE in Maviso MavisoSelfTest; do
  NAME="$EXECUTABLE";PROOF=true
  if [[ "$EXECUTABLE" == Maviso ]];then
@@ -23,6 +24,8 @@ for EXECUTABLE in Maviso MavisoSelfTest; do
  # Recreate only this named build output: stale UI/runtime cannot survive a rebuild.
  rm -rf "$APP";mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Helpers"
  cp "$BIN/$EXECUTABLE" "$APP/Contents/MacOS/$EXECUTABLE"
+ cp dist/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+ shasum -a 256 apps/macos/Sources/MavisoNative/Resources/originalLogo.png > "$APP/Contents/Resources/original-logo.sha256"
  cp -R apps/macos/Sources/MavisoNative/Resources "$APP/Contents/Resources/NativeResources"
  cp "$BIN/MavisoRenderPDF" "$APP/Contents/Resources/Helpers/MavisoRenderPDF"
  codesign --force --sign - "$APP/Contents/Resources/Helpers/MavisoRenderPDF"
@@ -39,7 +42,7 @@ for EXECUTABLE in Maviso MavisoSelfTest; do
   codesign --verify --deep --strict "$APP/Contents/Resources/Runtime/LibreOffice.app"
  fi
  cat > "$APP/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>$EXECUTABLE</string><key>CFBundleIdentifier</key><string>app.maviso.$NAME</string><key>CFBundleName</key><string>$NAME</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>0.1.0</string><key>CFBundleVersion</key><string>1</string><key>LSMinimumSystemVersion</key><string>26.0</string><key>NSHighResolutionCapable</key><true/><key>MavisoProofOnly</key><$PROOF/><key>NSPrincipalClass</key><string>NSApplication</string></dict></plist>
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>$EXECUTABLE</string><key>CFBundleIdentifier</key><string>app.maviso.$NAME</string><key>CFBundleName</key><string>$NAME</string><key>CFBundleIconFile</key><string>AppIcon.icns</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>0.1.0</string><key>CFBundleVersion</key><string>1</string><key>LSMinimumSystemVersion</key><string>26.0</string><key>NSHighResolutionCapable</key><true/><key>MavisoProofOnly</key><$PROOF/><key>NSPrincipalClass</key><string>NSApplication</string></dict></plist>
 PLIST
  { sw_vers;uname -m;xcodebuild -version;xcrun --sdk macosx --show-sdk-version;swift --version; } > "$APP/Contents/Resources/build-toolchain.txt"
  codesign --force --sign - "$APP"

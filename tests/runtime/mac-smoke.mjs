@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';import path from 'node:path';import {pathToFileURL} from 'node:url';
 import {mkdtemp,mkdir,writeFile,readFile,copyFile,rm,stat,realpath} from 'node:fs/promises';
 import { describeProcessResult } from './process-result.ts';
-import {spawnSync} from 'node:child_process';import net from 'node:net';import {tmpdir} from 'node:os';
+import {spawnSync} from 'node:child_process';import net from 'node:net';import {tmpdir,homedir} from 'node:os';
 if(process.platform!=='darwin'||process.arch!=='arm64')throw new Error('Mac runtime smoke requires real macOS arm64');
 const runtime=await realpath(process.argv[2]),repo=path.resolve(import.meta.dirname,'../..');
 const base=await realpath(await mkdtemp(path.join(tmpdir(),'maviso-runtime-smoke-')));const evidence={architecture:process.arch,platform:process.platform,checks:{}};
@@ -11,7 +11,7 @@ function run(bin,args,options={}){const r=spawnSync(bin,args,{encoding:'utf8',ti
 async function job(kind='import'){const d=await mkdtemp(path.join(base,`.maviso-${kind}-`));for(const sub of ['profile/user','converted','preview'])await mkdir(path.join(d,sub),{recursive:true,mode:0o700});return d;}
 function flags(d){return [`-env:UserInstallation=${pathToFileURL(path.join(d,'profile')).href}`,'--headless','--nologo','--nodefault','--norestore'];}
 const office=path.join(runtime,'LibreOffice.app');
-const sandbox=(d,bin,args,officeRoot=office)=>run('/usr/bin/sandbox-exec',['-D',`JOB=${d}`,'-D',`OFFICE=${officeRoot}`,'-f',path.join(runtime,'policy','soffice.sb'),bin,...args],{cwd:d,env:{PATH:'/usr/bin:/bin',HOME:d,TMPDIR:d,LANG:'en_US.UTF-8',SAL_USE_VCLPLUGIN:'svp',SAL_DISABLE_OPENCL:'1'}});
+const sandbox=(d,bin,args,officeRoot=office,extra={})=>run('/usr/bin/sandbox-exec',['-D',`JOB=${d}`,'-D',`OFFICE=${officeRoot}`,'-f',path.join(runtime,'policy','soffice.sb'),bin,...args],{cwd:d,env:{PATH:'/usr/bin:/bin',HOME:d,TMPDIR:d,LANG:'en_US.UTF-8',SAL_USE_VCLPLUGIN:'svp',SAL_DISABLE_OPENCL:'1'},...extra});
 try{
  const d=await job();const external=path.join(base,'external-sentinel.txt');await writeFile(external,'synthetic outside-job secret');
  const probeOffice=path.join(base,'probe-office');await mkdir(probeOffice);const probe=path.join(probeOffice,'maviso-runtime-probe');
@@ -28,13 +28,14 @@ try{
  // Real Keychain API positive/negative control; a missing bootstrap name is not evidence.
  const keychainProbe=path.join(probeOffice,'maviso-keychain-probe'),service=`com.maviso.runtime-smoke.${path.basename(base)}`;
  run('/usr/bin/xcrun',['clang','-O2',path.join(import.meta.dirname,'keychain-probe.c'),'-framework','Security','-framework','CoreFoundation','-o',keychainProbe]);
+ const keychainOptions={timeout:10000,env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:homedir(),TMPDIR:d,LANG:'en_US.UTF-8'}};
  try{
-  const created=JSON.parse(run(keychainProbe,['create',service]));assert.equal(created.status,0);
-  const positive=JSON.parse(run(keychainProbe,['read',service]));assert.equal(positive.status,0);assert(positive.syntheticValueMatches);
-  const blocked=JSON.parse(sandbox(d,keychainProbe,['read',service],probeOffice));assert.notEqual(blocked.status,0);assert(!blocked.syntheticValueMatches);
+  const created=JSON.parse(run(keychainProbe,['create',service],keychainOptions));assert.equal(created.status,0);
+  const positive=JSON.parse(run(keychainProbe,['read',service],keychainOptions));assert.equal(positive.status,0);assert(positive.syntheticValueMatches);
+  const blocked=JSON.parse(sandbox(d,keychainProbe,['read',service],probeOffice,keychainOptions));assert.notEqual(blocked.status,0);assert(!blocked.syntheticValueMatches);
   evidence.checks.syntheticKeychain={positive,blocked};
  }finally{
-  const deleted=JSON.parse(run(keychainProbe,['delete',service]));assert([0,-25300].includes(deleted.status));evidence.checks.syntheticKeychainCleanup=deleted.status;
+  const deleted=JSON.parse(run(keychainProbe,['delete',service],keychainOptions));assert([0,-25300].includes(deleted.status));evidence.checks.syntheticKeychainCleanup=deleted.status;
  }
  await copyFile(path.join(repo,'tests/fixtures/documents/complex.doc'),path.join(d,'input.doc'));
  const version=run(path.join(runtime,'bin/soffice'),[...flags(d),'--version'],{cwd:d});assert.match(version,/LibreOffice 26\.8\.1/);evidence.checks.libreofficeVersion=version.trim();

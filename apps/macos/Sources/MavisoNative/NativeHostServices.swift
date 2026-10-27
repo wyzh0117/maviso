@@ -7,14 +7,16 @@ import CryptoKit
     public let assets:DocumentAssetRegistry
     public let grants=FileGrantRegistry()
     public let worker=WorkerConnection()
-    private let dataRoot:URL,resources:URL,models:PublicModelStore,vault=KeychainVault()
+    private let dataRoot:URL,resources:URL,models:PublicModelStore,vault:KeychainVault
+    private let acceptancePolicy:[String:Any]?
     private var initialization:Task<[String:Any],Error>?
     private var saveTargets:[String:(url:URL,hash:String?)]=[:]
     private var panelBusy=false
     public var runtimeAvailable:Bool{
         FileManager.default.isExecutableFile(atPath:resources.appendingPathComponent("Runtime/node/bin/node").path) && FileManager.default.fileExists(atPath:resources.appendingPathComponent("Worker/worker.cjs").path)
     }
-    public init(applicationRoot:URL?=nil,resourceRoot:URL?=nil)throws{
+    public init(applicationRoot:URL?=nil,resourceRoot:URL?=nil,credentialService:String="app.maviso.model-credentials",acceptancePolicy:[String:Any]?=nil)throws{
+        self.acceptancePolicy=acceptancePolicy;vault=KeychainVault(service:credentialService)
         let root=try applicationRoot ?? FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true).appendingPathComponent("Maviso",isDirectory:true)
         dataRoot=root.appendingPathComponent("Documents",isDirectory:true);resources=resourceRoot ?? Bundle.main.resourceURL!
         try FileManager.default.createDirectory(at:dataRoot,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
@@ -28,7 +30,8 @@ import CryptoKit
             let runtime=resources.appendingPathComponent("Runtime")
             try worker.launch(node:runtime.appendingPathComponent("node/bin/node"),script:resources.appendingPathComponent("Worker/worker.cjs"))
             let tools:[String:String]=["nodePath":runtime.appendingPathComponent("node/bin/node").path,"sofficePath":runtime.appendingPathComponent("bin/soffice").path,"ffmpegPath":runtime.appendingPathComponent("bin/ffmpeg").path,"ffprobePath":runtime.appendingPathComponent("bin/ffprobe").path,"ytDlpPath":runtime.appendingPathComponent("bin/yt-dlp").path,"pdfRendererPath":resources.appendingPathComponent("Helpers/MavisoRenderPDF").path]
-            guard let result=try await worker.request("initialize",params:["dataRoot":dataRoot.path,"tools":tools]) as? [String:Any] else{throw HostError.invalid("本地任务初始化响应无效")};return result
+            var params:[String:Any]=["dataRoot":dataRoot.path,"tools":tools];if let acceptancePolicy{params["acceptancePolicy"]=acceptancePolicy}
+            guard let result=try await worker.request("initialize",params:params) as? [String:Any] else{throw HostError.invalid("本地任务初始化响应无效")};return result
         }
         initialization=task
         do{return try await task.value}catch{initialization=nil;worker.stop();throw error}

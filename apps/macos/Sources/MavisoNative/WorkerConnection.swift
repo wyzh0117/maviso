@@ -51,7 +51,7 @@ public struct WorkerFailure:Error,LocalizedError {
                 timers.removeValue(forKey:id)?.cancel()
                 if let error=object["error"] as? [String:Any]{callback.resume(throwing:WorkerFailure(code:error["code"] as? String ?? "worker_error",message:error["message"] as? String ?? "本地任务失败"))}
                 else if let result=object["result"]{callback.resume(returning:result)}else{callback.resume(returning:NSNull())}
-            }else if let type=object["type"] as? String,["job.updated","job.delta","worker.error"].contains(type),let payload=object["payload"] as? [String:Any]{onEvent?(type,payload)}
+            }else if let type=object["type"] as? String,["job.updated","job.delta","worker.error","acceptance.http"].contains(type),let payload=object["payload"] as? [String:Any]{onEvent?(type,payload)}
         }}catch{stop()}
     }
     public func stop(){
