@@ -47,7 +47,10 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
         cg.location=CGPoint(x:screenPoint.x,y:CGDisplayBounds(CGMainDisplayID()).height-screenPoint.y)
         cg.setIntegerValueField(.mouseEventWindowUnderMousePointer,value:Int64(window.windowNumber))
         cg.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent,value:Int64(window.windowNumber))
-        if let event=NSEvent(cgEvent:cg){target.scrollWheel(with:event)}
+        if let event=NSEvent(cgEvent:cg){
+            print("Wheel native root=\(point) screen=\(screenPoint) locationInWindow=\(event.locationInWindow) eventWindow=\(event.windowNumber) desiredWindow=\(window.windowNumber) delta=\(event.scrollingDeltaY) target=\(target)")
+            target.scrollWheel(with:event)
+        }
         return target
     }
     func verifyOverlay(_ name:String) async throws {
@@ -135,6 +138,9 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
             let afterReturn=try await evaluate(editor,"JSON.stringify({focused:document.hasFocus(),active:document.activeElement.id,inputs:window.__inputEvents,title:document.querySelector('#title').textContent,returnInBody:document.body.textContent.includes('RETURN-EDIT')})") as? String ?? "unknown"
             record("editing resumes after browser focus",resumed,"before=\(beforeReturn); after=\(afterReturn)")
             _=try await evaluate(controller.browser.webView,"window.scrollTo(0,0)")
+            let wheelObserver="window.__wheelEvents=[];document.addEventListener('wheel',e=>window.__wheelEvents.push({x:e.clientX,y:e.clientY,dy:e.deltaY,target:e.target.id||e.target.tagName}),{passive:true});void 0;"
+            _=try await evaluate(editor,wheelObserver)
+            _=try await evaluate(controller.browser.webView,wheelObserver)
             let editorPoint=NSPoint(x:editor.frame.minX+350,y:editor.frame.minY+240)
             let editorTarget=nativeScroll(at:editorPoint,delta:-180)
             record("editor hit-test reaches trusted webview",editorTarget?.isDescendant(of:editor)==true)
@@ -147,6 +153,9 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
             await pause(500)
             let browserScroll=(try await evaluate(controller.browser.webView,"window.scrollY")) as? Double ?? 0
             let editorAfter=(try await evaluate(editor,"document.querySelector('#editor-scroll').scrollTop")) as? Double ?? -1
+            let wheelState=try await evaluate(editor,"JSON.stringify({events:window.__wheelEvents,scrollTop:document.querySelector('#editor-scroll').scrollTop,client:document.querySelector('#editor-scroll').clientHeight,height:document.querySelector('#editor-scroll').scrollHeight,selection:window.getSelection()?.rangeCount})") as? String ?? "unknown"
+            let browserWheelState=try await evaluate(controller.browser.webView,"JSON.stringify(window.__wheelEvents)") as? String ?? "unknown"
+            print("Wheel DOM editor=\(wheelState), browser=\(browserWheelState)")
             record("native wheel routing is independent",editorScroll>100 && untouchedBrowser==0 && browserScroll>100 && abs(editorAfter-editorScroll)<2,"editor=\(editorScroll), browserBefore=\(untouchedBrowser), browser=\(browserScroll), editorAfter=\(editorAfter)")
             _=try await evaluate(editor,"document.querySelector('#editor-scroll').scrollTop=0")
             _=try await evaluate(controller.browser.webView,"window.scrollTo(0,0)")
