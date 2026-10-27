@@ -10,7 +10,7 @@ async function safePath(target:string,job:string,directory:boolean):Promise<void
 }
 export async function validateInvocation(cwd:string,args:string[]):Promise<{job:string;args:string[]}>{
  const job=await realpath(cwd),s=await lstat(job);
- if(!/^\.maviso-import-[A-Za-z0-9_-]+$/.test(path.basename(job))||!s.isDirectory()||s.uid!==process.getuid?.()||(s.mode&0o077)!==0)throw new Error('Converter requires an owned private import job (0700)');
+ if(!/^\.maviso-(?:import|generation)-[A-Za-z0-9_-]+$/.test(path.basename(job))||!s.isDirectory()||s.uid!==process.getuid?.()||(s.mode&0o077)!==0)throw new Error('Converter requires an owned private converter job (0700)');
  if(args.length!==6&&args.length!==10)throw new Error('Unsupported converter invocation');
  const expected=['--headless','--nologo','--nodefault','--norestore'];
  if(!args[0].startsWith('-env:UserInstallation=')||expected.some((v,i)=>args[i+1]!==v))throw new Error('Unsafe converter flags');
@@ -19,9 +19,14 @@ export async function validateInvocation(cwd:string,args:string[]):Promise<{job:
  await safePath(profile,job,true);
  const normalized=[`-env:UserInstallation=${pathToFileURL(profile).href}`,...expected];
  if(args.length===6){if(args[5]!=='--version')throw new Error('Unsupported converter mode');return{job,args:[...normalized,'--version']};}
- if(args[5]!=='--convert-to'||!['docx:Office Open XML Text','pdf:writer_pdf_Export'].includes(args[6])||args[7]!=='--outdir')throw new Error('Unsupported conversion format');
+ if(args[5]!=='--convert-to'||args[7]!=='--outdir')throw new Error('Unsupported conversion format');
  const out=args[8],input=args[9];
- if(![path.join(job,'converted'),path.join(job,'preview')].includes(out)||input!==path.join(job,'input.doc'))throw new Error('Only job input/output paths are allowed');
+ if(path.basename(job).startsWith('.maviso-import-')){
+  if(!['docx:Office Open XML Text','pdf:writer_pdf_Export'].includes(args[6])||![path.join(job,'converted'),path.join(job,'preview')].includes(out)||input!==path.join(job,'input.doc'))throw new Error('Only import job input/output paths and formats are allowed');
+ }else{
+  const formats:Record<string,string>={'document.pptx':'pdf:impress_pdf_Export','document.docx':'pdf:writer_pdf_Export','document.html':'pdf:writer_pdf_Export'};
+  if(path.dirname(input)!==job||formats[path.basename(input)]!==args[6]||out!==path.join(job,'preview'))throw new Error('Only fixed generation documents and matching PDF filters are allowed');
+ }
  await safePath(out,job,true);await safePath(input,job,false);
  return{job,args:[...normalized,...args.slice(5)]};
 }

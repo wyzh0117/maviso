@@ -12,3 +12,14 @@ test('converter arguments are confined to private job with no arbitrary switches
  await rm(path.join(job,'profile'),{recursive:true});await symlink(base,path.join(job,'profile'));await assert.rejects(validateInvocation(job,[...args,'--version']));
  }finally{await rm(base,{recursive:true,force:true});}
 });
+test('generation only permits fixed document names and matching PDF export filters',async()=>{
+ const {validateInvocation}=await import(pathToFileURL(policy).href);const base=await mkdtemp(path.join(tmpdir(),'maviso-policy-'));const job=path.join(base,'.maviso-generation-safe');
+ try{await mkdir(job,{mode:0o700});await mkdir(path.join(job,'profile'));await mkdir(path.join(job,'preview'));for(const ext of ['pptx','docx','html'])await writeFile(path.join(job,'document.'+ext),'known');
+ const args=[`-env:UserInstallation=${pathToFileURL(path.join(job,'profile')).href}`,'--headless','--nologo','--nodefault','--norestore'];
+ assert.equal((await validateInvocation(job,[...args,'--version'])).job,job);
+ for(const ext of ['pptx','docx','html'])assert.equal((await validateInvocation(job,[...args,'--convert-to',ext==='pptx'?'pdf:impress_pdf_Export':'pdf:writer_pdf_Export','--outdir',path.join(job,'preview'),path.join(job,'document.'+ext)])).job,job);
+ await assert.rejects(validateInvocation(job,[...args,'--convert-to','pdf:writer_pdf_Export','--outdir',path.join(job,'preview'),path.join(job,'document.pptx')]));
+ await assert.rejects(validateInvocation(job,[...args,'--convert-to','docx:Office Open XML Text','--outdir',path.join(job,'preview'),path.join(job,'document.docx')]));
+ await assert.rejects(validateInvocation(job,[...args,'--convert-to','pdf:writer_pdf_Export','--outdir',path.join(job,'preview'),path.join(job,'other.html')]));
+ }finally{await rm(base,{recursive:true,force:true});}
+});

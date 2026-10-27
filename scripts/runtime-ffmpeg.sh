@@ -15,7 +15,11 @@ CONFIG=(--prefix="$BUILD/ffmpeg-install" --arch=arm64 --target-os=darwin
  --disable-ffplay --disable-network --enable-pthreads --enable-videotoolbox
  --enable-audiotoolbox --enable-zlib --enable-bzlib)
 printf '%q ' ./configure "${CONFIG[@]}" > "$OUT/evidence/ffmpeg-configure-command.txt"; printf '\n' >> "$OUT/evidence/ffmpeg-configure-command.txt"
-./configure "${CONFIG[@]}" 2>&1 | tee "$OUT/evidence/ffmpeg-configure.log"
+if ! ./configure "${CONFIG[@]}" 2>&1 | tee "$OUT/evidence/ffmpeg-configure.log"; then
+ [[ ! -f ffbuild/config.log ]] || { cp ffbuild/config.log "$OUT/evidence/ffmpeg-config.log"; cat ffbuild/config.log >&2; }
+ exit 1
+fi
+cp ffbuild/config.log "$OUT/evidence/ffmpeg-config.log"
 make -j "$(sysctl -n hw.logicalcpu)" ffmpeg ffprobe 2>&1 | tee "$OUT/evidence/ffmpeg-build.log"
 cp ffmpeg ffprobe "$OUT/bin/"
 for BIN in ffmpeg ffprobe; do codesign --force --sign - "$OUT/bin/$BIN"; done

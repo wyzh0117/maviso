@@ -32,4 +32,5 @@ jobs:
           path: |
             dist/runtime-macos-arm64.tar.gz
             dist/runtime/evidence/
+            dist/runtime-diagnostics/
           if-no-files-found: warn
