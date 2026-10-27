@@ -1,0 +1,15 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {verifyReleaseEvidence} from '../../scripts/release-verify.mjs';
+const sha='a'.repeat(40),digest='b'.repeat(64);
+function fixture(){return {manifest:{tag:'v0.1.0',sourceCommit:sha,acceptanceRunId:123,archiveSHA256:digest},run:{id:123,status:'completed',conclusion:'success',head_sha:sha,head_branch:'native-proof',path:'.github/workflows/application.yml',event:'push',repository:{id:1435368889,full_name:'wyzh0117/maviso',private:true}},results:{status:'passed',checks:[{name:'native UI',passed:true}],screenshots:['1','2','3','4','5'],liveModelGate:{status:'passed',maximum:16,http:[{count:1,maximum:16,method:'POST',path:'/chat/completions'}]}},literalScan:'passed',keychainCleanup:'true',actualArchiveSHA256:digest};}
+type Evidence=ReturnType<typeof fixture>;
+test('releases only exact tested private-repo commit and scanned live acceptance archive',()=>{
+ assert.deepEqual(verifyReleaseEvidence(fixture()),{tag:'v0.1.0',sourceCommit:sha,acceptanceRunId:123,archiveSHA256:digest});
+});
+test('rejects missing live acceptance, failed checks, leaked archive and undeleted key',()=>{
+ for(const change of [(x:Evidence)=>x.results.liveModelGate.status='not_requested',(x:Evidence)=>x.results.checks[0].passed=false,(x:Evidence)=>x.literalScan='failed',(x:Evidence)=>x.keychainCleanup='false',(x:Evidence)=>x.actualArchiveSHA256='c'.repeat(64),(x:Evidence)=>x.results.screenshots=[],(x:Evidence)=>x.results.liveModelGate.http=[{count:17,maximum:16,method:'POST',path:'/chat/completions'}]]){const f=fixture();change(f);assert.throws(()=>verifyReleaseEvidence(f));}
+});
+test('rejects foreign/untrusted workflow, mismatched run or mutable tag inputs',()=>{
+ for(const change of [(x:Evidence)=>x.run.repository.private=false,(x:Evidence)=>x.run.repository.id=1,(x:Evidence)=>x.run.event='pull_request',(x:Evidence)=>x.run.path='.github/workflows/native.yml',(x:Evidence)=>x.run.head_sha='d'.repeat(40),(x:Evidence)=>x.run.id=124,(x:Evidence)=>x.run.conclusion='failure',(x:Evidence)=>x.manifest.tag='../main',(x:Evidence)=>x.manifest.sourceCommit='main']){const f=fixture();change(f);assert.throws(()=>verifyReleaseEvidence(f));}
+});

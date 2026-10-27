@@ -5,6 +5,7 @@ set -euo pipefail
 NATIVE_SECRET="${MAVISO_DEEPSEEK_TEST_KEY:-}"
 unset MAVISO_DEEPSEEK_TEST_KEY
 if [[ "$(uname -s)" != Darwin ]];then echo 'Full native integration requires macOS 26+; no native product test was run.' >&2;exit 78;fi
+if [[ "${NATIVE_LIVE_REQUIRED:-0}" == 1 && -z "$NATIVE_SECRET" ]];then echo 'Required live acceptance secret is absent; a skipped live gate cannot pass.' >&2;exit 65;fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)";cd "$ROOT"
 MODE="${1:---all}"
 [[ "$MODE" == --all || "$MODE" == --build-only || "$MODE" == --run-only ]] || { echo 'Usage: native-integration-test.sh [--build-only|--run-only]' >&2;exit 64; }
@@ -38,16 +39,42 @@ cleanup(){
  fi
  # The only additional recipient of the env key is this explicitly secret-aware
  # literal scanner. Matching artifacts are deleted; neither key nor matching bytes print.
- if ! MAVISO_DEEPSEEK_TEST_KEY="$NATIVE_SECRET" python3 - "$OUT" <<'PY'
-import os,pathlib,sys
+ if ! MAVISO_DEEPSEEK_TEST_KEY="$NATIVE_SECRET" python3 - "$OUT" "$ROOT" <<'PY'
+import json,os,pathlib,sys,zipfile
 secret=os.environ.get('MAVISO_DEEPSEEK_TEST_KEY','').encode()
-root=pathlib.Path(sys.argv[1]);leaked=False
+out=pathlib.Path(sys.argv[1]);root=pathlib.Path(sys.argv[2]);leaked=False;scan_failed=False
+scopes=[out]+[root/name for name in ['apps','packages','workers','scripts','tests','docs','runtime','dist/workspace','dist/worker','dist/Maviso.app','dist/Maviso-macos26-arm64.zip']]
+def contains(stream):
+    tail=b''
+    while True:
+        chunk=stream.read(1024*1024)
+        if not chunk:return False
+        data=tail+chunk
+        if secret in data:return True
+        tail=data[-max(0,len(secret)-1):]
 if secret:
-    for file in root.rglob('*'):
-        if file.is_file() and secret in file.read_bytes():
-            file.unlink();leaked=True
-(root/'secret-literal-scan.txt').write_text('failed; matching artifacts removed\n' if leaked else ('passed\n' if secret else 'not_requested\n'))
-if leaked:sys.exit('Acceptance artifact scan failed; matching files removed without disclosing content.')
+    seen=set()
+    for scope in scopes:
+        files=scope.rglob('*') if scope.is_dir() else [scope]
+        for file in files:
+            if not file.is_file() or file.is_symlink() or file in seen:continue
+            seen.add(file)
+            try:
+                with file.open('rb') as stream:found=contains(stream)
+                if file.suffix.lower()=='.zip' and not found:
+                    with zipfile.ZipFile(file) as archive:
+                        for item in archive.infolist():
+                            if not item.is_dir():
+                                with archive.open(item) as stream:
+                                    if contains(stream):found=True;break
+                if found:
+                    leaked=True
+                    if file.is_relative_to(out) or file.is_relative_to(root/'dist'):file.unlink()
+            except Exception:scan_failed=True
+safe=not leaked and not scan_failed
+(out/'secret-literal-scan.txt').write_text(('passed' if secret else 'not_requested')+'\n' if safe else 'failed; release blocked; matching artifacts removed\n')
+(out/'artifact-upload-safe.json').write_text(json.dumps({'safe':safe,'literalScan':'passed' if secret and safe else 'not_requested' if safe else 'failed','scopes':['evidence','source','app bundle','ZIP entries']})+'\n')
+if not safe:sys.exit('Acceptance artifact scan failed; release blocked without disclosing matching content.')
 PY
  then status=1;fi
  NATIVE_SECRET='';trap - EXIT;exit "$status"
@@ -64,4 +91,5 @@ result=json.load(open(sys.argv[1]))
 assert result['status']=='passed',result
 assert all(check['passed'] for check in result['checks']),result
 assert len(result['screenshots'])>=5,result
+if __import__('os').environ.get('NATIVE_LIVE_REQUIRED')=='1':assert result.get('liveModelGate',{}).get('status')=='passed','Required live acceptance did not pass'
 PY

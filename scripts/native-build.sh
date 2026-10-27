@@ -50,5 +50,6 @@ PLIST
  # Archives preserve executable modes; raw Actions artifact uploads do not.
  rm -f "dist/$NAME-macos26-arm64.zip"
  ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/$NAME-macos26-arm64.zip"
+ shasum -a 256 "dist/$NAME-macos26-arm64.zip" > "dist/$NAME-macos26-arm64.zip.sha256"
 done
 echo "Built $MODE macOS application archive (local ad-hoc signature; not notarized)."
