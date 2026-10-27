@@ -126,12 +126,48 @@ extension IntegrationVerifier {
         for root in directories{if let data=try? Data(contentsOf:root.appendingPathComponent("recovery-state.json")),let record=try? JSONSerialization.jsonObject(with:data) as? [String:Any],let snapshot=record["snapshot"] as? [String:Any]{return(root,snapshot)}}
         return nil
     }
+    func installImportImageDiagnostics()async{
+        _=try? await evaluate(controller.workspace,"""
+        window.__importImageEvents=[];
+        const remember=value=>{window.__importImageEvents.push(value);if(window.__importImageEvents.length>50)window.__importImageEvents.shift()};
+        document.addEventListener('securitypolicyviolation',e=>remember({type:'csp',directive:e.effectiveDirective,blockedURI:e.blockedURI,disposition:e.disposition}));
+        for(const type of ['load','error'])document.addEventListener(type,e=>{if(e.target instanceof HTMLImageElement)remember({type,src:e.target.getAttribute('src'),currentSrc:e.target.currentSrc,local:e.target.getAttribute('data-local-src'),inline:!!e.target.closest('[data-testid=document-editor]'),width:e.target.naturalWidth})},true);
+        void 0
+        """)
+    }
+    func saveImportImageDiagnostics(_ file:URL,session:(root:URL,snapshot:[String:Any]),phase:String)async{
+        // Public synthetic import fixtures only. Never inspect model credentials,
+        // environment, other sessions, or arbitrary paths during diagnostics.
+        var result:[String:Any]=["fixture":file.lastPathComponent,"phase":phase,"snapshotID":session.snapshot["id"] as? String ?? "unknown"]
+        let script="""
+        JSON.stringify({baseURI:document.baseURI,images:Array.from(document.querySelectorAll('img')).slice(0,30).map(i=>({src:i.getAttribute('src'),currentSrc:i.currentSrc,resolvedSrc:i.src,local:i.getAttribute('data-local-src'),complete:i.complete,naturalWidth:i.naturalWidth,naturalHeight:i.naturalHeight,inline:!!i.closest('[data-testid=document-editor]'),tableClass:i.closest('table')?.className??null,editable:i.closest('.editable')?.getAttribute('aria-label')??null})),events:window.__importImageEvents??[],resources:performance.getEntriesByType('resource').filter(r=>/maviso-file:|\\.png/.test(r.name)).slice(-30).map(r=>({name:r.name,initiatorType:r.initiatorType,duration:r.duration,transferSize:r.transferSize}))})
+        """
+        if let json=(try? await evaluate(controller.workspace,script)) as? String,let data=json.data(using:.utf8),let dom=try? JSONSerialization.jsonObject(with:data){result["dom"]=dom}else{result["domError"]="Bounded native DOM inspection unavailable"}
+        let sections=session.snapshot["sections"] as? [[String:Any]] ?? []
+        let html=sections.flatMap{$0["blocks"] as? [[String:Any]] ?? []}.compactMap{$0["html"] as? String}.joined(separator:"\n")
+        if let regex=try? NSRegularExpression(pattern:"<img\\b[^>]*>",options:.caseInsensitive){result["snapshotImages"]=regex.matches(in:html,range:NSRange(html.startIndex...,in:html)).prefix(30).compactMap{Range($0.range,in:html).map{String(html[$0].prefix(2000))}}}
+        let root=session.root.resolvingSymlinksInPath().standardizedFileURL.path
+        var assets:[[String:Any]]=[]
+        for media in (session.snapshot["media"] as? [[String:Any]] ?? []).prefix(10){
+            guard let relative=media["relativePath"] as? String else{continue}
+            let url=session.root.appendingPathComponent(relative).resolvingSymlinksInPath().standardizedFileURL
+            var asset:[String:Any]=["relativePath":relative]
+            if url.path.hasPrefix(root+"/"),let values=try? url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey]),values.isRegularFile==true,(values.fileSize ?? Int.max)<=10_000_000,let data=try? Data(contentsOf:url){
+                asset["bytes"]=data.count;asset["sha256"]=SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()
+                if let bitmap=NSBitmapImageRep(data:data){asset["nativeWidth"]=bitmap.pixelsWide;asset["nativeHeight"]=bitmap.pixelsHigh}else{asset["nativeImageDecode"]=false}
+            }else{asset["readableOwnedAsset"]=false}
+            assets.append(asset)
+        }
+        result["storedAssets"]=assets
+        if let data=try? JSONSerialization.data(withJSONObject:result,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("import-image-diagnostic-"+file.lastPathComponent+"-"+phase+".json"))}
+    }
     func importPhase(_ file:URL,applicationRoot:URL,legacy:Bool=false,unknown:Bool=false)async throws{
         let original=try Data(contentsOf:file),hash=SHA256.hash(data:original).map{String(format:"%02x",$0)}.joined()
         let service=try NativeHostServices(applicationRoot:applicationRoot,resourceRoot:resources,credentialService:"app.maviso.import-test."+UUID().uuidString)
         controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:service);controller.present()
         defer{controller.shutdown();controller.close();try? FileManager.default.removeItem(at:applicationRoot)}
         try await wait("fresh import workspace"){self.controller.ready}
+        await installImportImageDiagnostics()
         try await chooseDocumentInNativePanel(file)
         try await wait("actual fixture imported",seconds:90){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('[data-testid=document-editor]')")) as? Bool==true}
         guard let session=try readSession(applicationRoot),let originals=session.snapshot["originals"] as? [[String:Any]],let preserved=originals.first,let relative=preserved["relativePath"] as? String else{throw HostError.invalid("Import did not preserve an original file")}
@@ -145,7 +181,16 @@ extension IntegrationVerifier {
             let issues=session.snapshot["issues"] as? [[String:Any]] ?? [],media=session.snapshot["media"] as? [[String:Any]] ?? []
             record("import media and review metadata remain explicit: "+file.lastPathComponent,!media.isEmpty && !issues.isEmpty)
             if unknown{record("unsupported object is not silently dropped",issues.contains{($0["code"] as? String)=="unsupported_object"})}
-            if !legacy{try await wait("DOCX embedded PNG actually loads"){(try? await self.evaluate(self.controller.workspace,"Array.from(document.querySelectorAll('[data-testid=document-editor] img')).some(i=>i.complete&&i.naturalWidth>0)")) as? Bool==true}}
+            await saveImportImageDiagnostics(file,session:session,phase:"before-load-check")
+            if !legacy{
+                do{try await wait("DOCX embedded PNG actually loads"){(try? await self.evaluate(self.controller.workspace,"Array.from(document.querySelectorAll('[data-testid=document-editor] img')).some(i=>i.complete&&i.naturalWidth>0)")) as? Bool==true}}
+                catch{
+                    await saveImportImageDiagnostics(file,session:session,phase:"load-failed")
+                    _=try? await evaluate(controller.workspace,"document.querySelector('[data-testid=document-editor] img')?.scrollIntoView({block:'center'});void 0")
+                    try? await capture("import-inline-image-failed-"+file.lastPathComponent)
+                    throw error
+                }
+            }
             _=try await evaluate(controller.workspace,"document.querySelector('[data-testid=document-editor] table')?.scrollIntoView({block:'center'});void 0")
         }
         try await capture("import-"+file.deletingPathExtension().lastPathComponent+"-"+file.pathExtension)
