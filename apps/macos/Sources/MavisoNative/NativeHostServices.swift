@@ -9,6 +9,7 @@ import CryptoKit
     public let worker=WorkerConnection()
     private let dataRoot:URL,resources:URL,models:PublicModelStore,vault:KeychainVault
     private let acceptancePolicy:[String:Any]?
+    private var acceptanceWorkerLaunched=false,acceptanceWorkerStopped=false
     private var initialization:Task<[String:Any],Error>?
     private var knownDocuments=Set<String>()
     private var unavailableDocuments=Set<String>(),discardedDocuments=Set<String>()
@@ -24,13 +25,15 @@ import CryptoKit
         try FileManager.default.createDirectory(at:dataRoot,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         assets=DocumentAssetRegistry(dataRoot:dataRoot);models=try PublicModelStore(directory:root)
         worker.onEvent={ [weak self] type,payload in self?.onEvent?(type,payload) }
-        worker.onStop={ [weak self] in self?.initialization=nil;self?.onEvent?("worker.stopped",["message":"本地任务已停止；恢复稿保留，当前编辑仍在窗口中。下一次操作将重新连接已有会话。"])}
+        worker.onStop={ [weak self] in if self?.acceptancePolicy != nil && self?.acceptanceWorkerLaunched==true{self?.acceptanceWorkerStopped=true};self?.initialization=nil;self?.onEvent?("worker.stopped",["message":"本地任务已停止；恢复稿保留，当前编辑仍在窗口中。下一次操作将重新连接已有会话。"])}
     }
     public func initialize()async throws->[String:Any]{
+        guard !acceptanceWorkerStopped else{throw HostError.denied("本次受限验收的任务进程已停止，禁止重新初始化并重置请求预算。") }
         if let initialization{return try await initialization.value}
         let task=Task<[String:Any],Error>{
             let runtime=resources.appendingPathComponent("Runtime")
             try worker.launch(node:runtime.appendingPathComponent("node/bin/node"),script:resources.appendingPathComponent("Worker/worker.cjs"))
+            if acceptancePolicy != nil{acceptanceWorkerLaunched=true}
             let tools:[String:String]=["nodePath":runtime.appendingPathComponent("node/bin/node").path,"sofficePath":runtime.appendingPathComponent("bin/soffice").path,"ffmpegPath":runtime.appendingPathComponent("bin/ffmpeg").path,"ffprobePath":runtime.appendingPathComponent("bin/ffprobe").path,"ytDlpPath":runtime.appendingPathComponent("bin/yt-dlp").path,"pdfRendererPath":resources.appendingPathComponent("Helpers/MavisoRenderPDF").path]
             var params:[String:Any]=["dataRoot":dataRoot.path,"tools":tools];if let acceptancePolicy{params["acceptancePolicy"]=acceptancePolicy}
             guard let result=try await worker.request("initialize",params:params) as? [String:Any] else{throw HostError.invalid("本地任务初始化响应无效")}

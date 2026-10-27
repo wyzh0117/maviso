@@ -176,7 +176,7 @@ extension IntegrationVerifier {
         try await capture("live-model-error-recovered")
         let httpRaw=try await evaluate(controller.workspace,"JSON.stringify(window.__acceptanceHTTP)") as? String ?? "[]",http=try JSONSerialization.jsonObject(with:Data(httpRaw.utf8)) as? [[String:Any]] ?? []
         let maximum=http.compactMap{$0["count"] as? Int}.max() ?? 0
-        record("actual official API HTTP budget never exceeds 16",maximum>0 && maximum<=16,"\(maximum) actual requests including retries")
+        record("actual official API HTTP ledger is sequential and never exceeds 16",AcceptanceEvidence.hasSequentialHTTPTrace(http),"\(http.count) observed requests including retries; largest counter \(maximum)")
         return ["status":checks.filter{$0.name.hasPrefix("live ")}.allSatisfy(\.passed) ? "passed":"failed","http":http,"maximum":16,"credentialRecipient":origin,"temporaryCredentialService":credentialService,"scope":"capability + actual UI chat/discovery/Brief generation/provider failure and retry; cancellation is bridge-directed and labelled by observed HTTP count; no test credential in page context"]
     }
 }

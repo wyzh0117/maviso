@@ -7,9 +7,8 @@ public enum AcceptanceEvidence {
         return (code=="invalid_request" && status==400) || (code=="not_found" && status==404)
     }
     public static func hasSequentialHTTPTrace(_ events:[[String:Any]])->Bool{
-        // Existing final-harness semantics until the reset-counter regression is RED.
-        let maximum=events.compactMap{$0["count"] as? Int}.max() ?? 0
-        return maximum>0 && maximum<=16
+        guard !events.isEmpty,events.count<=16 else{return false}
+        return events.enumerated().allSatisfy{index,event in event["count"] as? Int==index+1 && event["maximum"] as? Int==16}
     }
 
 }

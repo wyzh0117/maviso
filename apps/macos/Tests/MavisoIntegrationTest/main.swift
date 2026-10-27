@@ -145,7 +145,13 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             click(themeControl.convert(NSPoint(x:themeControl.bounds.width*0.75,y:themeControl.bounds.midY),to:controller.window!.contentView!))
             try await wait("full UI dark theme"){(try? await self.evaluate(self.controller.workspace,"document.documentElement.dataset.theme==='dark'")) as? Bool==true}
             try await capture("full-workspace-dark")
-            try await address("http://127.0.0.1:9/native-failure")
+            _=try await evaluate(controller.workspace,"window.__browserFailureEvents=[];for(const kind of ['browser.state','browser.failed','browser.blocked'])window.maviso.on(kind,x=>window.__browserFailureEvents.push({kind,...x}));void 0")
+            // Use the same closed normal TCP port as the proven native architecture
+            // test. WebKit treats unsafe port 9 as an internal about:blank load.
+            try await address("http://127.0.0.1:18766/unavailable")
+            await pause(1000)
+            let failureTrace=try await evaluate(controller.workspace,"JSON.stringify(window.__browserFailureEvents)") as? String ?? "missing"
+            print("Browser failure trace: \(failureTrace); nativeURL=\(controller.browser.webView.url?.absoluteString ?? "nil")")
             try await wait("real browser failure visible"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('.browser-pane .inline-error')")) as? Bool==true}
             try await capture("browser-failure")
             try await address(sourceURL)
