@@ -1,4 +1,5 @@
 // Synthetic process-loader diagnosis only. No document or downloaded executable is run.
+import { describeProcessResult } from './process-result.ts';
 import path from 'node:path';import {tmpdir,homedir} from 'node:os';
 import {mkdtemp,mkdir,writeFile,readFile,rm,realpath,readdir,stat} from 'node:fs/promises';
 import {spawnSync} from 'node:child_process';import net from 'node:net';
@@ -10,7 +11,7 @@ const out=path.join(root,'dist/runtime-diagnostics');await mkdir(out,{recursive:
 const probe=path.join(office,'maviso-runtime-probe'),external=path.join(base,'outside-synthetic.txt');await writeFile(external,'synthetic only');
 const env={PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:job,TMPDIR:job,LANG:'C'};
 const report={platform:process.platform,architecture:process.arch,results:[],crashes:[]};
-const run=(bin,args,childEnv=env)=>{const r=spawnSync(bin,args,{cwd:job,env:childEnv,encoding:'utf8',timeout:10000,maxBuffer:1000000});return {status:r.status,signal:r.signal,pid:r.pid,error:r.error?.message??null,stdout:(r.stdout??'').slice(-8000),stderr:(r.stderr??'').slice(-8000)};};
+const run=(bin,args,childEnv=env)=>{const r=spawnSync(bin,args,{cwd:job,env:childEnv,encoding:'utf8',timeout:10000,maxBuffer:1000000});return describeProcessResult(r);};
 const server=net.createServer(s=>s.end());await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const port=String(server.address().port);
 try{
  const compile=run('/usr/bin/xcrun',['clang','-O2',path.join(import.meta.dirname,'sandbox-probe.c'),'-o',probe]);if(compile.status!==0)throw new Error(JSON.stringify(compile));
@@ -38,6 +39,14 @@ try{
    if(report.keychain.blocked.status!==0)throw new Error('Sandboxed Keychain probe did not finish');const blocked=JSON.parse(report.keychain.blocked.stdout);
    if(blocked.status===0||blocked.syntheticValueMatches)throw new Error('Sandbox allowed synthetic Keychain retrieval');
   }finally{report.keychain.cleanup=run(keychainProbe,['delete',service],keychainEnv);if(report.keychain.cleanup.status!==0||![0,-25300].includes(JSON.parse(report.keychain.cleanup.stdout).status))throw new Error('Synthetic Keychain cleanup failed');}
+ }
+ if(report.results[0].status===0){
+  const appkitProbe=path.join(office,'maviso-appkit-probe');
+  const compiled=run('/usr/bin/xcrun',['clang','-O2',path.join(import.meta.dirname,'appkit-probe.m'),'-framework','AppKit','-o',appkitProbe]);if(compiled.status!==0)throw new Error(JSON.stringify(compiled));
+  report.appkit={positive:run(appkitProbe,[])};
+  if(report.appkit.positive.status!==0)throw new Error('AppKit positive bootstrap control failed');
+  report.appkit.restricted=run('/usr/bin/sandbox-exec',['-D',`JOB=${job}`,'-D',`OFFICE=${office}`,'-f',path.join(base,'production.sb'),appkitProbe]);
+  if(report.appkit.restricted.status!==0)throw new Error('AppKit sandbox bootstrap failed');
  }
  if(report.results[0].status!==0){
   report.explicitAdHocSign=run('/usr/bin/codesign',['--force','--sign','-',probe]);
@@ -70,4 +79,4 @@ try{
  const log=run('/usr/bin/log',['show','--last','2m','--style','compact','--predicate','eventMessage CONTAINS "maviso-runtime-probe"']);await writeFile(path.join(out,'sandbox-preflight.log'),log.stdout+log.stderr);
  report.status=report.results[0].status===0?'passed':'production-policy-failed';
  if(report.status!=='passed')process.exitCode=1;
-}catch(error){report.status='failed';report.error=String(error.stack||error);const log=run('/usr/bin/log',['show','--last','1m','--style','compact','--predicate','eventMessage CONTAINS "maviso-keychain-probe"']);await writeFile(path.join(out,'keychain-preflight.log'),log.stdout+log.stderr);throw error;}finally{await writeFile(path.join(out,'sandbox-preflight.json'),JSON.stringify(report,null,2)+'\n');server.close();await rm(base,{recursive:true,force:true});}
+}catch(error){report.status='failed';report.error=String(error.stack||error);const log=run('/usr/bin/log',['show','--last','1m','--style','compact','--predicate','eventMessage CONTAINS "maviso-keychain-probe" OR eventMessage CONTAINS "maviso-appkit-probe"']);await writeFile(path.join(out,'keychain-preflight.log'),log.stdout+log.stderr);throw error;}finally{await writeFile(path.join(out,'sandbox-preflight.json'),JSON.stringify(report,null,2)+'\n');server.close();await rm(base,{recursive:true,force:true});}

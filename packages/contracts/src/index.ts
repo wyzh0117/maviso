@@ -21,7 +21,7 @@ export interface OutputFile { relativePath:string; kind:string; sha256:string }
 export interface GenerationResult { requestId:string; inputVersion:number; plan:GenerationPlan; outputs:OutputFile[]; previewPaths:string[]; styleGuidePath?:string; warnings:string[] }
 export type JobStatus='queued'|'running'|'succeeded'|'failed'|'cancelled';
 export interface JobEvent { jobId:string; stage:string; status:JobStatus; progress?:{completed:number;total?:number;unit:string}; message?:string }
-export interface JobRecord extends JobEvent { kind:string; inputVersion?:number; createdAt:string; updatedAt:string; result?:unknown; error?:{code:string;message:string;retryable:boolean} }
+export interface JobRecord extends JobEvent { kind:string; inputVersion?:number; createdAt:string; updatedAt:string; result?:unknown; error?:{code:string;message:string;retryable:boolean;httpStatus?:number} }
 export interface FileEntry { ref:string; name:string; isDirectory:boolean; supported:boolean; size?:number }
 
 function id():string { return globalThis.crypto.randomUUID(); }

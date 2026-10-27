@@ -3,10 +3,13 @@ import type {JobEvent,JobRecord} from '../../../packages/contracts/src/index.ts'
 export interface WorkerEvent {type:'job.updated'|'job.delta'|'acceptance.http';payload:any}
 export interface JobContext {signal:AbortSignal;stage:(name:string,progress?:JobEvent['progress'])=>void;delta:(text:string)=>void}
 type Entry={record:JobRecord;controller:AbortController;promise:Promise<unknown>;resolve:(value:unknown)=>void;reject:(error:Error)=>void;key?:string};
-const messages:Record<string,string>={resource_grant_required:'此文件包含相对资源；请选择并授权资源所在文件夹。',cancelled:'Task cancelled.',timeout:'请求超时；可以重试。',authentication:'连接鉴权失败，请检查模型凭据。',rate_limit:'服务暂时限流，请稍后重试。',insufficient_balance:'模型账户额度不足。',network:'网络请求未完成；输入已保留。',incomplete_stream:'回复在完成前中断，请重试。',invalid_response:'模型返回格式不符合要求，未应用结果。',unsupported:'此连接不支持该能力。',ENOSPC:'磁盘空间不足，上一份文件已保留。',EACCES:'没有访问该位置的权限，请重新选择。',conflict:'文件已被其他应用修改，请重新载入或另存副本。'};
+const messages:Record<string,string>={invalid_request:'服务拒绝了请求参数或模型名称，请检查配置。',not_found:'指定模型或资源不存在。',forbidden:'服务拒绝访问该模型或资源。',service_unavailable:'模型服务暂时不可用，请稍后重试。',http_error:'服务返回了未成功的 HTTP 状态。',acceptance_budget:'本次验收的请求上限已达到，未继续发送。',acceptance_recipient:'本次验收不允许向该地址发送请求。',resource_grant_required:'此文件包含相对资源；请选择并授权资源所在文件夹。',cancelled:'Task cancelled.',timeout:'请求超时；可以重试。',authentication:'连接鉴权失败，请检查模型凭据。',rate_limit:'服务暂时限流，请稍后重试。',insufficient_balance:'模型账户额度不足。',network:'网络请求未完成；输入已保留。',incomplete_stream:'回复在完成前中断，请重试。',invalid_response:'模型返回格式不符合要求，未应用结果。',unsupported:'此连接不支持该能力。',ENOSPC:'磁盘空间不足，上一份文件已保留。',EACCES:'没有访问该位置的权限，请重新选择。',conflict:'文件已被其他应用修改，请重新载入或另存副本。'};
 export function safeJobError(error:unknown):NonNullable<JobRecord['error']>{
- const value=error as {code?:string;name?:string};const code=value?.name==='AbortError'?'cancelled':typeof value?.code==='string'&&Object.hasOwn(messages,value.code)?value.code:'task_failed';
- return {code,message:messages[code]??'任务未完成；请保留来源文件后重试。',retryable:['timeout','network','rate_limit','incomplete_stream','task_failed'].includes(code)};
+ const value=error as {code?:string;name?:string;status?:unknown};const code=value?.name==='AbortError'?'cancelled':typeof value?.code==='string'&&Object.hasOwn(messages,value.code)?value.code:'task_failed';
+ const expected:Record<string,number[]>={invalid_request:[400],authentication:[401],insufficient_balance:[402],forbidden:[403],not_found:[404],timeout:[408],rate_limit:[429]};
+ const status=typeof value?.status==='number'&&Number.isInteger(value.status)?value.status:undefined;
+ const httpStatus=status!==undefined&&(expected[code]?.includes(status)||(code==='service_unavailable'&&status>=500&&status<=599)||(code==='http_error'&&status>=400&&status<=599))?status:undefined;
+ return {code,message:messages[code]??'任务未完成；请保留来源文件后重试。',retryable:['timeout','network','rate_limit','service_unavailable','incomplete_stream','task_failed'].includes(code),...(httpStatus===undefined?{}:{httpStatus})};
 }
 export class JobManager {
  #jobs=new Map<string,Entry>();#observer:(event:WorkerEvent)=>void;

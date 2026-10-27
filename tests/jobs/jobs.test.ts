@@ -26,3 +26,15 @@ test('progress rejects fabricated fractions and streamed text follows running jo
  const j=manager.start('chat',async ctx=>{assert.throws(()=>ctx.stage('bad',{completed:3,total:2,unit:'parts'}),/progress/i);ctx.delta('hello');return 'done';});
  await manager.wait(j.jobId);assert.equal(events.filter(e=>e.type==='job.delta')[0].payload.text,'hello');
 });
+test('provider rejection keeps only safe HTTP classification and cannot be confused with local budget or transport failure',async()=>{
+ const manager=new JobManager();
+ const cases=[
+  {input:{code:'invalid_request',status:400},code:'invalid_request',httpStatus:400},
+  {input:{code:'not_found',status:404},code:'not_found',httpStatus:404},
+  {input:{code:'acceptance_budget'},code:'acceptance_budget',httpStatus:undefined},
+  {input:{code:'network'},code:'network',httpStatus:undefined},
+  {input:{code:'network',status:400},code:'network',httpStatus:undefined},
+  {input:{code:'invalid_request',status:'400'},code:'invalid_request',httpStatus:undefined}
+ ];
+ for(const sample of cases){const job=manager.start('chat',async()=>{throw Object.assign(new Error('DO_NOT_LOG synthetic provider body/key/path'),sample.input)});await assert.rejects(manager.wait(job.jobId));const result=manager.get(job.jobId);assert.equal(result.error?.code,sample.code);assert.equal((result.error as any)?.httpStatus,sample.httpStatus);assert.doesNotMatch(JSON.stringify(result),/DO_NOT_LOG|provider body/);}
+});

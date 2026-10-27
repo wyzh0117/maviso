@@ -38,3 +38,12 @@ jobs:
             dist/runtime/evidence/
             dist/runtime-diagnostics/
           if-no-files-found: warn
+      - name: Upload independently inspectable runtime evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runtime-evidence-macos26-arm64
+          path: |
+            dist/runtime/evidence/
+            dist/runtime-diagnostics/
+          if-no-files-found: warn
