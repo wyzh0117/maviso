@@ -19,6 +19,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
     lazy var privateRoot=output.appendingPathComponent("private-test-session")
     func argument(_ name:String)->String?{guard let i=arguments.firstIndex(of:name),arguments.indices.contains(i+1) else{return nil};return arguments[i+1]}
     func applicationDidFinishLaunching(_ notification:Notification){Task{@MainActor in await run()}}
+    func mark(_ stage:String){print("STAGE \(stage)");try? Data(stage.utf8).write(to:output.appendingPathComponent("runtime-stage.txt"))}
     func record(_ name:String,_ pass:Bool,_ detail:String=""){checks.append(IntegrationCheck(name:name,passed:pass,detail:detail));print("\(pass ? "PASS":"FAIL") \(name): \(detail)")}
     func pause(_ milliseconds:UInt64=200)async{try? await Task.sleep(nanoseconds:milliseconds*1_000_000)}
     func evaluate(_ view:WKWebView,_ script:String)async throws->Any?{try await withCheckedThrowingContinuation{c in view.evaluateJavaScript(script){r,e in if let e{c.resume(throwing:e)}else{c.resume(returning:r)}}}}
@@ -52,7 +53,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
         }
     }
     func click(_ point:NSPoint){mouse(.leftMouseDown,at:point);mouse(.leftMouseUp,at:point)}
-    func clickNative(_ view:NSView){guard let root=controller.window?.contentView else{return};click(view.convert(NSPoint(x:view.bounds.midX,y:view.bounds.midY),to:root))}
+    func clickNative(_ view:NSView){mark("native click: "+(view.identifier?.rawValue ?? "control"));guard let root=controller.window?.contentView else{return};click(view.convert(NSPoint(x:view.bounds.midX,y:view.bounds.midY),to:root))}
     func type(_ text:String,keyCode:UInt16=45){guard let window=controller.window else{return};for kind in [NSEvent.EventType.keyDown,.keyUp]{if let event=NSEvent.keyEvent(with:kind,location:.zero,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,characters:text,charactersIgnoringModifiers:text,isARepeat:false,keyCode:keyCode){window.sendEvent(event)}}}
     func clickElement(_ expression:String)async throws{
         let raw=try await evaluate(controller.workspace,"JSON.stringify((()=>{const e=(\(expression));if(!e)throw Error('Missing UI element');e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})())") as? String ?? "{}"
@@ -80,6 +81,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
     func run()async{
         do{
             try FileManager.default.createDirectory(at:output,withIntermediateDirectories:true)
+            if preflight{startPreflightWatchdog(output:output)}
             guard FileManager.default.fileExists(atPath:resources.appendingPathComponent("Workspace/index.html").path),!FileManager.default.fileExists(atPath:privateRoot.path) else{throw HostError.invalid("Require complete real app and a fresh synthetic session directory")}
             configureDisplay()
             if let icon=NSImage(contentsOf:resources.appendingPathComponent("AppIcon.icns")){NSApp.applicationIconImage=icon;record("original logo app icon decodes",icon.size.width>0)}else{record("original logo app icon decodes",false)}
@@ -167,7 +169,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             try await wait("native save panel"){NSApp.windows.contains{$0 is NSSavePanel}}
             guard let panel=NSApp.windows.compactMap({$0 as? NSSavePanel}).first else{throw HostError.unavailable("No actual NSSavePanel")}
             let destination=output.appendingPathComponent("saved-synthetic");try FileManager.default.createDirectory(at:destination,withIntermediateDirectories:true)
-            panel.directoryURL=destination;panel.nameFieldStringValue="integration.html";panel.ok(nil)
+            panel.directoryURL=destination;panel.nameFieldStringValue="integration.html";mark("confirm native save panel");panel.ok(nil);mark("native save panel confirmation returned")
             let saved=destination.appendingPathComponent("integration.html")
             try await wait("actual HTML saved by bundled worker"){FileManager.default.fileExists(atPath:saved.path) && self.controller.window?.isDocumentEdited==false}
             let html=try String(contentsOf:saved,encoding:.utf8)
@@ -202,7 +204,10 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             try await clickElement("document.querySelectorAll('.doc-section')[1].querySelector('input')")
             try await capture("explicit-recovery-restored")
             try await runImportChecks()
-            if !preflight,let secret,!secret.isEmpty{liveGate=["status":"running","maximum":16];liveGate=try await runLiveModelGate(secret:secret,service:service,credentialService:credentialService)}
+            if !preflight,let secret,!secret.isEmpty{
+                guard checks.allSatisfy(\.passed) else{liveGate=["status":"blocked","reason":"preceding_native_checks_failed"];throw HostError.unavailable("Paid acceptance blocked because an earlier native/UI/import check failed")}
+                liveGate=["status":"running","maximum":16];liveGate=try await runLiveModelGate(secret:secret,service:service,credentialService:credentialService)
+            }
         }catch{if liveGate["status"] as? String=="running"{liveGate["status"]="failed"};record("integration runtime",false,error.localizedDescription);try? await capture("integration-failure-diagnostic")}
         controller?.shutdown()
         if let originalMode{_=CGDisplaySetDisplayMode(CGMainDisplayID(),originalMode,nil)}
@@ -215,6 +220,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
     }
 }
 MainActor.assumeIsolated{
+    setbuf(stdout,nil)
     let secret=getenv("MAVISO_DEEPSEEK_TEST_KEY").map{String(cString:$0)}
     guard unsetenv("MAVISO_DEEPSEEK_TEST_KEY")==0 else{exit(70)}
     if CommandLine.arguments.contains("--workspace-preflight") && secret?.isEmpty==false{fputs("Workspace preflight refuses live credentials.\n",stderr);exit(65)}
