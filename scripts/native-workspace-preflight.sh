@@ -6,6 +6,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)";cd "$ROOT"
 OUT="${NATIVE_PREFLIGHT_ARTIFACTS:-$ROOT/artifacts/native-workspace-preflight}"
 mkdir -p "$OUT" dist/runtime-downloads
 [[ -f dist/workspace/index.html && -f dist/worker/worker.cjs ]] || { echo 'Build real workspace and worker with npm run build first.' >&2;exit 66; }
+node scripts/native-sanitizer-probe.mjs
 IFS='|' read -r ID NAME SHA SIZE URL < <(grep '^node|' runtime/artifacts.tsv)
 ARCHIVE="$(bash scripts/runtime-download.sh "$URL" "$NAME" "$SHA" "$SIZE" "$ROOT/dist/runtime-downloads")"
 STAGE="$ROOT/dist/native-workspace-preflight"

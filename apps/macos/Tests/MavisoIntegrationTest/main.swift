@@ -111,6 +111,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             record("full React and bundled worker initialized",true)
             record("native global header replaces duplicate React header",(try await evaluate(controller.workspace,"window.__nativeCapabilities.nativeHeader===true&&(()=>{const h=document.querySelector('.workspace-header');return h?.hidden&&h.getBoundingClientRect().height===0&&getComputedStyle(h).display==='none'})()")) as? Bool==true)
             record("native glass is real material",controller.glassHeader.glass.contentView?.subviews.contains(controller.glassHeader.primaryButton)==true)
+            try await checkSanitizerBoundary()
             clickNative(try nativeButton("new"))
             try await wait("new document via native action"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('[data-testid=document-editor]')")) as? Bool==true}
             try await clickElement("document.querySelector('.add-section')")

@@ -13,6 +13,7 @@ if [[ -n "$NATIVE_SECRET" && "$MODE" != --run-only ]];then echo 'Secret-enabled 
 OUT="${NATIVE_INTEGRATION_ARTIFACTS:-$ROOT/artifacts/native-integration}"
 mkdir -p "$OUT" dist/native-acceptance
 if [[ "$MODE" != --run-only ]];then
+ node scripts/native-sanitizer-probe.mjs
  bash scripts/native-build.sh --full 2>&1 | tee "$OUT/build.log"
  BIN="$(swift build --package-path apps/macos --configuration "${CONFIGURATION:-debug}" --show-bin-path)/MavisoIntegrationTest"
  printf '%s\n' "$BIN" > dist/native-acceptance/executable-path.txt
