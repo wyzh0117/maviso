@@ -148,7 +148,11 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             clickNative(try nativeButton("settings"));await pause()
             controller.window?.setContentSize(NSSize(width:1280,height:800));await pause(500)
             try await capture("full-workspace-resized")
-            controller.shutdown();controller.close();await pause(300)
+            try await clickElement("document.querySelectorAll('.doc-section')[1].querySelector('[contenteditable=true]')")
+            type(" CLOSE-COMMIT")
+            controller.window?.performClose(nil)
+            try await wait("native close waits for the latest private checkpoint"){self.controller.window?.isVisible==false}
+            record("last immediate keystroke is checkpointed before native close",String(describing:try snapshot()).contains("CLOSE-COMMIT"))
             service=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialService:credentialService,acceptancePolicy:acceptancePolicy)
             controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:service);controller.present();controller.window?.acceptsMouseMovedEvents=true
             try await wait("explicit recovery offer after native restart"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('.recovery-banner')")) as? Bool==true}

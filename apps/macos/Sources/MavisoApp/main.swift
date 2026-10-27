@@ -14,6 +14,10 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         editItem.submenu=edit;NSApp.mainMenu=main
         controller=WorkspaceWindowController();controller?.present()
     }
+    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply{
+        guard let controller,controller.requiresCloseHandshake else{return .terminateNow}
+        controller.requestClose{approved in sender.reply(toApplicationShouldTerminate:approved)};return .terminateLater
+    }
     func applicationWillTerminate(_ notification:Notification){controller?.shutdown()}
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{true}
 }

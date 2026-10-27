@@ -24,18 +24,20 @@ final class IntegrationBoundaryTests:XCTestCase {
         XCTAssertThrowsError(try registry.resolve(escape))
     }
     func testMediaSchemeCannotReadScriptsCrossRootOrEncodedTraversal() throws {
-        let root=try temporaryRoot();defer{try? FileManager.default.removeItem(at:root)}
+        let base=try temporaryRoot(),root=base.appendingPathComponent("doc-1");try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:base)}
         try Data([137,80,78,71]).write(to:root.appendingPathComponent("photo.png"))
         try Data("<script>bad()</script>".utf8).write(to:root.appendingPathComponent("active.html"))
-        let resolver=DocumentAssetRegistry(dataRoot:root);try resolver.register(documentRef:"doc-1",root:root)
+        let resolver=DocumentAssetRegistry(dataRoot:base);try resolver.register(documentRef:"doc-1",root:root)
         XCTAssertEqual(try resolver.resolve(URL(string:"maviso-file://doc-1/photo.png")!).lastPathComponent,"photo.png")
         for text in ["maviso-file://doc-1/active.html","maviso-file://doc-1/%2e%2e/photo.png","maviso-file://unknown/photo.png","maviso-file://doc-1/%2fetc/passwd","maviso-file://user@doc-1/photo.png"] {XCTAssertThrowsError(try resolver.resolve(URL(string:text)!))}
         XCTAssertThrowsError(try resolver.register(documentRef:"escape",root:URL(fileURLWithPath:"/etc")))
+        XCTAssertThrowsError(try resolver.register(documentRef:"doc-1",root:base))
+        XCTAssertThrowsError(try resolver.register(documentRef:"other-doc",root:root))
     }
     func testExternalResourceOpenIsScopedAndCannotRunPrograms() throws {
-        let root=try temporaryRoot();defer{try? FileManager.default.removeItem(at:root)}
+        let base=try temporaryRoot(),root=base.appendingPathComponent("doc");try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:base)}
         for name in ["original.docx","preview.pdf","active.html","script.sh"]{try Data("synthetic".utf8).write(to:root.appendingPathComponent(name))}
-        let registry=DocumentAssetRegistry(dataRoot:root);try registry.register(documentRef:"doc",root:root)
+        let registry=DocumentAssetRegistry(dataRoot:base);try registry.register(documentRef:"doc",root:root)
         XCTAssertEqual(try registry.resolveForExternal(documentRef:"doc",path:"original.docx").lastPathComponent,"original.docx")
         XCTAssertEqual(try registry.resolveForExternal(documentRef:"doc",path:"preview.pdf").lastPathComponent,"preview.pdf")
         for path in ["script.sh","../outside.pdf","/etc/passwd","https://example.com/a.pdf"]{XCTAssertThrowsError(try registry.resolveForExternal(documentRef:"doc",path:path))}

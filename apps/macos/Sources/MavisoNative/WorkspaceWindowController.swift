@@ -11,6 +11,9 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
     private let serviceError:String?
     private let mediaHandler:DocumentMediaHandler?
     private var inFlight=Set<String>()
+    private let closeCoordinator=NativeCloseCoordinator()
+    private var closureAuthorized=false
+    public var requiresCloseHandshake:Bool{productMode && ready && !closureAuthorized}
     public let glassHeader=GlassHostView(frame:.zero)
     public private(set) var theme="light"
     public private(set) var acceptedBridgeRequests=0
@@ -60,6 +63,8 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         configureBrowser(browser,id:"proof")
         glassHeader.configureProductControls(productMode)
         glassHeader.onAction={ [weak self] action in self?.emit("host.action",payload:["action":action]) }
+        closeCoordinator.onRequest={ [weak self] id in self?.emit("host.closeRequested",payload:["requestId":id]) }
+        closeCoordinator.onTimeout={ [weak self] in self?.emit("host.error",payload:["message":"退出前未收到恢复备份确认，窗口已保留。请完成或取消当前操作后重试。"])}
         services?.window=window
         services?.onEvent={ [weak self] type,payload in self?.emit(type,payload:payload) }
         glassHeader.onThemeChange={ [weak self] value in self?.setTheme(value) }
@@ -118,6 +123,9 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
                 catch{result["serviceError"]=error.localizedDescription;result["recovery"]=[]}
             }
             return result
+        case "host.closeReady":
+            guard let id=request.params["requestId"] as? String,let approved=request.params["approved"] as? Bool else{throw HostError.invalid("Invalid native close acknowledgement")}
+            return ["applied":closeCoordinator.complete(requestID:id,approved:approved)]
         case "host.state":
             let p=request.params
             guard let title=p["title"] as? String,title.count<=1000,let stage=p["stage"] as? String,["organize","generate"].contains(stage),let dirty=p["dirty"] as? Bool,let settings=p["settings"] as? Bool,let canSave=p["canSave"] as? Bool,let canGenerate=p["canGenerate"] as? Bool else{throw HostError.invalid("Invalid native header state")}
@@ -165,7 +173,15 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         browser.onEvent={ [weak self] type,payload in var tagged=payload;tagged["tabId"]=id;self?.emit(type,payload:tagged) }
         browser.onSelection={ [weak self] selection in guard self?.activeTabID==id else{return};self?.showQuote(selection) }
     }
-    public func shutdown(){services?.worker.stop();for browser in browsers.values{browser.webView.stopLoading()}}
+    public func requestClose(completion:@escaping(Bool)->Void){
+        if !requiresCloseHandshake{completion(true);return}
+        closeCoordinator.request{[weak self] approved in if approved{self?.closureAuthorized=true};completion(approved)}
+    }
+    public func windowShouldClose(_ sender:NSWindow)->Bool{
+        if !requiresCloseHandshake{return true}
+        requestClose{[weak self] approved in if approved{self?.window?.performClose(nil)}};return false
+    }
+    public func shutdown(){closureAuthorized=true;services?.worker.stop();for browser in browsers.values{browser.webView.stopLoading()}}
     public func windowWillClose(_ notification:Notification){shutdown()}
     private func applyBrowserRect() {
         guard let rect=browserRect,browserVisible else{browser.webView.isHidden=true;quoteButton.isHidden=true;return}

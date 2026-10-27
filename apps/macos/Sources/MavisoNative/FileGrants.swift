@@ -45,7 +45,8 @@ public final class DocumentAssetRegistry {
     public func register(documentRef:String,root:URL)throws{
         let actual=root.resolvingSymlinksInPath().standardizedFileURL
         guard documentRef.range(of:"^[A-Za-z0-9_-]{1,100}$",options:.regularExpression) != nil,
-              actual==dataRoot || actual.path.hasPrefix(dataRoot.path+"/") else{throw HostError.denied("Invalid private document root")}
+              actual==dataRoot.appendingPathComponent(documentRef.lowercased()).standardizedFileURL,
+              (try? actual.resourceValues(forKeys:[.isDirectoryKey]).isDirectory)==true else{throw HostError.denied("Invalid private document root")}
         roots[documentRef.lowercased()]=actual
     }
     public func resolveForExternal(documentRef:String,path:String)throws->URL{
