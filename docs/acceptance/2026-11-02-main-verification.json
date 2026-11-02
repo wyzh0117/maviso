@@ -1,0 +1,38 @@
+{
+  "testedCommit": "14f55bd27e38d74c8b0d176a8fe611a9ec05308d",
+  "javascript": {
+    "discovered": 423,
+    "passed": 412,
+    "failed": 0,
+    "skipped": 11,
+    "exit": 0,
+    "runtimeNode": "24.22.1"
+  },
+  "targeted": {
+    "passed": 17,
+    "failed": 0
+  },
+  "native": {
+    "commit": "d0ea0681c05edd5c9756319370d69b941a499dfc",
+    "passed": 99,
+    "failed": 0,
+    "skipped": 0,
+    "packageTreeStillIdentical": true,
+    "rerun": false
+  },
+  "formalGate": {
+    "trustedBranch": "main",
+    "maximumModelRequests": 16,
+    "keychainCleanupFile": "keychain-cleanup.txt",
+    "otherPredicatesRetained": true,
+    "passed": false
+  },
+  "rejectedSubstitutionApplied": false,
+  "prereleaseFlagsApplied": false,
+  "foregroundResult": "main-release-prep/ui-20261102T060938Z/UI-RESULT.json",
+  "foregroundScreenshots": 10,
+  "realModelRequestsThisContinuation": 0,
+  "knownOwnedPIDsRemaining": [],
+  "oldV2Preserved": true,
+  "releasePublished": false
+}
