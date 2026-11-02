@@ -30,8 +30,13 @@ extension IntegrationVerifier {
     }
     func fillPublicField(_ label:String,_ value:String)async throws{
         let quoted=String(data:try JSONSerialization.data(withJSONObject:[label]),encoding:.utf8)!
-        try await clickElement("Array.from(document.querySelectorAll('label.field')).find(e=>!e.closest('[hidden]')&&e.getBoundingClientRect().height>0&&e.querySelector('span')?.textContent===\(quoted)[0]).querySelector('input,textarea')")
-        NSApp.sendAction(NSSelectorFromString("selectAll:"),to:nil,from:nil);type(value);await pause()
+        let expected=String(data:try JSONSerialization.data(withJSONObject:[value]),encoding:.utf8)!
+        let target="Array.from(document.querySelectorAll('label.field')).find(e=>!e.closest('[hidden]')&&e.getBoundingClientRect().height>0&&e.querySelector('span')?.textContent===\(quoted)[0])?.querySelector('input,textarea')"
+        try await clickElement(target)
+        try await wait("public input focus acquired"){(try? await self.evaluate(self.controller.workspace,"(()=>{const e=\(target);return !!e&&document.activeElement===e})()")) as? Bool==true}
+        guard NSApp.sendAction(NSSelectorFromString("selectAll:"),to:nil,from:nil) else{throw HostError.unavailable("Public input select-all was not delivered")}
+        type(value)
+        try await wait("public input value committed"){(try? await self.evaluate(self.controller.workspace,"(()=>{const e=\(target);return !!e&&document.activeElement===e&&e.value===\(expected)[0]})()")) as? Bool==true}
     }
     func completedJob(_ id:String)async throws->[String:Any]{
         let key=String(data:try JSONSerialization.data(withJSONObject:[id]),encoding:.utf8)!

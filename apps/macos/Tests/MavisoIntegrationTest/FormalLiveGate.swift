@@ -24,13 +24,20 @@ extension IntegrationVerifier {
   if let open=panel as? NSOpenPanel{guard open.urls.contains(where:{AcceptancePath.matches($0,expected)}) else{throw HostError.denied("Picker did not select the exact owned input")}}
   else{guard let selected=panel.url,AcceptancePath.matches(selected,expected) else{throw HostError.denied("Save picker selected another path")}}
  }
- func formalStage(_ generated:Bool)throws{
+ func formalStage(_ generated:Bool)async throws{
   guard let control=descendants(controller.glassHeader).compactMap({$0 as? NSSegmentedControl}).first(where:{$0.segmentCount==2 && ($0.label(forSegment:1) ?? "").contains("生成")}) else{throw HostError.unavailable("Actual native stage control missing")}
   control.selectedSegment=generated ? 1:0;_ = control.sendAction(control.action,to:control.target)
+  try await wait(generated ? "generation brief visible":"organizer editor visible"){(try? await self.elementVisible(generated ? ".brief-pane":"[data-testid=document-editor]"))==true}
  }
  func formalJob(_ kind:String)async throws->[String:Any]{
   let job=try await latestJob(kind)
-  guard job["status"] as? String=="succeeded" else{throw HostError.unavailable("Formal task failed; no further scenario dispatched")}
+  guard job["status"] as? String=="succeeded" else{
+   let error=job["error"] as? [String:Any] ?? [:],code=error["code"] as? String ?? "unknown"
+   let safeCodes:Set<String>=["task_failed","office_preview_failed","invalid_request","invalid_response","unsupported","authentication","insufficient_balance","network","timeout","cancelled"]
+   let diagnostic:[String:Any]=["kind":kind,"status":job["status"] as? String ?? "unknown","errorCategory":safeCodes.contains(code) ? code:"other_error"]
+   try JSONSerialization.data(withJSONObject:diagnostic,options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("native-job-failure.json"))
+   throw HostError.unavailable("Formal task failed; no further scenario dispatched")
+  }
   return job
  }
  func formalUpdateCredential(secret:String,connectionID:String,origin:String,scope:FormalKeychainScope)async throws{
@@ -92,6 +99,42 @@ extension IntegrationVerifier {
   let raw=try await evaluate(controller.workspace,"JSON.stringify(window.__nativeSmokeHTTPOutcomes ?? [])") as? String ?? "[]"
   return try JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [[String:Any]] ?? []
  }
+ func formalRecordSetup(_ stage:StaticString)async{
+  var flags:[String:Any]=["stage":String(describing:stage),"monotonicMs":Int(ProcessInfo.processInfo.systemUptime*1000),"applicationActive":NSApp.isActive,"ownedWindowKey":controller?.window?.isKeyWindow ?? false,"nativeSecureSheetVisible":secureSheetVisible(),"acceptedBridgeRequestCount":controller?.acceptedBridgeRequests ?? 0]
+  if let controller{
+   let script="""
+   JSON.stringify((()=>{
+    const root=document.querySelector('.settings-container:not([hidden])');
+    const field=root?.querySelector('input[aria-label="Base URL"]'),endpoint=field?.value??'';
+    let endpointClass='unexpected';
+    if(['https://api.deepseek.com','https://api.deepseek.com/'].includes(endpoint))endpointClass='official_root';
+    else if(['https://api.deepseek.com/v1','https://api.deepseek.com/v1/'].includes(endpoint))endpointClass='official_v1';
+    else{try{const url=new URL(endpoint);if(url.origin==='https://api.deepseek.com')endpointClass='official_unexpected_path'}catch{endpointClass='malformed'}}
+    const message=root?.querySelector('.model-discovery-error')?.textContent??'';
+    const errors={'Base URL 必须是有效的 HTTPS 地址。':'invalid_url','Base URL 必须使用 HTTPS，且不能包含用户名、密码、查询参数或片段。':'invalid_url_components','DeepSeek 连接仅支持 https://api.deepseek.com 或其 /v1 路径。':'invalid_official_path','模型连接已取消；未保存 API Key。':'cancelled'};
+    return {settingsVisible:!!root,providerIsDeepseek:root?.querySelector('select[aria-label="API 协议"]')?.value==='deepseek',endpointClass,endpointFocused:document.activeElement===field,validationCategory:Object.hasOwn(errors,message)?errors[message]:(message?'other_error':'none'),catalogOptionCount:Math.min(5000,root?.querySelectorAll('.model-catalog-options [role=option]').length??0),discoveryBusy:[...(root?.querySelectorAll('button')??[])].some(button=>button.textContent.trim()==='正在连接…'&&button.disabled)};
+   })())
+   """
+   if let raw=(try? await evaluate(controller.workspace,script)) as? String,let page=try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any]{flags["publicSetup"]=page}
+   else{flags["publicSetupUnavailable"]=true}
+  }
+  let file=output.appendingPathComponent("native-setup-phases.json")
+  var values=((try? Data(contentsOf:file)).flatMap{try? JSONSerialization.jsonObject(with:$0)} as? [[String:Any]]) ?? []
+  if let started=values.first?["monotonicMs"] as? Int,let now=flags["monotonicMs"] as? Int{flags["elapsedMs"]=max(0,now-started)}else{flags["elapsedMs"]=0}
+  if values.count<40{values.append(flags);try? JSONSerialization.data(withJSONObject:values,options:[.prettyPrinted,.sortedKeys]).write(to:file,options:.atomic)}
+ }
+ func formalNativeFailure(_ error:Error)->[String:Any]{
+  let native=error as NSError
+  var result:[String:Any]=["category":"native_or_script_failure","errorCode":native.code,"errorDomain":["WKErrorDomain","NSCocoaErrorDomain"].contains(native.domain) ? native.domain:"native_error"]
+  let permittedWaits:Set<String>=["actual candidate React workspace","native model settings visible","native secure API key field is visible","model catalog in the actual UI","owned native credential update field","owned credential storage operation completed","credential update UI completion","public input focus acquired","public input value committed","generation brief visible","organizer editor visible"]
+  if let message=(error as? HostError)?.errorDescription,message.hasPrefix("Timed out: "){
+   result["category"]="native_wait_timeout";let name=String(message.dropFirst(11));result["waitStage"]=permittedWaits.contains(name) ? name:"other_bounded_native_wait"
+  }
+  let allowedJS:Set<String>=["Error: Missing UI element","Error: Hidden UI click target","Error: Empty UI click geometry","Error: Obscured UI click target","Error: Missing public provider selector"]
+  if let message=native.userInfo["WKJavaScriptExceptionMessage"] as? String,allowedJS.contains(message){result["category"]="native_script_contract";result["scriptReason"]=message}
+  result["applicationActive"]=NSApp.isActive;result["ownedWindowKey"]=controller?.window?.isKeyWindow ?? false;result["secureSheetVisible"]=secureSheetVisible();result["nativeWindowCount"]=NSApp.windows.filter(\.isVisible).count
+  return result
+ }
  func runFormalOnly(secret:String)async{
   var scope:FormalKeychainScope?,service:NativeHostServices?,succeeded=false
   var gate:[String:Any]=["status":"failed","maximum":16,"http":[]]
@@ -104,7 +147,13 @@ extension IntegrationVerifier {
    controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:host,themePreferences:FormalTheme());controller.present()
    try await wait("actual candidate React workspace"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('.workspace-grid')")) as? Bool==true}
    gate=try await runFormalNativeGate(secret:secret,scope:owned);succeeded=true
-  }catch{gate["http"]=controller == nil ? []:(try? await actualHTTPRequests()) ?? [];record("formal native flow",false,"Stopped at a bounded scenario; secret/provider body is intentionally suppressed")}
+  }catch{
+   gate["http"]=controller == nil ? []:(try? await actualHTTPRequests()) ?? []
+   await formalRecordSetup("failure")
+   let failure=formalNativeFailure(error);gate["nativeFailure"]=failure
+   try? JSONSerialization.data(withJSONObject:failure,options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("native-failure.json"))
+   record("formal native flow",false,"Stopped at a bounded scenario; only fixed native failure metadata retained")
+  }
   gate["httpOutcomes"]=(try? await formalHTTPOutcomes()) ?? []
   // Clear any still-visible owned secure field before a diagnostic capture is even considered.
   for window in NSApp.windows where window.isVisible{for field in modelSecureFields(in:window){field.stringValue=""};if !modelSecureFields(in:window).isEmpty{(window.contentView.map{descendants($0)} ?? []).compactMap{$0 as? NSButton}.first{$0.title=="取消"}?.performClick(nil)}}
@@ -117,9 +166,16 @@ extension IntegrationVerifier {
   if let scope{gate["temporaryCredentialService"]=scope.service;gate["keychainCreated"]=scope.created;gate["keychainReadCount"]=scope.reads;gate["keychainUpdateCount"]=scope.updates;gate["keychainSuccessfulUpdates"]=scope.successfulUpdates;gate["keychainFailedUpdates"]=scope.failedUpdates}
   gate["status"]=succeeded ? "passed":"failed"
   if workerStopped{try? FileManager.default.removeItem(at:privateRoot)}
-  let result:[String:Any]=["status":succeeded && checks.allSatisfy(\.passed) && screenshots.count>=5 ? "passed":"failed","scope":"formal native host: unchanged production React/NativeHostServices/real KeychainVault/bundled Worker and converters; separate from shipped executable entrypoint","checks":checks.map{["name":$0.name,"passed":$0.passed,"detail":$0.detail] as [String:Any]},"screenshots":screenshots,"liveModelGate":gate,"systemSettingsChanged":false,"ownedWorkerStopped":workerStopped]
+  let allPassed=succeeded && checks.allSatisfy(\.passed) && screenshots.count>=5
+  let offline=arguments.contains("--formal-offline")
+  if offline{
+   gate["syntheticDispatches"]=gate.removeValue(forKey:"http") ?? [];gate["syntheticOutcomes"]=gate.removeValue(forKey:"httpOutcomes") ?? []
+   gate["http"]=[];gate["httpOutcomes"]=[];gate["status"]="not_run";gate["maximum"]=0;gate["realAPIRequests"]=0;gate["reason"]="Explicit synthetic provider fixture; not real model evidence"
+  }
+  let status=offline ? (allPassed ? "offline_fixture_passed":"offline_fixture_failed"):(allPassed ? "passed":"failed")
+  let result:[String:Any]=["status":status,"scope":offline ? "OFFLINE SYNTHETIC NATIVE FLOW: real production UI/native/Worker/renderers, generated invalid credential and test-only transport; never eligible as real release evidence":"formal native host: production React/NativeHostServices/real KeychainVault/bundled Worker and converters; separate from shipped executable entrypoint","checks":checks.map{["name":$0.name,"passed":$0.passed,"detail":$0.detail] as [String:Any]},"screenshots":screenshots,"liveModelGate":gate,"systemSettingsChanged":false,"ownedWorkerStopped":workerStopped]
   if let data=try? JSONSerialization.data(withJSONObject:result,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("results.json"))}
-  exit(result["status"] as? String=="passed" ? 0:1)
+  exit(allPassed ? 0:1)
  }
  func runFormalNativeGate(secret:String,scope:FormalKeychainScope)async throws->[String:Any]{
     func formalExportActual(_ result:[String:Any])async throws{
@@ -148,16 +204,26 @@ extension IntegrationVerifier {
         try await capture("live-native-export-complete")
     }
         let origin="https://api.deepseek.com"
+        await formalRecordSetup("workspace_ready")
         _=try await evaluate(controller.workspace,"window.__nativeSmokeJobs={};window.__nativeSmokeHTTP=[];window.__nativeSmokeHTTPOutcomes=[];window.maviso.on('job.updated',x=>window.__nativeSmokeJobs[x.jobId]=x);window.maviso.on('acceptance.http',x=>window.__nativeSmokeHTTP.push(x));window.maviso.on('acceptance.httpOutcome',x=>window.__nativeSmokeHTTPOutcomes.push(x));void 0")
         if !(try await elementVisible(".settings-container [data-testid=model-settings]")){clickNative(try nativeButton("settings"))}
         try await wait("native model settings visible"){(try? await self.elementVisible(".settings-container [data-testid=model-settings]"))==true}
+        await formalRecordSetup("model_settings_ready")
         try await clickPublicButton("添加连接",scope:".settings-container:not([hidden])")
+        await formalRecordSetup("new_connection_ready")
         _=try await evaluate(controller.workspace,"(()=>{const s=document.querySelector('.settings-container:not([hidden]) select[aria-label=\"API 协议\"]');if(!s)throw Error('Missing public provider selector');s.value='deepseek';s.dispatchEvent(new Event('change',{bubbles:true}));})();void 0")
+        await formalRecordSetup("provider_changed")
         try await fillPublicField("Base URL",origin)
+        await formalRecordSetup("endpoint_input_finished")
         try await clickPublicButton("输入 API Key 并获取模型",scope:".settings-container:not([hidden])")
+        await formalRecordSetup("discover_clicked")
         try await wait("native secure API key field is visible"){self.secureSheetVisible()}
         guard let sheet=NSApp.windows.first(where:{$0.isVisible && ($0.contentView.map{self.descendants($0).contains{$0 is NSSecureTextField}} ?? false)}),let content=sheet.contentView,let field=descendants(content).compactMap({$0 as? NSSecureTextField}).first,let confirm=descendants(content).compactMap({$0 as? NSButton}).first(where:{$0.title=="获取模型列表"}) else{throw HostError.unavailable("Native secure model discovery sheet is missing")}
+        await formalRecordSetup("secure_sheet_visible")
+        mark("formal discovery: secure prompt visible before credential assignment")
         field.stringValue=secret;confirm.performClick(nil)
+        mark("formal discovery: catalog submitted")
+        await formalRecordSetup("catalog_submitted")
         try await wait("native secure key field cleared and sheet closed"){!self.secureSheetVisible()}
         try await wait("official model catalog response",seconds:90){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('.settings-container:not([hidden]) .model-catalog-options [role=option], .settings-container:not([hidden]) .model-discovery-error')")) as? Bool==true}
         let modelRaw=try await evaluate(controller.workspace,"JSON.stringify(Array.from(document.querySelectorAll('.settings-container:not([hidden]) .model-catalog-options [role=option]')).map(e=>({id:e.querySelector('small')?.textContent?.trim(),inputModalities:(e.dataset.inputModalities||'').split(',').filter(Boolean),outputModalities:(e.dataset.outputModalities||'').split(',').filter(Boolean)})))") as? String ?? "[]"
@@ -231,13 +297,17 @@ extension IntegrationVerifier {
         try await formalOperatorPicker(panel,expected:image,directory:false)
         try await wait("synthetic image verified by bundled decoder",seconds:60){guard let value=try? self.snapshot(),let media=value["media"] as? [[String:Any]] else{return false};return media.contains{$0["kind"] as? String=="image" && $0["state"] as? String=="verified"}}
         try await clickPublicButton("插入本节",scope:".library-card")
-        try formalStage(true)
+        try await formalStage(true)
         try await fillPublicField("受众 · 必填","Synthetic testers")
         try await fillPublicField("希望记住的一句话 · 必填","Preserve adopted sources and synthetic amount 123.40")
         try await fillPublicField("目标页数","1")
         try await clickElement("Array.from(document.querySelectorAll('details.block-picker summary')).find(e=>e.textContent.includes('选择视觉参考图'))")
         try await clickElement("Array.from(document.querySelectorAll('details.block-picker')).find(e=>e.querySelector('summary')?.textContent.includes('选择视觉参考图')).querySelector('input[type=checkbox]')")
         try await capture("formal-brief-with-actual-reference-image")
+        if arguments.contains("--formal-offline"),let session=try readSession(privateRoot){
+         try JSONSerialization.data(withJSONObject:session.snapshot,options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("offline-synthetic-generation-snapshot.json"))
+         let assetDirectory=session.root.appendingPathComponent("assets");if FileManager.default.fileExists(atPath:assetDirectory.path){try FileManager.default.copyItem(at:assetDirectory,to:output.appendingPathComponent("offline-synthetic-assets"))}
+        }
         try await clickPublicButton("生成预览",scope:".brief-pane")
         let generation=try await formalJob("generate")
         try await wait("real generated preview",seconds:120){(try? await self.elementVisible(".actual-preview"))==true}
@@ -257,7 +327,7 @@ extension IntegrationVerifier {
         record("formal configured task cancellation publishes no result",noResult,"Observed dispatches before cancel: \(afterCancel-beforeCancel)")
         guard noResult else{throw HostError.unavailable("Cancellation did not reach terminal cancelled state")}
         // Save/reopen through visible native panels, constrained to owned synthetic output.
-        try formalStage(false)
+        try await formalStage(false)
         let savedDirectory=output.appendingPathComponent("saved-synthetic",isDirectory:true)
         try FileManager.default.createDirectory(at:savedDirectory,withIntermediateDirectories:false)
         let savedFile=savedDirectory.appendingPathComponent("formal-roundtrip.html")
@@ -276,7 +346,7 @@ extension IntegrationVerifier {
         record("formal native HTML save and reopen retains synthetic content",true)
         try await capture("formal-saved-and-reopened")
         // A real provider invalid-model rejection and corrected retry, never an auth/balance retry.
-        try formalStage(false)
+        try await formalStage(false)
         var invalid=config;invalid["model"]="maviso-invalid-model-for-acceptance";_=try await bridge("models.save",["connection":invalid,"setDefault":true])
         try await clickElement("document.querySelector('[aria-label=\"新增工作页\"]')")
         try await clickElement("Array.from(document.querySelectorAll('.popover-menu button')).find(e=>e.textContent.includes('新对话'))")

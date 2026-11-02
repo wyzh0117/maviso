@@ -1,19 +1,28 @@
 import Foundation
+import Darwin
 
 public final class FileGrantRegistry {
     private struct Grant {let url:URL;let scope:URL;let directory:Bool}
     private var entries:[String:Grant]=[:]
     public init() {}
+    private static func canonicalURL(_ url:URL)throws->URL {
+        guard url.isFileURL else{throw HostError.denied("只允许原生选择的本地文件")}
+        var resolved=[CChar](repeating:0,count:Int(PATH_MAX))
+        guard url.path.withCString({realpath($0,&resolved)}) != nil else{throw HostError.denied("所选文件不存在或无法访问")}
+        // Foundation standardization folds /private/tmp back to /tmp. Preserve
+        // the actual filesystem spelling required by the private Worker boundary.
+        return URL(fileURLWithPath:String(cString:resolved))
+    }
     public func grant(_ url:URL) throws -> String {
-        let canonical=url.resolvingSymlinksInPath().standardizedFileURL
+        let canonical=try Self.canonicalURL(url)
         var directory:ObjCBool=false
         guard canonical.isFileURL,FileManager.default.fileExists(atPath:canonical.path,isDirectory:&directory) else{throw HostError.denied("所选文件不存在")}
         let id=UUID().uuidString.lowercased();entries[id]=Grant(url:canonical,scope:canonical,directory:directory.boolValue);return id
     }
     public func resolve(_ ref:String) throws -> URL {
         guard let grant=entries[ref] else{throw HostError.denied("文件授权不存在，请重新选择文件")}
-        let actual=grant.url.resolvingSymlinksInPath().standardizedFileURL
-        guard actual == grant.scope || actual.path.hasPrefix(grant.scope.path+"/") else{throw HostError.denied("链接指向已授权目录之外，请单独选择目标文件")}
+        let actual=try Self.canonicalURL(grant.url)
+        guard actual.path == grant.scope.path || actual.path.hasPrefix(grant.scope.path+"/") else{throw HostError.denied("链接指向已授权目录之外，请单独选择目标文件")}
         guard FileManager.default.fileExists(atPath:actual.path) else{throw HostError.denied("文件已移动或不存在")}
         return actual
     }

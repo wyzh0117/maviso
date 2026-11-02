@@ -7,7 +7,8 @@ final class IntegrationBoundaryTests:XCTestCase {
         let root=try temporaryRoot();defer{try? FileManager.default.removeItem(at:root)}
         let file=root.appendingPathComponent("draft.txt");try Data("hello".utf8).write(to:file)
         let grants=FileGrantRegistry();let ref=try grants.grant(file)
-        XCTAssertEqual(try grants.resolve(ref),file)
+        // Public grant identity is the same file; the Worker-facing spelling is POSIX canonical.
+        XCTAssertEqual(try grants.resolve(ref).resolvingSymlinksInPath().standardizedFileURL,file.resolvingSymlinksInPath().standardizedFileURL)
         XCTAssertThrowsError(try grants.list(ref))
         XCTAssertThrowsError(try grants.resolve("unknown"))
     }

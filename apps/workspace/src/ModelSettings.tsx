@@ -183,7 +183,8 @@ export function ModelSetupCard({ models, connection, reload, report, compact = f
       setPendingCredential(false); setCredentialReadyForDraft(false);
       activeDraftToken.current = undefined;
       if (draftRevision.current === submittedRevision) setDraft(current => current.id === submitted.id ? confirmed : current);
-      onSaved?.(confirmed); await reload();
+      // Refresh the list before selecting the new ID: an older list must not clear it.
+      await reload(); onSaved?.(confirmed);
       report('模型配置已保存；密钥由原生凭据存储与公开配置分开保管。');
       if (compact) setCollapsed(true);
     } catch (error) { discardLease(draft.id); setFailure('保存未完成；为保护密钥，已清除未保存的 API Key。请重新获取模型目录后重试。'); report(messageOf(error)); }

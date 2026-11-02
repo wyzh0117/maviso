@@ -100,3 +100,7 @@ test('trusted publication and acceptance push routes follow main and checked-in 
  const runtime=await readFile(new URL('../../.github/workflows/runtime.yml',import.meta.url),'utf8');
  assert.match(runtime,/^  push:\n    branches: \[main\]/m,'runtime proof push must be main-only');
 });
+
+test('explicit offline fixture cannot satisfy actual native/live release evidence',()=>{
+ const f=fixture();f.results.status='offline_fixture_passed';f.results.liveModelGate.status='not_run';f.results.liveModelGate.maximum=0;f.results.liveModelGate.http=[];assert.throws(()=>verifyReleaseEvidence(f));
+});

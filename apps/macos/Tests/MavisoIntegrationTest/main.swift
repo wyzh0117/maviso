@@ -24,10 +24,10 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
     func argument(_ name:String)->String?{guard let i=arguments.firstIndex(of:name),arguments.indices.contains(i+1) else{return nil};return arguments[i+1]}
     func applicationDidFinishLaunching(_ notification:Notification){
         if documentReviewPreflight{do{try validateDocumentReviewInvocation()}catch{fputs("Document review preflight refused: \(error.localizedDescription)\n",stderr);exit(64)}}
-        Task{@MainActor in if arguments.contains("--formal-credential-ui-fixture"){await runFormalCredentialUIFixture()}else if arguments.contains("--formal-live"),let secret=acceptanceSecret{acceptanceSecret=nil;await runFormalOnly(secret:secret)}else if arguments.contains("--launch-smoke"){await runShippedLauncherSmoke()}else{await run()}}
+        Task{@MainActor in if arguments.contains("--formal-credential-ui-fixture"){await runFormalCredentialUIFixture()}else if (arguments.contains("--formal-live") || arguments.contains("--formal-offline")),let secret=acceptanceSecret{acceptanceSecret=nil;await runFormalOnly(secret:secret)}else if arguments.contains("--launch-smoke"){await runShippedLauncherSmoke()}else{await run()}}
     }
     func mark(_ stage:String){print("STAGE \(stage)");try? Data(stage.utf8).write(to:output.appendingPathComponent("runtime-stage.txt"))}
-    func record(_ name:String,_ pass:Bool,_ detail:String=""){checks.append(IntegrationCheck(name:name,passed:pass,detail:detail));print("\(pass ? "PASS":"FAIL") \(name): \(detail)")}
+    func record(_ name:String,_ pass:Bool,_ detail:String=""){let recordedName=arguments.contains("--formal-offline") ? "OFFLINE / "+name:name;checks.append(IntegrationCheck(name:recordedName,passed:pass,detail:detail));print("\(pass ? "PASS":"FAIL") \(recordedName): \(detail)")}
     func pause(_ milliseconds:UInt64=200)async{try? await Task.sleep(nanoseconds:milliseconds*1_000_000)}
     func evaluate(_ view:WKWebView,_ script:String)async throws->Any?{
         try await AcceptanceWait.value(seconds:10){finish in view.evaluateJavaScript(script){value,error in
@@ -83,7 +83,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
     func capture(_ name:String)async throws{
         guard !secureSheetVisible() else{throw HostError.denied("Screenshot intentionally blocked while native credential sheet is visible")}
         await pause(500);guard let controller,let window=controller.window else{throw HostError.unavailable("Missing native window")}
-        let size=window.contentView!.bounds.size,file=output.appendingPathComponent(name+"-\(Int(size.width))x\(Int(size.height)).png")
+        let size=window.contentView!.bounds.size,file=output.appendingPathComponent((arguments.contains("--formal-offline") ? "offline-":"")+name+"-\(Int(size.width))x\(Int(size.height)).png")
         let process=Process();process.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture");process.arguments=["-x","-o","-l",String(window.windowNumber),file.path];process.environment=SubprocessEnvironment.utility();try process.run();try await waitForProcess(process)
         guard process.terminationStatus==0,let image=NSImage(contentsOf:file),image.size.width>500 else{throw HostError.unavailable("Actual AppKit capture failed")};screenshots.append(file.lastPathComponent)
     }
@@ -306,8 +306,12 @@ MainActor.assumeIsolated{
         exit(runFormalKeychainFixture(directory:URL(fileURLWithPath:CommandLine.arguments[index+1]),scenario:scenario))
     }
     setbuf(stdout,nil)
-    if CommandLine.arguments.contains("--formal-live"){
-        guard getenv("MAVISO_DEEPSEEK_TEST_KEY")==nil,let secret=readLine(),!secret.isEmpty,secret.utf8.count<=190,!secret.contains("\r"),!secret.contains("\0") else{exit(65)}
+    if CommandLine.arguments.contains("--formal-live") || CommandLine.arguments.contains("--formal-offline"){
+        let offline=CommandLine.arguments.contains("--formal-offline")
+        guard !(offline && CommandLine.arguments.contains("--formal-live")),let index=CommandLine.arguments.firstIndex(of:"--resources"),CommandLine.arguments.indices.contains(index+1) else{exit(64)}
+        let marker=URL(fileURLWithPath:CommandLine.arguments[index+1]).appendingPathComponent("OFFLINE-SYNTHETIC-PROVIDER.json")
+        guard FileManager.default.fileExists(atPath:marker.path)==offline else{exit(65)}
+        guard getenv("MAVISO_DEEPSEEK_TEST_KEY")==nil,let secret=readLine(),!secret.isEmpty,secret.utf8.count<=190,!secret.contains("\r"),!secret.contains("\0"),(!offline || secret.hasPrefix("OFFLINE_INVALID_")) else{exit(65)}
         let app=NSApplication.shared,delegate=IntegrationVerifier(acceptanceSecret:secret);app.delegate=delegate;app.setActivationPolicy(.regular);app.run();exit(1)
     }
     let documentReview=CommandLine.arguments.contains("--document-review-preflight")
