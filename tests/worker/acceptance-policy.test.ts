@@ -32,3 +32,46 @@ test('live gate prevents the model adapter from retrying a 503 completion reques
  const adapter=new ModelAdapter({id:'test',name:'Test',provider:'deepseek',protocol:'openai',baseURL:'https://api.deepseek.com',model:'synthetic-model',credentialOrigin:'https://api.deepseek.com',timeoutMs:1000,maxOutputTokens:128},'synthetic-secret',{fetch:guarded});
  await adapter.listModels();await assert.rejects(adapter.complete({messages:[{role:'user',content:'synthetic'}]}));assert.deepEqual(calls,[{path:'/models',method:'GET'},{path:'/chat/completions',method:'POST'}]);
 });
+
+
+test('formal Keychain UI scope preserves exact official routes and the real sixteen-request ceiling',async()=>{
+ let calls=0;const events:any[]=[];
+ const policy={maximumModelRequests:16,allowedModelOrigin:'https://api.deepseek.com',scope:'formal-keychain-ui-v1'} as any;
+ const guarded=createAcceptanceFetch(policy,async(_input,init)=>{calls++;assert.equal(init?.redirect,'error');return new Response('{}')},event=>events.push(event));
+ for(const [path,method] of [['/models','GET'],['/chat/completions','POST'],['/v1/tools/search','POST'],['/v1/tools/fetch','POST']])await guarded('https://api.deepseek.com'+path,{method});
+ for(let i=4;i<16;i++)await guarded('https://api.deepseek.com/chat/completions',{method:'POST'});
+ await assert.rejects(guarded('https://api.deepseek.com/models'),{code:'acceptance_budget'});assert.equal(calls,16);assert.deepEqual(events.map(e=>e.count),Array.from({length:16},(_,i)=>i+1));assert(events.every(e=>e.maximum===16));
+});
+
+test('formal scope fails closed for foreign recipients, credentials in URLs and non-allowlisted routes',async()=>{
+ let calls=0;const guarded=createAcceptanceFetch({maximumModelRequests:16,allowedModelOrigin:'https://api.deepseek.com',scope:'formal-keychain-ui-v1'} as any,async()=>{calls++;return new Response('{}')});
+ for(const url of ['http://api.deepseek.com/models','https://evil.example/models','https://user@api.deepseek.com/models','https://api.deepseek.com/models?q=x','https://api.deepseek.com/models#fragment'])await assert.rejects(guarded(url));
+ for(const [path,method] of [['/v1/files','POST'],['/models','POST'],['/v1/tools/search','GET'],['/chat/completions/other','POST']])await assert.rejects(guarded('https://api.deepseek.com'+path,{method}));
+ assert.equal(calls,0);assert.throws(()=>createAcceptanceFetch({maximumModelRequests:16,allowedModelOrigin:'https://api.deepseek.com',scope:'unknown'} as any));
+});
+
+test('formal scope stops all subsequent dispatch after invalid authentication or insufficient balance',async()=>{
+ for(const status of [401,402]){let calls=0;const guarded=createAcceptanceFetch({maximumModelRequests:16,allowedModelOrigin:'https://api.deepseek.com',scope:'formal-keychain-ui-v1'} as any,async()=>{calls++;return new Response('',{status})});
+  assert.equal((await guarded('https://api.deepseek.com/models')).status,status);
+  await assert.rejects(guarded('https://api.deepseek.com/chat/completions',{method:'POST'}),{code:'acceptance_terminal'});assert.equal(calls,1);
+ }
+});
+
+test('formal request outcomes record only bounded status/category/phase/duration without secret inputs',async()=>{
+ const outcomes:any[]=[];let calls=0;
+ const guarded=createAcceptanceFetch({maximumModelRequests:16,allowedModelOrigin:'https://api.deepseek.com',scope:'formal-keychain-ui-v1'},async()=>{
+  calls++;if(calls===2)throw Object.assign(new Error('sensitive-provider-body-AND-synthetic-secret'),{cause:'sensitive'});
+  return new Response('sensitive-provider-body',{status:calls===1?400:200});
+ },()=>{},outcome=>outcomes.push(outcome));
+ await guarded('https://api.deepseek.com/chat/completions',{method:'POST',headers:{Authorization:'Bearer synthetic-secret'},body:'sensitive-prompt'});
+ await assert.rejects(guarded('https://api.deepseek.com/models'));
+ await guarded('https://api.deepseek.com/models');
+ assert.equal(outcomes.length,3);
+ assert.deepEqual(outcomes.map(({count,phase,httpStatus,errorCategory})=>({count,phase,httpStatus,errorCategory})),[
+  {count:1,phase:'response_headers',httpStatus:400,errorCategory:'invalid_request'},
+  {count:2,phase:'transport_failure',httpStatus:null,errorCategory:'network'},
+  {count:3,phase:'response_headers',httpStatus:200,errorCategory:null}
+ ]);
+ for(const event of outcomes){assert.ok(Number.isSafeInteger(event.elapsedMs)&&event.elapsedMs>=0);assert.deepEqual(Object.keys(event).sort(),['count','maximum','method','path','phase','httpStatus','errorCategory','elapsedMs'].sort())}
+ assert.equal(/sensitive-provider-body|synthetic-secret|sensitive-prompt|Authorization/i.test(JSON.stringify(outcomes)),false);
+});

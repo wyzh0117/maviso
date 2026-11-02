@@ -57,9 +57,10 @@ test('production fingerprint is stable and changes with path or byte changes',as
  const dir=await mkdtemp(path.join(tmpdir(),'maviso-fingerprint-'));
  try{await Promise.all([mkdir(path.join(dir,'scripts')),mkdir(path.join(dir,'runtime'))]);
  await writeFile(path.join(dir,'scripts/runtime-fingerprint.mjs'),await readFile(path.join(root,'scripts/runtime-fingerprint.mjs')));
- await writeFile(path.join(dir,'scripts/package-runtime.sh'),'#!/bin/bash\n');await writeFile(path.join(dir,'runtime/policy.txt'),'deny');
+ await writeFile(path.join(dir,'scripts/package-runtime.sh'),'#!/bin/bash\n');await writeFile(path.join(dir,'scripts/publish-runtime.sh'),'#!/bin/bash\n# verify staged and final signature\n');await writeFile(path.join(dir,'runtime/policy.txt'),'deny');
  const run=()=>spawnSync(process.execPath,['scripts/runtime-fingerprint.mjs'],{cwd:dir,encoding:'utf8'});
  const a=run();assert.equal(a.status,0);assert.match(a.stdout.trim(),/^[a-f0-9]{64}$/);assert.equal(run().stdout,a.stdout);
+ await writeFile(path.join(dir,'scripts/publish-runtime.sh'),'#!/bin/bash\n# changed publisher\n');assert.notEqual(run().stdout,a.stdout,'production fingerprint must bind the publisher invoked by packaging');await writeFile(path.join(dir,'scripts/publish-runtime.sh'),'#!/bin/bash\n# verify staged and final signature\n');
  await writeFile(path.join(dir,'runtime/policy.txt'),'allow');assert.notEqual(run().stdout,a.stdout);
  await writeFile(path.join(dir,'runtime/policy.txt'),'deny');await rename(path.join(dir,'runtime/policy.txt'),path.join(dir,'runtime/renamed.txt'));assert.notEqual(run().stdout,a.stdout);
  await symlink(path.join(dir,'runtime/renamed.txt'),path.join(dir,'runtime/link.txt'));assert.notEqual(run().status,0);

@@ -50,3 +50,25 @@ test('worker canonicalizes its approved data root before allocating document and
  const stored=await service.handle('document.root',{documentRef:doc.documentRef}) as any;
  assert.equal(stored.root,join(actual,doc.documentRef),'renderer and document store share one canonical approved root');
 });
+
+test('model.check sends a decodable PNG with valid chunk checksums to the actual adapter image probe',async t=>{
+ const {crc32,inflateSync}=await import('node:zlib');
+ const root=await mkdtemp(join(tmpdir(),'maviso-image-probe-')),previous=globalThis.fetch;let imageURL='';
+ t.after(async()=>{globalThis.fetch=previous;await rm(root,{recursive:true,force:true})});
+ globalThis.fetch=(async(url:string|URL|Request,init:RequestInit={})=>{
+  if(String(url).endsWith('/models'))return new Response(JSON.stringify({data:[{id:'synthetic-vision',input_modalities:['text','image']}]}));
+  const body=JSON.parse(String(init.body)),content=body.messages[0].content;
+  if(Array.isArray(content))imageURL=content.find((part:any)=>part.type==='image_url').image_url.url;
+  const text=Array.isArray(content)?'A synthetic pixel.':body.response_format?'\{"ok":true\}':'MAVISO_CAPABILITY_OK';
+  return new Response(JSON.stringify({choices:[{message:{content:text},finish_reason:'stop'}]}));
+ }) as typeof fetch;
+ const service=new WorkerService();t.after(()=>service.shutdown());await service.handle('initialize',{dataRoot:root,tools});
+ const connection={id:'synthetic-model',name:'Synthetic vision',provider:'deepseek',protocol:'openai',baseURL:'https://api.deepseek.com',model:'synthetic-vision',credentialOrigin:'https://api.deepseek.com',timeoutMs:1000,maxOutputTokens:4096};
+ const started=await service.handle('tasks.start',{kind:'model.check',input:{connectionId:connection.id},connection,credential:'OFFLINE_INVALID_CAPABILITY_FIXTURE'}) as any;
+ let job:any;for(let n=0;n<100;n++){job=await service.handle('tasks.get',{jobId:started.jobId});if(['succeeded','failed','cancelled'].includes(job.status))break;await new Promise(resolve=>setTimeout(resolve,5))}
+ assert.equal(job.status,'succeeded');assert.equal(job.result.image.status,'verified');
+ assert.ok(imageURL.startsWith('data:image/png;base64,'));const png=Buffer.from(imageURL.split(',')[1],'base64');assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
+ const compressed:Buffer[]=[];let offset=8,width=0,height=0;
+ while(offset<png.length){const size=png.readUInt32BE(offset),kind=png.subarray(offset+4,offset+8),data=png.subarray(offset+8,offset+8+size);assert.equal(png.readUInt32BE(offset+8+size),crc32(Buffer.concat([kind,data])),`${kind.toString()} chunk checksum must be valid`);if(kind.toString()==='IHDR'){width=data.readUInt32BE(0);height=data.readUInt32BE(4)}if(kind.toString()==='IDAT')compressed.push(data);offset+=size+12}
+ assert.equal(offset,png.length);assert.ok(width>0&&height>0);assert.ok(inflateSync(Buffer.concat(compressed)).length>=height);
+});

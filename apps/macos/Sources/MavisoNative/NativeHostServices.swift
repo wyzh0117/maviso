@@ -35,8 +35,8 @@ import Darwin
     }
     // Internal test seam. The app uses the public Keychain-backed initializer;
     // the isolated Release harness reaches this only through @testable import.
-    convenience init(applicationRoot:URL?=nil,resourceRoot:URL?=nil,credentialStore:any ModelCredentialStore,credentialStorageDescription:String,credentialSaveAction:String,acceptancePolicy:[String:Any]?=nil)throws{
-        try self.init(applicationRoot:applicationRoot,resourceRoot:resourceRoot,internalCredentialStore:credentialStore,credentialStorageDescription:credentialStorageDescription,credentialSaveAction:credentialSaveAction,acceptancePolicy:acceptancePolicy,workerEnvironment:nil,utilityEnvironment:nil,isolatedAcceptance:false)
+    convenience init(applicationRoot:URL?=nil,resourceRoot:URL?=nil,credentialStore:any ModelCredentialStore,credentialStorageDescription:String,credentialSaveAction:String,acceptancePolicy:[String:Any]?=nil,workerEnvironment:[String:String]?=nil)throws{
+        try self.init(applicationRoot:applicationRoot,resourceRoot:resourceRoot,internalCredentialStore:credentialStore,credentialStorageDescription:credentialStorageDescription,credentialSaveAction:credentialSaveAction,acceptancePolicy:acceptancePolicy,workerEnvironment:workerEnvironment,utilityEnvironment:workerEnvironment,isolatedAcceptance:false)
     }
     public convenience init(acceptanceSession:IsolatedAcceptanceSession,resourceRoot:URL)throws{
         try self.init(applicationRoot:acceptanceSession.applicationRoot,resourceRoot:resourceRoot,internalCredentialStore:acceptanceSession.credentials,credentialStorageDescription:"本次隔离验收内存",credentialSaveAction:"不可用于验收模式",acceptancePolicy:["maximumModelRequests":0,"allowedModelOrigin":"https://api.deepseek.com"],workerEnvironment:acceptanceSession.workerEnvironment,utilityEnvironment:acceptanceSession.workerEnvironment,isolatedAcceptance:true)
@@ -177,6 +177,11 @@ import Darwin
         }
         guard numbers.sorted()==Array(1...entries.count) else{throw HostError.invalid("原件预览页码不连续")}
         return entries.count
+    }
+    // Internal formal-test seam; never exposed by the renderer bridge or ordinary launch.
+    func stopOwnedFormalWorker(timeout:TimeInterval=5)async->Bool{
+        guard acceptancePolicy?["scope"] as? String=="formal-keychain-ui-v1" else{return false}
+        return await worker.stopGracefully(timeout:timeout)
     }
     public func handle(_ method:String,params p:[String:Any])async throws->Any{
         if isolatedAcceptance && method != "models.list"{throw HostError.denied("隔离验收模式只允许本地读取模型列表；文档、文件、网络和任务操作均已关闭")}

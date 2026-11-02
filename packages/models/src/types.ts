@@ -11,7 +11,7 @@ export interface CompleteRequest { messages: ChatMessage[]; signal?: AbortSignal
 export interface ModelUsage { promptTokens: number; completionTokens: number }
 export interface ModelReply { text: string; model: string; usage?: ModelUsage; finishReason: string }
 export type CapabilityStatus = 'verified' | 'unsupported' | 'failed' | 'unverified';
-export interface Capability { status: CapabilityStatus; detail?: string }
+export interface Capability { status: CapabilityStatus; detail?: string; errorCode?: ModelErrorCode; httpStatus?: number; elapsedMs?: number }
 export interface CapabilityReport {
   model: string; checkedAt: string; authentication: Capability; text: Capability; image: Capability; structuredOutput: Capability;
 }

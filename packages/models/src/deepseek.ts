@@ -1,6 +1,7 @@
 import type { Capability, CapabilityReport, ChatMessage, CompleteRequest, FetchedPage, ModelCatalog, ModelConnection, ModelDescriptor, ModelErrorCode, ModelReply, ModelUsage, SearchResult } from './types.ts';
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
+const diagnosticCodes=new Set(['invalid_configuration','invalid_request','authentication','insufficient_balance','forbidden','not_found','rate_limit','service_unavailable','http_error','network','timeout','cancelled','redirect_refused','invalid_response','incomplete_stream','unsupported']);
 const transientStatuses = new Set([408, 429, 500, 502, 503, 504]);
 /** Safe errors never retain a provider body, Request, headers, secret, or raw cause. */
 export class ModelAdapterError extends Error {
@@ -249,20 +250,22 @@ export class ModelAdapter {
   async checkCapabilities(options: { signal?: AbortSignal; includeImage?: boolean; imageDataURL?: string } = {}): Promise<CapabilityReport> {
     const unverified = (): Capability => ({ status: 'unverified' });
     const report: CapabilityReport = { model: this.#connection.model, checkedAt: new Date().toISOString(), authentication: unverified(), text: unverified(), image: unverified(), structuredOutput: unverified() };
-    let catalog: ModelCatalog;
-    try { catalog = await this.models(options.signal); report.authentication = { status: 'verified', detail: 'Authenticated model catalog request succeeded.' }; }
-    catch (error) { if (error instanceof ModelAdapterError && error.code === 'cancelled') throw error; report.authentication = { status: 'failed', detail: error instanceof ModelAdapterError ? error.message : 'Capability check failed.' }; return report; }
+    const safeFailure=(error:unknown,started:number):Capability=>({status:'failed',detail:'Capability request failed.',errorCode:error instanceof ModelAdapterError&&diagnosticCodes.has(error.code)?error.code:'invalid_response',...(error instanceof ModelAdapterError&&Number.isSafeInteger(error.status)&&error.status!>=100&&error.status!<=599?{httpStatus:error.status}:{}),elapsedMs:Math.max(0,Math.round(performance.now()-started))});
+    let catalog: ModelCatalog;const authenticationStarted=performance.now();
+    try { catalog = await this.models(options.signal); report.authentication = { status: 'verified', detail: 'Authenticated model catalog request succeeded.',elapsedMs:Math.max(0,Math.round(performance.now()-authenticationStarted)) }; }
+    catch (error) { if (error instanceof ModelAdapterError && error.code === 'cancelled') throw error; report.authentication = safeFailure(error,authenticationStarted); return report; }
     const model = catalog.data.find(m => m.id === this.#connection.model);
     if (model?.input_modalities && !model.input_modalities.includes('image')) report.image = { status: 'unsupported', detail: 'Model catalog declares no image input.' };
     let terminalFailure = false;
     const check = async (key: 'text' | 'structuredOutput' | 'image', request: CompleteRequest, verify: (reply: ModelReply) => boolean) => {
-      try { const reply = await this.#complete({ ...request, signal: options.signal }, Math.min(this.#connection.maxOutputTokens, 96)); report[key] = verify(reply) ? { status: 'verified', detail: 'A real bounded capability request succeeded.' } : { status: 'failed', detail: 'The returned value did not match the capability check.' }; }
+      const started=performance.now();
+      try { const reply = await this.#complete({ ...request, signal: options.signal }, Math.min(this.#connection.maxOutputTokens, 96)); report[key] = verify(reply) ? { status: 'verified', detail: 'A real bounded capability request succeeded.',elapsedMs:Math.max(0,Math.round(performance.now()-started)) } : { status: 'failed', detail: 'The returned value did not match the capability check.',errorCode:'invalid_response',elapsedMs:Math.max(0,Math.round(performance.now()-started)) }; }
       catch (error) {
         if (error instanceof ModelAdapterError && error.code === 'cancelled') throw error;
-        report[key] = { status: 'failed', detail: error instanceof ModelAdapterError ? error.message : 'Capability check failed.' };
+        report[key] = safeFailure(error,started);
         if (error instanceof ModelAdapterError && ['authentication', 'insufficient_balance'].includes(error.code)) {
           terminalFailure = true;
-          if (error.code === 'authentication') report.authentication = { status: 'failed', detail: error.message };
+          if (error.code === 'authentication') report.authentication = safeFailure(error,started);
         }
       }
     };

@@ -219,3 +219,22 @@ test('legacy capability catalog cannot return a reflected credential',async()=>{
  const response=new Response(JSON.stringify({data:[{id:'synthetic-secret'}]}));
  await assert.rejects(new ModelAdapter(config,'synthetic-secret',queue([response])).models(),errorCode('invalid_response'));
 });
+
+test('failed capability preserves only typed HTTP error and elapsed time without provider content',async()=>{
+ const f={fetch:async(input:any,init:any)=>String(input).endsWith('/models')?new Response(JSON.stringify({data:[{id:config.model}]})):new Response('sensitive-provider-body-synthetic-secret',{status:400})};
+ const result=await new ModelAdapter(config,'synthetic-secret',f).checkCapabilities({includeImage:true,imageDataURL:'data:image/png;base64,iVBORw0KGgo='});
+ assert.equal(result.text.status,'failed');assert.equal(result.text.errorCode,'invalid_request');assert.equal(result.text.httpStatus,400);assert.ok(Number.isSafeInteger(result.text.elapsedMs)&&(result.text.elapsedMs??-1)>=0);
+ assert.equal(JSON.stringify(result).includes('sensitive-provider-body'),false);assert.equal(JSON.stringify(result).includes('synthetic-secret'),false);
+});
+
+test('capability diagnostics refuse arbitrary injected error labels and messages',async()=>{
+ const f={fetch:async()=>{throw new ModelAdapterError('synthetic-secret' as any,'sensitive-provider-body-synthetic-secret',999999)}};
+ const result=await new ModelAdapter(config,'synthetic-secret',f).checkCapabilities({});
+ assert.equal(result.authentication.errorCode,'invalid_response');assert.equal(result.authentication.httpStatus,undefined);assert.equal(/sensitive-provider-body|synthetic-secret/.test(JSON.stringify(result)),false);
+});
+
+test('revoked-auth capability branch never reflects an injected error message',async()=>{
+ const f={fetch:async(input:any)=>{if(String(input).endsWith('/models'))return new Response(JSON.stringify({data:[{id:config.model}]}));throw new ModelAdapterError('authentication','sensitive-provider-body-synthetic-secret',401)}};
+ const result=await new ModelAdapter(config,'synthetic-secret',f).checkCapabilities({includeImage:true});
+ assert.equal(/sensitive-provider-body|synthetic-secret/.test(JSON.stringify(result)),false);assert.equal(result.authentication.errorCode,'authentication');assert.equal(result.authentication.httpStatus,401);assert.equal(result.structuredOutput.status,'unverified');
+});
