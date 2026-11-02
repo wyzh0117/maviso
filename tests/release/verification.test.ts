@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {verifyReleaseEvidence} from '../../scripts/release-verify.mjs';
 const sha='a'.repeat(40),digest='b'.repeat(64);
-function fixture(){return {manifest:{tag:'v0.1.0',sourceCommit:sha,acceptanceRunId:123,archiveSHA256:digest},run:{id:123,status:'completed',conclusion:'success',head_sha:sha,head_branch:'native-proof',path:'.github/workflows/application.yml',event:'push',repository:{id:1435368889,full_name:'wyzh0117/maviso',private:true}},results:{status:'passed',checks:[{name:'native UI',passed:true}],screenshots:['1','2','3','4','5'],liveModelGate:{status:'passed',maximum:16,http:[{count:1,maximum:16,method:'POST',path:'/chat/completions'}]}},literalScan:'passed',keychainCleanup:'true',actualArchiveSHA256:digest};}
+function fixture(){return {manifest:{tag:'v0.1.0',sourceCommit:sha,acceptanceRunId:123,archiveSHA256:digest},run:{id:123,status:'completed',conclusion:'success',head_sha:sha,head_branch:'main',path:'.github/workflows/application.yml',event:'push',repository:{id:1435368889,full_name:'wyzh0117/maviso',private:true}},results:{status:'passed',checks:[{name:'native UI',passed:true}],screenshots:['1','2','3','4','5'],liveModelGate:{status:'passed',maximum:16,http:[{count:1,maximum:16,method:'POST',path:'/chat/completions'}]}},literalScan:'passed',keychainCleanup:'true',actualArchiveSHA256:digest};}
 type Evidence=ReturnType<typeof fixture>;
 test('releases only exact tested private-repo commit and scanned live acceptance archive',()=>{
  assert.deepEqual(verifyReleaseEvidence(fixture()),{tag:'v0.1.0',sourceCommit:sha,acceptanceRunId:123,archiveSHA256:digest});
@@ -61,4 +61,42 @@ test('failure-only candidate retention is short-lived, scanned and cleaned, neve
  assert(!release.includes('--name maviso-unverified-candidate'));
  const failed=fixture();failed.run.conclusion='failure';failed.results.liveModelGate.status='failed';
  assert.throws(()=>verifyReleaseEvidence(failed),/did not complete successfully/);
+});
+
+
+test('rejects the same successful acceptance commit from every untrusted branch',()=>{
+ for(const branch of ['native-proof','delivery/0.1.1','feature/main','refs/heads/main','refs/tags/v0.1.1','MAIN']){
+  const evidence=fixture();evidence.run.head_branch=branch;
+  assert.throws(()=>verifyReleaseEvidence(evidence),/trusted full application acceptance/,'untrusted branch: '+branch);
+ }
+});
+
+test('application runtime proof accepts only the exact successful main run',async()=>{
+ const {readFile}=await import('node:fs/promises');const {runInNewContext}=await import('node:vm');
+ const source=await readFile(new URL('../../.github/workflows/application.yml',import.meta.url),'utf8');
+ const script=Array.from(source.matchAll(/node - <<'NODE'\n([^]*?)\n          NODE/g),match=>match[1]).find(script=>script.includes('Pinned runtime run was not a successful trusted validation'));
+ assert.ok(script,'real runtime proof step must exist');
+ const pinned={runtimeHead:sha};
+ const run={status:'completed',conclusion:'success',head_sha:sha,head_branch:'main',path:'.github/workflows/runtime.yml',repository:{id:1435368889,private:true}};
+ const execute=(actual:typeof run)=>runInNewContext(script,{require:(name:string)=>{
+  if(name==='./release/acceptance-trigger.json')return pinned;
+  if(name==='./dist/runtime-artifact/run.json')return actual;
+  throw new Error('unlisted workflow fixture import');
+ }});
+ assert.doesNotThrow(()=>execute(run));
+ for(const branch of ['native-proof','delivery/0.1.1','refs/heads/main'])assert.throws(()=>execute({...run,head_branch:branch}),/trusted validation/);
+ for(const changed of [{conclusion:'failure'},{head_sha:'c'.repeat(40)},{path:'.github/workflows/native.yml'}])assert.throws(()=>execute({...run,...changed}),/trusted validation/);
+ assert.throws(()=>execute({...run,repository:{id:1435368889,private:false}}),/trusted validation/);
+});
+
+test('trusted publication and acceptance push routes follow main and checked-in workflow mirrors agree',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ for(const name of ['application','release','native-preflight']){
+  const actual=await readFile(new URL('../../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+  assert.match(actual,/^  push:\n    branches: \[main\]/m,name+' push must be main-only');
+  const mirror=await readFile(new URL('../../docs/'+(name==='native-preflight'?'native-preflight':name)+'-workflow.yml',import.meta.url),'utf8');
+  assert.equal(mirror,actual,name+' documentation must match actual workflow');
+ }
+ const runtime=await readFile(new URL('../../.github/workflows/runtime.yml',import.meta.url),'utf8');
+ assert.match(runtime,/^  push:\n    branches: \[main\]/m,'runtime proof push must be main-only');
 });

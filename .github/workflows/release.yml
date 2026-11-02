@@ -2,7 +2,7 @@
 name: Publish verified Maviso release
 on:
   push:
-    branches: [native-proof]
+    branches: [main]
     paths: ['release/publish.json']
 permissions:
   contents: read

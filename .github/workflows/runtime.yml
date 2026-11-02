@@ -2,6 +2,7 @@ name: Packaged macOS runtime validation
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths: ['runtime/**', 'scripts/package-runtime.sh', 'scripts/runtime-*.sh', 'tests/runtime/**', '.github/workflows/runtime.yml']
 permissions:
   contents: read

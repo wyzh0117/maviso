@@ -3,7 +3,7 @@ name: Partial native workspace preflight
 on:
   workflow_dispatch:
   push:
-    branches: [native-proof]
+    branches: [main]
     paths: ['.github/workflows/native-preflight.yml', 'release/preflight-trigger.json']
 permissions:
   contents: read

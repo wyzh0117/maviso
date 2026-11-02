@@ -3,7 +3,7 @@ name: Full native Maviso acceptance
 on:
   workflow_dispatch:
   push:
-    branches: [native-proof]
+    branches: [main]
     paths: ['.github/workflows/application.yml', 'release/acceptance-trigger.json']
 permissions:
   contents: read
@@ -39,7 +39,7 @@ jobs:
           gh api "repos/wyzh0117/maviso/actions/runs/$RUN_ID" > dist/runtime-artifact/run.json
           node - <<'NODE'
           const p=require('./release/acceptance-trigger.json'),r=require('./dist/runtime-artifact/run.json');
-          if(r.status!=='completed'||r.conclusion!=='success'||r.head_sha!==p.runtimeHead||r.head_branch!=='native-proof'||r.path!=='.github/workflows/runtime.yml'||r.repository.id!==1435368889||r.repository.private!==true)throw Error('Pinned runtime run was not a successful trusted validation');
+          if(r.status!=='completed'||r.conclusion!=='success'||r.head_sha!==p.runtimeHead||r.head_branch!=='main'||r.path!=='.github/workflows/runtime.yml'||r.repository.id!==1435368889||r.repository.private!==true)throw Error('Pinned runtime run was not a successful trusted validation');
           NODE
           gh run download "$RUN_ID" --repo wyzh0117/maviso --name runtime-macos26-arm64 --dir dist/runtime-artifact
           tar -xzf dist/runtime-artifact/runtime-macos-arm64.tar.gz -C dist

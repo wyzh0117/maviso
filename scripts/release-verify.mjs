@@ -13,7 +13,7 @@ export function verifyReleaseEvidence(input){
  assert(/^[a-f0-9]{64}$/.test(m.archiveSHA256),'Release requires expected archive SHA-256');
  assert(r?.id===m.acceptanceRunId&&r.status==='completed'&&r.conclusion==='success','Acceptance workflow did not complete successfully');
  assert(r.repository?.id===1435368889&&r.repository.full_name==='wyzh0117/maviso'&&r.repository.private===true,'Unexpected repository or visibility');
- assert(r.head_sha===m.sourceCommit&&r.head_branch==='native-proof'&&r.path==='.github/workflows/application.yml'&&['push','workflow_dispatch'].includes(r.event),'Artifact is not the trusted full application acceptance run');
+ assert(r.head_sha===m.sourceCommit&&r.head_branch==='main'&&r.path==='.github/workflows/application.yml'&&['push','workflow_dispatch'].includes(r.event),'Artifact is not the trusted full application acceptance run');
  assert(e?.status==='passed'&&Array.isArray(e.checks)&&e.checks.length>0&&e.checks.every(x=>x.passed===true),'Native acceptance checks failed');
  assert(Array.isArray(e.screenshots)&&e.screenshots.length>=5,'Actual native UI evidence missing');
  assert(e.liveModelGate?.status==='passed'&&e.liveModelGate.maximum===16,'Bounded real model acceptance missing');
