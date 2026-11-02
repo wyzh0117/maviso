@@ -1,6 +1,32 @@
 import AppKit
 import WebKit
 
+struct NativeThemeBootstrap {
+    let theme:String
+    init(preference:String?){theme=preference=="dark" ? "dark":"light"}
+    var userScript:WKUserScript {
+        let source="""
+        (() => {
+          const theme = "\(theme)";
+          Object.defineProperty(window, "mavisoInitialTheme", { value: theme });
+          const apply = () => {
+            const root = document.documentElement;
+            if (!root) return false;
+            root.setAttribute("data-theme", theme);
+            return true;
+          };
+          if (!apply()) {
+            const observer = new MutationObserver(() => {
+              if (apply()) observer.disconnect();
+            });
+            observer.observe(document, { childList: true, subtree: true });
+          }
+        })();
+        """
+        return WKUserScript(source:source,injectionTime:.atDocumentStart,forMainFrameOnly:true)
+    }
+}
+
 public final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     public let workspace:WKWebView
     public var browser:BrowserHost { browsers[activeTabID]! }
@@ -10,6 +36,9 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
     private let services:NativeHostServices?
     private let serviceError:String?
     private let mediaHandler:DocumentMediaHandler?
+    private let themePreferences:any ThemePreferenceStore
+    public var onAcceptanceReady:(()->Void)?
+    private var acceptanceReadyDelivered=false
     private var inFlight=Set<String>()
     private let closeCoordinator=NativeCloseCoordinator()
     private var closureAuthorized=false
@@ -24,12 +53,17 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
     private var browserRect:BrowserRect?
     private var browserVisible=false
     private let schemeHandler:BundledSchemeHandler
-    public init(workspaceRoot:URL=NativeResources.workspace,browserConfiguration:WKWebViewConfiguration=WKWebViewConfiguration(),applicationRoot:URL?=nil,serviceResources:URL?=nil,hostServices:NativeHostServices?=nil) {
+    public init(workspaceRoot:URL=NativeResources.workspace,browserConfiguration:WKWebViewConfiguration=WKWebViewConfiguration(),applicationRoot:URL?=nil,serviceResources:URL?=nil,hostServices:NativeHostServices?=nil,acceptanceSession:IsolatedAcceptanceSession?=nil,themePreferences:any ThemePreferenceStore=StandardThemePreferences()) {
+        let initialTheme=NativeThemeBootstrap(preference:themePreferences.loadTheme())
         let proof=workspaceRoot.standardizedFileURL==NativeResources.root.appendingPathComponent("Web").standardizedFileURL
         productMode = !proof
         var service:NativeHostServices?,failure:String?
-        if !proof{do{service=try hostServices ?? NativeHostServices(applicationRoot:applicationRoot,resourceRoot:serviceResources)}catch{failure=error.localizedDescription}}
-        services=service;serviceError=failure
+        if !proof{do{
+            if let hostServices{service=hostServices}
+            else if let acceptanceSession{service=try NativeHostServices(acceptanceSession:acceptanceSession,resourceRoot:serviceResources ?? Bundle.main.resourceURL!)}
+            else{service=try NativeHostServices(applicationRoot:applicationRoot,resourceRoot:serviceResources)}
+        }catch{failure=error.localizedDescription}}
+        services=service;serviceError=failure;self.themePreferences=themePreferences
         mediaHandler=service.map{DocumentMediaHandler(registry:$0.assets)}
         let config=WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -57,6 +91,7 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         workspace.setAccessibilityLabel("可信整理稿编辑工作区")
         workspace.navigationDelegate=self
         config.userContentController.add(WeakScriptHandler(self),name:"mavisoHost")
+        config.userContentController.addUserScript(initialTheme.userScript)
         if let bootstrap=try? String(contentsOf:NativeResources.root.appendingPathComponent("HostBridge.js"),encoding:.utf8) {
             config.userContentController.addUserScript(WKUserScript(source:bootstrap,injectionTime:.atDocumentStart,forMainFrameOnly:true))
         }
@@ -68,8 +103,7 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         services?.window=window
         services?.onEvent={ [weak self] type,payload in self?.emit(type,payload:payload) }
         glassHeader.onThemeChange={ [weak self] value in self?.setTheme(value) }
-        let saved=UserDefaults.standard.string(forKey:"maviso.theme")
-        setTheme(saved=="dark" ? "dark":"light",persist:false)
+        setTheme(initialTheme.theme,persist:false)
         layoutViews()
         workspace.load(URLRequest(url:URL(string:"maviso://app/index.html")!))
     }
@@ -86,8 +120,9 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         guard ["light","dark"].contains(value) else{return}
         theme=value
         window?.appearance=NSAppearance(named:value=="dark" ? .darkAqua:.aqua)
+        workspace.underPageBackgroundColor=NSColor.windowBackgroundColor
         glassHeader.themeControl.selectedSegment=value=="dark" ? 1:0
-        if persist {UserDefaults.standard.set(value,forKey:"maviso.theme")}
+        if persist {themePreferences.saveTheme(value)}
         emit("theme.changed",payload:["theme":value])
     }
     public func emit(_ type:String,payload:[String:Any]) { deliver(["type":type,"payload":payload],function:"emit") }
@@ -116,15 +151,28 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         switch request.method {
         case "host.ready","host.capabilities":
             ready=true
-            var result:[String:Any]=["native":true,"nativeHeader":productMode,"nativeGlass":true,"theme":theme,"minimumMacOS":"26.0","browserIsolation":"separate-webview-and-content-world","fileAccess":services != nil,"taskLauncher":false,"keychain":services != nil,"reducedTransparency":glassHeader.isReducedTransparency]
+            var result:[String:Any]=["native":true,"nativeHeader":productMode,"nativeGlass":true,"theme":theme,"recoveryDismissedRefs":themePreferences.loadDismissedRecoveryRefs(),"minimumMacOS":"26.0","browserIsolation":"separate-webview-and-content-world","fileAccess":services?.allowsDocumentAccess ?? false,"taskLauncher":false,"keychain":services?.usesPersistentCredentials ?? false,"reducedTransparency":glassHeader.isReducedTransparency]
             if let serviceError{result["serviceError"]=serviceError}
+            var acceptanceWorkerReady=false
             if let services{
-                do{let initialized=try await services.initialize();result["recovery"]=initialized["recovery"] ?? [];result["taskLauncher"]=true}
-                catch{result["serviceError"]=error.localizedDescription;result["recovery"]=[]}
+                do{let initialized=try await services.initialize();result["recovery"]=initialized["recovery"] ?? [];result["taskLauncher"]=services.allowsTaskLaunch;acceptanceWorkerReady=true}
+                catch{result["serviceError"]=error.localizedDescription;result["recovery"]=[];if onAcceptanceReady != nil{fputs("MAVISO_ISOLATED_WORKER_START_FAILED\n",stderr);fflush(stderr)}}
             }
+            if acceptanceWorkerReady && !acceptanceReadyDelivered,let onAcceptanceReady{acceptanceReadyDelivered=true;onAcceptanceReady()}
             return result
+        case "host.recoveryDismissedRefs.add":
+            guard let refs=request.params["refs"] as? [String] else{throw HostError.invalid("Invalid recovery references")}
+            try themePreferences.addDismissedRecoveryRefs(refs);return ["refs":themePreferences.loadDismissedRecoveryRefs()]
+        case "host.recoveryDismissedRefs.remove":
+            guard let refs=request.params["refs"] as? [String] else{throw HostError.invalid("Invalid recovery references")}
+            try themePreferences.removeDismissedRecoveryRefs(refs);return ["refs":themePreferences.loadDismissedRecoveryRefs()]
         case "host.closeReady":
             guard let id=request.params["requestId"] as? String,let approved=request.params["approved"] as? Bool else{throw HostError.invalid("Invalid native close acknowledgement")}
+            guard closeCoordinator.isPending(requestID:id) else{return ["applied":false]}
+            if approved,let services{
+                let cleanup=await services.cleanupActivePreviewsForClose()
+                if cleanup.pendingCount>0 || !cleanup.stateSaved{let message=cleanup.stateSaved ? "原件预览清理未完成；窗口仍会按你的关闭选择继续关闭，剩余预览编号已记录并会在下次启动重试。":"预览清理状态未能完整保存；窗口仍按你的关闭选择继续关闭。没有扫描或删除其他文件。";services.onEvent?("host.error",["message":message])}
+            }
             return ["applied":closeCoordinator.complete(requestID:id,approved:approved)]
         case "host.state":
             let p=request.params
@@ -182,6 +230,7 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         requestClose{[weak self] approved in if approved{self?.window?.performClose(nil)}};return false
     }
     public func shutdown(){closureAuthorized=true;services?.worker.stop();for browser in browsers.values{browser.webView.stopLoading()}}
+    public func stopForIsolatedTermination()async->Bool{guard let services else{return true};return await services.stopForIsolatedTermination()}
     public func windowWillClose(_ notification:Notification){shutdown()}
     private func applyBrowserRect() {
         guard let rect=browserRect,browserVisible else{browser.webView.isHidden=true;quoteButton.isHidden=true;return}

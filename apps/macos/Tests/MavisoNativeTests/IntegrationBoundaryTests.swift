@@ -34,6 +34,16 @@ final class IntegrationBoundaryTests:XCTestCase {
         XCTAssertThrowsError(try resolver.register(documentRef:"doc-1",root:base))
         XCTAssertThrowsError(try resolver.register(documentRef:"other-doc",root:root))
     }
+    func testOnlyUUIDPreviewRefsMayRegisterTheirExactPrivatePagesRoot() throws {
+        let base=try temporaryRoot();defer{try? FileManager.default.removeItem(at:base)}
+        let ref=UUID().uuidString.lowercased(),root=base.appendingPathComponent("previews",isDirectory:true).appendingPathComponent(ref,isDirectory:true),pages=root.appendingPathComponent("pages",isDirectory:true)
+        try FileManager.default.createDirectory(at:pages,withIntermediateDirectories:true)
+        let page=pages.appendingPathComponent("page-1.png");try Data([137,80,78,71]).write(to:page)
+        let registry=DocumentAssetRegistry(dataRoot:base);try registry.register(documentRef:ref,root:root)
+        XCTAssertEqual(try registry.resolve(URL(string:"maviso-file://\(ref)/pages/page-1.png")!),page)
+        XCTAssertThrowsError(try registry.register(documentRef:"not-a-preview-uuid",root:root))
+        XCTAssertThrowsError(try registry.register(documentRef:ref,root:base))
+    }
     func testExternalResourceOpenIsScopedAndCannotRunPrograms() throws {
         let base=try temporaryRoot(),root=base.appendingPathComponent("doc");try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:base)}
         for name in ["original.docx","preview.pdf","active.html","script.sh"]{try Data("synthetic".utf8).write(to:root.appendingPathComponent(name))}

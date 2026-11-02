@@ -3,10 +3,12 @@ set -euo pipefail
 if [[ -n "${MAVISO_DEEPSEEK_TEST_KEY:-}" ]];then unset MAVISO_DEEPSEEK_TEST_KEY;echo 'Relocation and shipped-launch verification must be secret-free.' >&2;exit 65;fi
 unset MAVISO_DEEPSEEK_TEST_KEY
 if [[ "$(uname -s)" != Darwin ]];then echo 'Relocated app verification requires macOS 26+; no native verification was run.' >&2;exit 78;fi
-ROOT="$(cd "$(dirname "$0")/.." && pwd)";cd "$ROOT"
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)";cd "$ROOT"
 BIN="${1:?precompiled native test executable required}"
 OUT="${2:?evidence directory required}"
-[[ "$BIN" == "$ROOT/apps/macos/.build/"* && -x "$BIN" ]] || { echo 'Require the precompiled trusted native test target.' >&2;exit 66; }
+OUT="$(cd "$OUT" && pwd -P)"
+source scripts/native-harness-path.sh
+require_trusted_native_harness "$OUT" "$BIN"
 STAGE="$ROOT/dist/native-acceptance/Relocated 满视 Workspace"
 APP="$STAGE/Maviso.app"
 mkdir -p "$OUT/relocation"

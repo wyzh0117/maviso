@@ -8,6 +8,7 @@ import Foundation
     private var completions:[(Bool)->Void]=[]
     private var timer:Task<Void,Never>?
     public init(timeout:TimeInterval=30){self.timeout=timeout}
+    public func isPending(requestID:String)->Bool{pendingID==requestID}
     public func request(completion:@escaping(Bool)->Void){
         completions.append(completion)
         guard pendingID==nil else{return}

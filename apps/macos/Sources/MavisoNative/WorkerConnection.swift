@@ -1,7 +1,8 @@
 import Foundation
 
 public struct WorkerFailure:Error,LocalizedError {
-    public let code:String,message:String
+    public let code:String,message:String,status:Int?
+    public init(code:String,message:String,status:Int?=nil){self.code=code;self.message=message;self.status=status}
     public var errorDescription:String?{message}
 }
 
@@ -14,22 +15,34 @@ public struct WorkerFailure:Error,LocalizedError {
     private var diagnostic:FileHandle?
     private var decoder=JSONLineDecoder()
     private var epoch=UUID()
+    private var processToken:UUID?
+    public private(set) var processGeneration:UUID?
     private var pending:[String:CheckedContinuation<Any,Error>]=[:]
     private var timers:[String:Task<Void,Never>]=[:]
     private let writes=DispatchQueue(label:"app.maviso.worker-stdin")
+    private let childEnvironment:[String:String]?
     public var isRunning:Bool {process?.isRunning==true}
-    public init() {}
+    public init(childEnvironment:[String:String]?=nil) {self.childEnvironment=childEnvironment}
     public func launch(node:URL,script:URL)throws{
         guard process==nil,FileManager.default.isExecutableFile(atPath:node.path),FileManager.default.fileExists(atPath:script.path) else{throw HostError.unavailable("本地任务运行时尚未安装到应用包，请重新构建完整应用")}
-        let token=UUID();epoch=token
+        let token=UUID();epoch=token;processGeneration=token
         let child=Process(),stdin=Pipe(),stdout=Pipe(),stderr=Pipe();child.executableURL=node;child.arguments=[script.path]
-        child.environment=["PATH":node.deletingLastPathComponent().path+":/usr/bin:/bin:/usr/sbin:/sbin","HOME":FileManager.default.homeDirectoryForCurrentUser.path,"TMPDIR":NSTemporaryDirectory(),"LANG":"en_US.UTF-8"]
+        var environment=["PATH":node.deletingLastPathComponent().path+":/usr/bin:/bin:/usr/sbin:/sbin","LANG":"en_US.UTF-8"]
+        environment["HOME"]=childEnvironment?["HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path
+        environment["TMPDIR"]=childEnvironment?["TMPDIR"] ?? NSTemporaryDirectory()
+        if let fixedHome=childEnvironment?["CFFIXED_USER_HOME"]{environment["CFFIXED_USER_HOME"]=fixedHome}
+        if childEnvironment?["MAVISO_ISOLATED_TEST_SLOW_WORKER_SHUTDOWN"]=="1"{environment["MAVISO_ISOLATED_TEST_SLOW_WORKER_SHUTDOWN"]="1"}
+        child.environment=environment
         child.standardInput=stdin;child.standardOutput=stdout;child.standardError=stderr
         stdout.fileHandleForReading.readabilityHandler={ [weak self] handle in let data=handle.availableData;Task{@MainActor in guard self?.epoch==token else{return};self?.receive(data)} }
         // Raw worker stderr is never reflected into UI or ordinary logs.
         stderr.fileHandleForReading.readabilityHandler={handle in _=handle.availableData}
-        child.terminationHandler={ [weak self] _ in Task{@MainActor in guard self?.epoch==token else{return};self?.stop()} }
-        try child.run();process=child;input=stdin.fileHandleForWriting;output=stdout.fileHandleForReading;diagnostic=stderr.fileHandleForReading
+        child.terminationHandler={ [weak self] _ in Task{@MainActor in
+            guard let self,self.processToken==token else{return}
+            if self.epoch==token{self.stop()}
+            else{self.confirmExitedProcess(child,token:token)}
+        }}
+        try child.run();process=child;processToken=token;input=stdin.fileHandleForWriting;output=stdout.fileHandleForReading;diagnostic=stderr.fileHandleForReading
     }
     public func request(_ method:String,params:[String:Any],timeout:TimeInterval=900) async throws -> Any{
         guard isRunning,let input else{throw HostError.unavailable("本地任务进程尚未启动或已停止")}
@@ -49,16 +62,45 @@ public struct WorkerFailure:Error,LocalizedError {
         do{for object in try decoder.append(data){
             if let id=object["id"] as? String,let callback=pending.removeValue(forKey:id){
                 timers.removeValue(forKey:id)?.cancel()
-                if let error=object["error"] as? [String:Any]{callback.resume(throwing:WorkerFailure(code:error["code"] as? String ?? "worker_error",message:error["message"] as? String ?? "本地任务失败"))}
+                if let error=object["error"] as? [String:Any]{callback.resume(throwing:WorkerFailure(code:error["code"] as? String ?? "worker_error",message:error["message"] as? String ?? "本地任务失败",status:error["httpStatus"] as? Int))}
                 else if let result=object["result"]{callback.resume(returning:result)}else{callback.resume(returning:NSNull())}
-            }else if let type=object["type"] as? String,["job.updated","job.delta","worker.error","acceptance.http"].contains(type),let payload=object["payload"] as? [String:Any]{onEvent?(type,payload)}
+            }else if let type=object["type"] as? String,["job.updated","job.delta","worker.error","acceptance.http","document.progress"].contains(type),let payload=object["payload"] as? [String:Any]{onEvent?(type,payload)}
         }}catch{stop()}
     }
     public func stop(){
-        epoch=UUID();output?.readabilityHandler=nil;diagnostic?.readabilityHandler=nil
+        let wasActive=processGeneration != nil
+        epoch=UUID();processGeneration=nil;output?.readabilityHandler=nil;diagnostic?.readabilityHandler=nil
         if process?.isRunning==true{process?.terminate()};try? input?.close();try? output?.close();try? diagnostic?.close()
-        process=nil;input=nil;output=nil;diagnostic=nil;decoder=JSONLineDecoder()
+        if let child=process,let token=processToken,!child.isRunning{confirmExitedProcess(child,token:token)}
+        input=nil;output=nil;diagnostic=nil;decoder=JSONLineDecoder()
         let callbacks=Array(pending.values);pending.removeAll();for timer in timers.values{timer.cancel()};timers.removeAll()
-        for callback in callbacks{callback.resume(throwing:HostError.unavailable("本地任务进程已停止或超时；已保存的恢复稿仍保留"))};onStop?()
+        for callback in callbacks{callback.resume(throwing:HostError.unavailable("本地任务进程已停止或超时；已保存的恢复稿仍保留"))};if wasActive{onStop?()}
+    }
+    private func confirmExitedProcess(_ child:Process,token:UUID){
+        guard processToken==token,process === child,!child.isRunning else{return}
+        process=nil;processToken=nil
+    }
+    public func stopGracefully(timeout:TimeInterval=4)async->Bool{
+        guard let child=process else{return true}
+        guard child.isRunning else{
+            if let token=processToken{
+                if epoch==token{stop()}else{confirmExitedProcess(child,token:token)}
+            }
+            return true
+        }
+        let budget=max(0.1,min(timeout,6))
+        let deadline=ProcessInfo.processInfo.systemUptime+budget
+        do{_=try await request("shutdown",params:[:],timeout:min(3,budget))}catch{}
+        while child.isRunning && ProcessInfo.processInfo.systemUptime<deadline{
+            try? await Task.sleep(nanoseconds:50_000_000)
+        }
+        if child.isRunning{child.terminate()}
+        let terminateDeadline=ProcessInfo.processInfo.systemUptime+1
+        while child.isRunning && ProcessInfo.processInfo.systemUptime<terminateDeadline{
+            try? await Task.sleep(nanoseconds:50_000_000)
+        }
+        let stopped = !child.isRunning
+        if process === child{stop()}
+        return stopped
     }
 }

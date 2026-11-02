@@ -12,17 +12,25 @@ MODE="${1:---all}"
 if [[ -n "$NATIVE_SECRET" && "$MODE" != --run-only ]];then echo 'Secret-enabled acceptance requires --run-only after a separate secret-free --build-only step.' >&2;exit 64;fi
 OUT="${NATIVE_INTEGRATION_ARTIFACTS:-$ROOT/artifacts/native-integration}"
 mkdir -p "$OUT" dist/native-acceptance
+OUT="$(cd "$OUT" && pwd -P)"
+HARNESS_SCRATCH="$OUT/swiftpm-harness"
 if [[ "$MODE" != --run-only ]];then
  node scripts/native-sanitizer-probe.mjs
  bash scripts/native-build.sh --full 2>&1 | tee "$OUT/build.log"
- BIN="$(swift build --package-path apps/macos --configuration "${CONFIGURATION:-debug}" --show-bin-path)/MavisoIntegrationTest"
+ # Keep the test-only initializer internal: compile only this Release harness
+ # testable in an isolated scratch path, after the production products built.
+ swift build --package-path apps/macos --configuration "${CONFIGURATION:-debug}" \
+  --product MavisoIntegrationTest --scratch-path "$HARNESS_SCRATCH" -Xswiftc -enable-testing
+ BIN="$(swift build --package-path apps/macos --configuration "${CONFIGURATION:-debug}" \
+  --product MavisoIntegrationTest --scratch-path "$HARNESS_SCRATCH" --show-bin-path)/MavisoIntegrationTest"
  printf '%s\n' "$BIN" > dist/native-acceptance/executable-path.txt
  shasum -a 256 "$BIN" > dist/native-acceptance/executable.sha256
  bash scripts/native-relocation-test.sh "$BIN" "$OUT"
  if [[ "$MODE" == --build-only ]];then exit 0;fi
 fi
 IFS= read -r BIN < dist/native-acceptance/executable-path.txt
-[[ "$BIN" == "$ROOT/apps/macos/.build/"* && -x "$BIN" ]] || { echo 'Prebuilt trusted native harness is missing.' >&2;exit 66; }
+source scripts/native-harness-path.sh
+require_trusted_native_harness "$OUT" "$BIN"
 shasum -a 256 -c dist/native-acceptance/executable.sha256
 IFS= read -r RELOCATED_APP < dist/native-acceptance/relocated-app-path.txt
 [[ "$RELOCATED_APP" == "$ROOT/dist/native-acceptance/Relocated 满视 Workspace/Maviso.app" && -d "$RELOCATED_APP" ]] || { echo 'Verified relocated product is missing.' >&2;exit 66; }
@@ -35,14 +43,19 @@ cleanup(){
  local status=$?
  stop_native_fixture_server
  if [[ "$ORIGINAL" == absent ]];then defaults delete com.apple.universalaccess reduceTransparency 2>/dev/null || true;else defaults write com.apple.universalaccess reduceTransparency -bool "$ORIGINAL";fi
- if [[ -f "$OUT/temporary-keychain-service.txt" ]];then
-  local service;IFS= read -r service < "$OUT/temporary-keychain-service.txt" || true
-  if [[ "$service" =~ ^app\.maviso\.integration\.[A-Za-z0-9-]+$ ]];then
-   security delete-generic-password -s "$service" >/dev/null 2>&1 || true
-   local found=0;security find-generic-password -s "$service" >/dev/null 2>&1 || found=$?
-   if [[ "$found" == 44 ]];then printf 'true\n' > "$OUT/keychain-cleanup.txt";else printf 'false\n' > "$OUT/keychain-cleanup.txt";status=1;fi
-  else status=1;fi
- fi
+ if [[ -n "$NATIVE_SECRET" ]];then
+  if python3 - "$OUT/results.json" "$OUT/private-test-session" <<'PY'
+import json,pathlib,sys
+result=json.loads(pathlib.Path(sys.argv[1]).read_text())
+gate=result.get('liveModelGate',{})
+assert gate.get('status')=='passed'
+assert gate.get('credentialStore')=='in-memory native test session'
+assert gate.get('keychainPersistence')=='not used'
+assert gate.get('credentialCleanup')=='cleared'
+assert not pathlib.Path(sys.argv[2]).exists(), 'temporary public model config and session root must be removed'
+PY
+  then printf 'cleared; session-memory only; temporary public config removed\n' > "$OUT/session-credential-cleanup.txt";else printf 'failed\n' > "$OUT/session-credential-cleanup.txt";status=1;fi
+ else printf 'not_requested\n' > "$OUT/session-credential-cleanup.txt";fi
  # The only additional recipient of the env key is this explicitly secret-aware
  # literal scanner. Matching artifacts are deleted; neither key nor matching bytes print.
  if ! MAVISO_DEEPSEEK_TEST_KEY="$NATIVE_SECRET" python3 - "$OUT" "$ROOT" <<'PY'

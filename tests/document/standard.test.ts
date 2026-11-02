@@ -9,6 +9,13 @@ test('standard HTML retains nested merged cells and note links without private J
  const clean=html.replace(/ data-[\w-]+="[^"]*"/g,'');const reopened=parseHTML(clean);const again=serializeHTML(reopened);
  assert.equal((again.match(/<table/g)||[]).length,2);assert.match(again,/nested/);assert.match(again,/note-1/);assert.equal(reopened.title,'报告');
 });
+test('ordinary HTML hyperlinks stay inline without being promoted into source records',()=>{
+ const doc=parseHTML('<p>Before <a href="https://example.com/article">external link</a> between <a href="related.html">local link</a> after</p>');
+ assert.equal(doc.sources.length,0);
+ assert.equal(doc.sections[0].blocks[0].sourceId,undefined);
+ assert.match(doc.sections[0].blocks[0].html,/Before <a href="https:\/\/example\.com\/article">external link<\/a> between <a href="related\.html">local link<\/a> after/);
+ assert.match(serializeHTML(doc),/Before <a href="https:\/\/example\.com\/article">external link<\/a> between <a href="related\.html">local link<\/a> after/);
+});
 test('sanitizer removes executable schemes, active content, external media and file paths',()=>{
  const html=sanitizeContentHTML('<p onclick="evil()">ok<script>evil()</script></p><iframe src="https://x"></iframe><img src="file:///etc/passwd"><img src="https://evil/a"><img src="../secret"><a href="javascript:evil()">bad</a><a href="https://example.com">link</a><video src="assets/movie.mp4" controls></video>');
  assert.doesNotMatch(html,/onclick|script|iframe|file:|evil\/a|\.\.\/|javascript:/);assert.match(html,/https:\/\/example.com/);assert.match(html,/assets\/movie.mp4/);
@@ -27,3 +34,84 @@ test('quoted excerpts and before/after context survive as readable ordinary HTML
 test('source records preserve cached local path plus original URL and distinct quotes from one page',()=>{let d=parseHTML('<p>Body</p>');d.sources=[{id:'one',title:'First quote',relativePath:'sources/page.html',url:'https://example.com/page',capturedAt:'2026-10-27',excerpt:'First excerpt'},{id:'two',title:'Second quote',url:'https://example.com/page',capturedAt:'2026-10-27',excerpt:'Second excerpt'}];d=parseHTML(serializeHTML(d));assert.equal(d.sources.length,2);assert.equal(d.sources[0].relativePath,'sources/page.html');assert.equal(d.sources[0].url,'https://example.com/page');assert.equal(d.sources[1].excerpt,'Second excerpt');});
 test('editable HTML cannot resurrect verified video and metadata removal keeps library links outside body',()=>{let d=parseHTML('<p>Body only</p>');d.media=[{id:'video',kind:'video',title:'Saved video',relativePath:'assets/full.mp4',url:'https://example.com/v',state:'verified',verification:{checkedAt:'2026-10-27',toolVersions:{ffmpeg:'test'},sha256:'a',decoded:true,fragmentsComplete:true,reasons:[]}}];const html=serializeHTML(d);const reopened=parseHTML(html);assert.equal(reopened.media[0].state,'unverified');assert.equal(reopened.media[0].verification,undefined);const stripped=parseHTML(html.replace(/ data-[\w-]+="[^"]*"/g,''));assert.ok(stripped.sections.flatMap(s=>s.blocks).every(b=>!b.html.includes('Saved video')));assert.match(serializeHTML(stripped),/assets\/full.mp4/);});
 test('Markdown quote provenance retains literal formatting characters across blank lines',()=>{const d=parseHTML('<p>Body</p>');d.sources=[{id:'quote-blank',title:'Quote',capturedAt:'2026-10-27',excerpt:'first\n\n**literal asterisks** <not markup>',contextBefore:'before\n\n_under_score_',contextAfter:'after\r\n\r\n# not heading'}];const reopened=parseMarkdown(serializeMarkdown(d));assert.equal(reopened.sources[0].excerpt,d.sources[0].excerpt);assert.equal(reopened.sources[0].contextBefore,d.sources[0].contextBefore);assert.equal(reopened.sources[0].contextAfter,d.sources[0].contextAfter);});
+
+test('Markdown serialization uses readable syntax while preserving section boundaries',()=>{
+ const doc=parseHTML('<h1>Smoke Test Markdown</h1><p>Paragraph with <strong>bold</strong>, <em>emphasis</em>, and <a href="https://example.test/ref" title="reference">a link</a>.</p><ol><li>First ordered</li><li>Second ordered</li></ol><ul><li>First bullet</li><li>Second bullet</li></ul><pre><code>const answer = 42;\n</code></pre><table><thead><tr><th>Name</th><th>Value</th></tr></thead><tbody><tr><td>A</td><td>1</td></tr></tbody></table>','edit-sample');
+ const md=serializeMarkdown(doc);
+ assert.match(md,/<section data-maviso-section=/);const content=md.slice(md.indexOf('</h2>')+5,md.indexOf('</section>'));assert.doesNotMatch(content,/<(?:p|ol|ul|pre|table)\b/);assert.doesNotMatch(md,/<footer data-maviso-metadata=/);
+ assert.match(md,/^# Smoke Test Markdown$/m);assert.match(md,/\*\*bold\*\*/);assert.match(md,/\*emphasis\*/);assert.match(md,/\[a link\]\(https:\/\/example\.test\/ref "reference"\)/);
+ assert.match(md,/^1\. First ordered$/m);assert.match(md,/^- First bullet$/m);assert.match(md,/```[\s\S]*const answer = 42;[\s\S]*```/);
+ assert.match(md,/^\| Name \| Value \|$/m);assert.match(md,/^\| --- \| --- \|$/m);assert.match(md,/^\| A \| 1 \|$/m);
+ const reopened=parseMarkdown(md);assert.equal(reopened.title,'edit-sample');assert.equal(reopened.sections.length,1);assert.equal(reopened.sections[0].title,'正文');
+ assert.ok(reopened.sections[0].blocks.some(block=>block.kind==='heading'&&block.html.includes('Smoke Test Markdown')));
+ assert.ok(reopened.sections[0].blocks.some(block=>block.kind==='list'&&block.html.includes('First ordered')));
+ assert.ok(reopened.sections[0].blocks.some(block=>block.kind==='list'&&block.html.includes('First bullet')));
+ assert.ok(reopened.sections[0].blocks.some(block=>block.html.includes('<pre><code>const answer = 42;')));
+ assert.ok(reopened.sections[0].blocks.some(block=>block.kind==='table'&&block.html.includes('<td>A</td>')));
+});
+test('Markdown serialization keeps meaningful source metadata and attributed raw HTML roundtrippable',()=>{
+ const doc=parseHTML('<aside id="callout" title="Keep this"><p>Purposeful <strong>HTML</strong> note.</p><a href="#target" title="jump">Jump</a></aside>','Annotated');
+ doc.originals=[{relativePath:'sources/original.md',sha256:'a'.repeat(64),format:'md'}];doc.sources=[{id:'source-1',title:'Reference',url:'https://example.test/source',capturedAt:'2026-11-01T00:00:00Z'}];
+ const md=serializeMarkdown(doc);assert.match(md,/<aside id="callout" title="Keep this">/);assert.match(md,/<a href="#target" title="jump">Jump<\/a>/);assert.match(md,/<footer data-maviso-metadata=/);
+ const reopened=parseMarkdown(md);assert.equal(reopened.originals[0]?.relativePath,'sources/original.md');assert.equal(reopened.originals[0]?.sha256,'a'.repeat(64));assert.equal(reopened.sources[0]?.title,'Reference');
+ assert.match(reopened.sections[0].blocks[0]?.html??'',/id="callout"/);assert.match(reopened.sections[0].blocks[0]?.html??'',/title="jump"/);
+});
+test('Markdown fenced code preserves literal tags, quotes, and an embedded fence',()=>{
+ const source=parseHTML('<pre><code>const html = "&lt;tag title=&quot;x&quot;&gt;value&lt;/tag&gt;";\nconst fence = "&#96;&#96;&#96;";\n</code></pre>','Code');
+ const md=serializeMarkdown(source),tick=String.fromCharCode(96);
+ assert.ok(md.includes(tick.repeat(4)));
+ const reopened=parseMarkdown(md);
+ assert.ok(reopened.sections[0].blocks.some(block=>block.html.includes('&lt;tag title="x"&gt;value&lt;/tag&gt;')));
+ assert.ok(reopened.sections[0].blocks.some(block=>block.html.includes(tick.repeat(3))));
+});
+test('Markdown link destinations and GFM table pipes are escaped without losing meaning',()=>{
+ const links=parseHTML('<p><a href="https://example.test/ref(1)" title="reference">Link</a></p>','Links');
+ assert.match(serializeMarkdown(links),/https:\/\/example\.test\/ref%281%29/);
+ const table=parseHTML('<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>first</td><td>left|right</td></tr></tbody></table>');
+ const md=serializeMarkdown(table);
+ assert.ok(md.includes('| first | left'+String.fromCharCode(92)+'|right |'));
+ assert.ok(parseMarkdown(md).sections[0].blocks.some(block=>block.html.includes('<td>left|right</td>')));
+});
+test('Markdown plain text keeps HTML-looking strings and entity references literal',()=>{
+ const literals=parseHTML('<p>&lt;tag&gt; &lt;script&gt;alert(1)&lt;/script&gt; &amp;copy;</p>','Literal');
+ const literalHTML=parseMarkdown(serializeMarkdown(literals)).sections[0].blocks[0].html;
+ assert.match(literalHTML,/&lt;tag&gt;/);assert.match(literalHTML,/&lt;script&gt;alert\(1\)&lt;\/script&gt;/);assert.match(literalHTML,/&amp;copy;/);
+});
+test('Markdown text at block start keeps bullet and ordered markers literal',()=>{
+ const markers=parseHTML('<p>- bullet-looking</p><p>+ plus-looking</p><p>1. ordered-looking</p><p>2) ordered-paren-looking</p>','Markers');
+ const markdown=serializeMarkdown(markers),reopened=parseMarkdown(markdown);
+ assert.equal(reopened.sections[0].blocks.length,4);
+ assert.deepEqual(reopened.sections[0].blocks.map(block=>block.kind),['paragraph','paragraph','paragraph','paragraph']);
+ assert.ok(markdown.includes(String.fromCharCode(92)+'- bullet-looking'));
+ assert.ok(markdown.includes(String.fromCharCode(92)+'+ plus-looking'));
+ assert.ok(markdown.includes('1'+String.fromCharCode(92)+'. ordered-looking'));
+ assert.ok(markdown.includes('2'+String.fromCharCode(92)+') ordered-paren-looking'));
+});
+test('Markdown save and reopen keeps literal thematic-break and setext lines as paragraph text',()=>{
+ for(const text of ['---','----','- - -','***','___','Title\n---','Title\n===']){
+  const source=parseHTML('<p>seed</p>','Literal markers');source.sections[0].blocks[0].html='<p>'+text+'</p>';
+  const reopened=parseMarkdown(serializeMarkdown(source));
+  assert.equal(reopened.sections[0].blocks.length,1,JSON.stringify(text));
+  assert.equal(reopened.sections[0].blocks[0].kind,'paragraph',JSON.stringify(text));
+  assert.equal(reopened.sections[0].blocks[0].html,'<p>'+text+'</p>',JSON.stringify(text));
+ }
+});
+test('Markdown keeps adjacent paragraph blocks distinct after serialization',()=>{
+ const source=parseHTML('<p>first paragraph</p><p>second paragraph</p>','Paragraphs');
+ const reopened=parseMarkdown(serializeMarkdown(source));
+ assert.deepEqual(reopened.sections[0].blocks.map(block=>block.html),['<p>first paragraph</p>','<p>second paragraph</p>']);
+});
+test('GFM tables keep pipes in inline code and link destinations inside their cells',()=>{
+ const source=parseHTML('<table><thead><tr><th>Header</th></tr></thead><tbody><tr><td><code>left|right</code></td></tr><tr><td><a href="https://e.test/a|b">link</a></td></tr><tr><td><a href="https://e.test/title" title="left|right">titled link</a></td></tr><tr><td><img src="assets/image.png" alt="image" title="left|right"></td></tr></tbody></table>');
+ const reopened=parseMarkdown(serializeMarkdown(source));
+ const html=reopened.sections[0].blocks[0].html;
+ assert.match(html,/<code>left\|right<\/code>/);
+ assert.match(html,/href="https:\/\/e\.test\/a%7Cb"/);
+ assert.match(html,/href="https:\/\/e\.test\/title" title="left\|right"/);
+ assert.match(html,/<img[^>]+title="left\|right"/);
+});
+test('Markdown fenced code keeps literal Maviso section markup as code',()=>{
+ const source=parseHTML('<pre><code>&lt;section data-maviso-section="code-example"&gt;\n&lt;h2&gt;Example&lt;/h2&gt;\n&lt;p&gt;x&lt;/p&gt;\n&lt;/section&gt;\n</code></pre>','Code wrapper');
+ const reopened=parseMarkdown(serializeMarkdown(source));
+ assert.deepEqual(reopened.sections[0].blocks.map(block=>block.html),source.sections[0].blocks.map(block=>block.html));
+});

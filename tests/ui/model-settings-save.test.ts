@@ -1,49 +1,97 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {build} from 'esbuild';
-import {parseHTML} from 'linkedom';
-import {mkdtemp,writeFile,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import type {ModelConnection} from '../../packages/models/src/types.ts';
+import { build } from 'esbuild';
+import { parseHTML } from 'linkedom';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { ModelConnection } from '../../packages/models/src/types.ts';
 
-for(const firstConnection of [true,false])test(`${firstConnection?'first':'existing'} native-confirmed reordered/normalized settings enable credentials while failed, cancelled and concurrent drafts survive`,async(t)=>{
- const {window}=parseHTML('<html><body><div id="root"></div></body></html>');
- Object.assign(window,{location:{protocol:'maviso:',href:'maviso://app/'}});
- Object.defineProperty(window.document,'oninput',{value:null,configurable:true});
- Object.defineProperty(globalThis,'MessageChannel',{value:class{port1:{onmessage?:()=>void}={};port2={postMessage:()=>setTimeout(()=>this.port1.onmessage?.(),0)}},configurable:true,writable:true});
- for(const [name,value] of Object.entries({window,document:window.document,navigator:window.navigator,HTMLElement:window.HTMLElement,Node:window.Node,Event:window.Event,IS_REACT_ACT_ENVIRONMENT:true}))Object.defineProperty(globalThis,name,{value,configurable:true,writable:true});
- const connection:ModelConnection={id:'native-config',name:'Public synthetic',provider:'deepseek',protocol:'openai',baseURL:'https://api.deepseek.com',model:'deepseek-flash',credentialOrigin:'https://api.deepseek.com',timeoutMs:60000,maxOutputTokens:256};
- let server:{connections:ModelConnection[];defaultId?:string;credentialStates:Record<string,string>}={connections:firstConnection?[]:[connection],defaultId:firstConnection?undefined:connection.id,credentialStates:{[connection.id]:'missing'}};
- let mode:'save'|'cancel'|'fail'|'pending'='save',release:(()=>void)|undefined;
- const notices:string[]=[];
- const nativeSaved=(input:ModelConnection)=>Object.fromEntries(Object.entries({...input,baseURL:input.baseURL.replace(/\/+$/,''),model:input.model.trim(),credentialOrigin:new URL(input.baseURL).origin}).sort(([a],[b])=>a.localeCompare(b))) as unknown as ModelConnection;
- Object.assign(window,{maviso:{request:async(method:string,params:{connection:ModelConnection;setDefault:boolean})=>{
-  assert.equal(method,'models.save');
-  if(mode==='cancel')return null;if(mode==='fail')throw new Error('Synthetic save refusal');
-  if(mode==='pending')await new Promise<void>(resolve=>{release=resolve});
-  server={...server,connections:[nativeSaved(params.connection)],defaultId:params.setDefault?params.connection.id:server.defaultId};return structuredClone(server);
- }}});
- const bundle=await build({stdin:{contents:`import React,{act,useState} from 'react';import {createRoot} from 'react-dom/client';import {ModelSettings} from './apps/workspace/src/ModelSettings.tsx';export {act};function Harness({initial,read,report}){const [models,setModels]=useState(initial);return React.createElement(ModelSettings,{models,reload:async()=>setModels(read()),report,run:async()=>undefined,cancel:async()=>{},jobs:{}})}export function mount(el,initial,read,report){const root=createRoot(el);root.render(React.createElement(Harness,{initial,read,report}));return root}`,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,format:'esm',platform:'browser',define:{'process.env.NODE_ENV':'"development"'}});
- const directory=await mkdtemp(join(tmpdir(),'maviso-model-save-')),file=join(directory,'test.mjs');await writeFile(file,bundle.outputFiles[0].text);const ui=await import(pathToFileURL(file).href);let root:any;
- t.after(async()=>{if(root)await ui.act(async()=>root.unmount());await rm(directory,{recursive:true,force:true})});
- await ui.act(async()=>{root=ui.mount(window.document.getElementById('root'),server,()=>structuredClone(server),(message:string)=>notices.push(message))});
- const button=(title:string)=>Array.from(window.document.querySelectorAll('button')).find(e=>e.textContent===title) as any;
- const input=(title:string)=>Array.from(window.document.querySelectorAll('label.field')).find(e=>e.querySelector('span')?.textContent===title)!.querySelector('input') as any;
- const set=async(title:string,value:string)=>{await ui.act(async()=>{const field=input(title);if(!field.getAttribute('type'))field.setAttribute('type','text');Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value')!.set!.call(field,value);field.dispatchEvent(new window.Event('input',{bubbles:true}))})};
- const dirty=()=>window.document.querySelector('.connection-footer .muted')!.textContent==='有未保存更改';
- if(firstConnection){await ui.act(async()=>button('添加连接').click());await set('配置名称','Public synthetic');}
- await set('Base URL','https://api.deepseek.com/');await set('模型 ID',' deepseek-flash ');assert.equal(dirty(),true);
- await ui.act(async()=>button('保存连接').click());
- assert.equal(dirty(),false,'native normalization and JSON key ordering must not create a phantom draft');
- assert.equal(input('Base URL').value,'https://api.deepseek.com');assert.equal(input('模型 ID').value,'deepseek-flash');
- assert.equal(button('在安全窗口中设置').disabled,false);assert.equal(button('验证能力').disabled,false);
- await set('模型 ID','draft-after-save');mode='fail';await ui.act(async()=>button('保存连接').click());
- assert.equal(input('模型 ID').value,'draft-after-save');assert.equal(dirty(),true);assert.equal(notices.at(-1),'Synthetic save refusal');
- mode='cancel';const priorNotices=notices.length;await ui.act(async()=>button('保存连接').click());
- assert.equal(input('模型 ID').value,'draft-after-save');assert.equal(dirty(),true);assert.equal(notices.slice(priorNotices).some(n=>n.includes('已保存')),false,'cancel must not acknowledge a saved configuration');
- mode='pending';await ui.act(async()=>button('保存连接').click());await set('模型 ID','typed-during-save');
- assert.ok(release);await ui.act(async()=>{release!();await new Promise(resolve=>setTimeout(resolve,0))});
- assert.equal(server.connections[0].model,'draft-after-save');assert.equal(input('模型 ID').value,'typed-during-save','native save completion must not erase newer input');assert.equal(dirty(),true);assert.equal(button('在安全窗口中设置').disabled,true);
+const connection: ModelConnection = { id: 'native-config', name: 'DeepSeek · OpenAI-compatible · Old model', provider: 'deepseek', protocol: 'openai', baseURL: 'https://api.deepseek.com', model: 'old-model', credentialOrigin: 'https://api.deepseek.com', timeoutMs: 60000, maxOutputTokens: 256 };
+const catalog = [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }, { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' }];
+
+async function mount(t: import('node:test').TestContext, mode: { save: 'ok' | 'cancel' | 'fail' | 'pending'; credentialState?: 'missing' | 'set'; release?: () => void }) {
+  const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
+  Object.assign(window, { location: { protocol: 'maviso:', href: 'maviso://app/' } });
+  Object.defineProperty(window.document, 'oninput', { value: null, configurable: true });
+  Object.defineProperty(globalThis, 'MessageChannel', { value: class { port1: { onmessage?: () => void } = {}; port2 = { postMessage: () => setTimeout(() => this.port1.onmessage?.(), 0) }; }, configurable: true, writable: true });
+  for (const [name, value] of Object.entries({ window, document: window.document, navigator: window.navigator, HTMLElement: window.HTMLElement, Node: window.Node, Event: window.Event, IS_REACT_ACT_ENVIRONMENT: true })) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  const requests: Array<{ method: string; params: any }> = [], notices: string[] = [];
+  let server: any = { connections: [structuredClone(connection)], defaultId: connection.id, credentialStates: { [connection.id]: mode.credentialState ?? 'missing' } };
+  Object.assign(window, { maviso: { request: async (method: string, params: any = {}) => {
+    requests.push({ method, params });
+    if (method === 'models.discoverDraft') return { status: 'ready', models: structuredClone(catalog), credentialReady: true, leasePending: true, manualFallbackAllowed: false };
+    if (method === 'models.discardDraft') return { discarded: true };
+    if (method === 'models.save') {
+      if (mode.save === 'cancel') return null;
+      if (mode.save === 'fail') throw new Error('Synthetic save refusal');
+      if (mode.save === 'pending') await new Promise<void>(resolve => { mode.release = resolve; });
+      const normalized = { ...params.connection, baseURL: params.connection.baseURL.replace(/\/+$/, ''), model: params.connection.model.trim(), credentialOrigin: new URL(params.connection.baseURL).origin };
+      server = { ...server, connections: [normalized], defaultId: params.setDefault ? normalized.id : server.defaultId, credentialStates: { [normalized.id]: 'set' } };
+      return structuredClone(server);
+    }
+    if (method === 'models.list') return structuredClone(server);
+    throw new Error(`Unexpected native method: ${method}`);
+  } } });
+  const bundle = await build({ stdin: { contents: `import React,{act,useState} from 'react';import {createRoot} from 'react-dom/client';import {ModelSettings} from './apps/workspace/src/ModelSettings.tsx';export {act};function Harness({initial,read,report}){const [models,setModels]=useState(initial);return React.createElement(ModelSettings,{models,reload:async()=>setModels(read()),report})}export function mount(el,initial,read,report){const root=createRoot(el);root.render(React.createElement(Harness,{initial,read,report}));return root}`, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'esm', platform: 'browser', define: { 'process.env.NODE_ENV': '"development"' } });
+  const dir = await mkdtemp(join(tmpdir(), 'maviso-model-save-')), modulePath = join(dir, 'test.mjs'); await writeFile(modulePath, bundle.outputFiles[0].text);
+  const ui = await import(pathToFileURL(modulePath).href); let root: any;
+  t.after(async () => { if (root) await ui.act(async () => root.unmount()); await rm(dir, { recursive: true, force: true }); });
+  await ui.act(async () => { root = ui.mount(window.document.getElementById('root'), server, () => structuredClone(server), (notice: string) => notices.push(notice)); });
+  const button = (text: string) => Array.from(window.document.querySelectorAll('button')).find(node => node.textContent?.trim() === text) as any;
+  const field = (label: string) => window.document.querySelector(`[aria-label="${label}"]`) as any;
+  const set = async (label: string, value: string) => ui.act(async () => { const element = field(label); assert.ok(element, `missing ${label}`); if (!element.getAttribute('type') && element.tagName === 'INPUT') element.setAttribute('type', 'text'); Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set?.call(element, value); element.dispatchEvent(new window.Event('input', { bubbles: true })); element.dispatchEvent(new window.Event('change', { bubbles: true })); });
+  const click = async (name: string) => ui.act(async () => { const element = button(name); assert.ok(element, `missing button ${name}`); element.click(); await new Promise(resolve => setTimeout(resolve, 5)); });
+  return { window, ui, requests, notices, button, field, set, click, get server() { return server; } };
+}
+
+for (const saveMode of ['ok', 'fail', 'cancel'] as const) test(`model setup ${saveMode === 'ok' ? 'uses native-confirmed normalized settings' : `${saveMode} save preserves the selected draft`}`, async t => {
+  const view = await mount(t, { save: saveMode });
+  assert.ok(view.button('获取模型列表'));
+  assert.equal(view.field('手动模型 ID'), null, 'manual ID is hidden until discovery actually fails');
+  await view.click('获取模型列表');
+  const discovery = view.requests.find(item => item.method === 'models.discoverDraft');
+  assert.equal(discovery?.params.connection.model, '', 'model-less discovery can be the first step after secure key entry');
+  assert.equal('credential' in discovery!.params, false);
+  const draftToken = discovery!.params.draftToken;
+  // Choose an API-discovered model without exposing the key to the renderer.
+
+  await view.set('搜索模型', 'Reasoner');
+  assert.equal(view.window.document.querySelectorAll('[role="option"]').length, 1, 'search filters the model catalog');
+  await view.ui.act(async () => (Array.from(view.window.document.querySelectorAll('[role="option"]'))[0] as any).click());
+  assert.equal(view.field('模型 ID').value, 'deepseek-reasoner');
+  assert.equal(view.field('手动模型 ID'), null);
+  assert.match(view.field('配置名称').value, /DeepSeek Reasoner/);
+  await view.click('保存模型配置');
+  const saveRequest = view.requests.find(item => item.method === 'models.save');
+  assert.equal(saveRequest?.params.draftToken, draftToken, 'native save consumes only the matching discovered credential lease');
+  if (saveMode === 'ok') {
+    assert.equal(view.server.connections[0].model, 'deepseek-reasoner');
+    assert.equal(view.server.credentialStates[connection.id], 'set');
+    assert.ok(view.notices.some(notice => notice.includes('原生凭据存储')));
+    assert.equal(view.field('模型 ID').value, 'deepseek-reasoner');
+  } else {
+    assert.equal(view.field('模型 ID').value, 'deepseek-reasoner', 'failed/cancelled native save must not erase the draft');
+    if (saveMode === 'fail') assert.equal(view.notices.at(-1), 'Synthetic save refusal');
+    else assert.ok(view.notices.at(-1)?.includes('取消保存'));
+  }
+  assert.equal(JSON.stringify(view.requests).includes('synthetic-secret'), false);
+  assert.equal(view.window.document.querySelector('input[type="password"]'), null);
+});
+
+test('changing an existing endpoint and discovering its new catalog enables save with the new native key lease', async t => {
+  const view = await mount(t, { save: 'ok', credentialState: 'set' });
+  await view.set('Base URL', 'https://api.deepseek.com/v1');
+  await view.click('获取模型列表');
+  await view.set('搜索模型', 'Reasoner');
+  await view.ui.act(async () => (Array.from(view.window.document.querySelectorAll('[role="option"]'))[0] as any).click());
+  assert.equal(view.field('模型 ID').value, 'deepseek-reasoner');
+  assert.equal(view.button('保存模型配置').disabled, false, 'the old key status must not mask the newly entered key for a changed endpoint');
+  await view.click('保存模型配置');
+  assert.equal(view.server.connections[0].baseURL, 'https://api.deepseek.com/v1');
+  assert.equal(view.server.connections[0].model, 'deepseek-reasoner');
+  const discovery = view.requests.find(item => item.method === 'models.discoverDraft');
+  const save = view.requests.find(item => item.method === 'models.save');
+  assert.equal(save?.params.draftToken, discovery?.params.draftToken);
 });

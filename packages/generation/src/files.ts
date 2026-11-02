@@ -26,21 +26,29 @@ async function executablePath(executable:string):Promise<string>{
  }
  fail('tool_unavailable','Required packaged document or media tool is unavailable: '+path.basename(executable));
 }
+function rendererDiagnostic(stderr:string):string {
+ const text=stderr.toLowerCase();
+ if(/operation not permitted|permission denied|access denied/.test(text))return 'permission-denial-marker';
+ if(/\bsandbox(?:-exec)?\b/.test(text)&&/\b(?:deny|denied|violation)\b/.test(text))return 'sandbox-denial-marker';
+ if(text.includes('converter blocked:'))return 'runtime-preflight-blocked';
+ if(text.includes('sandboxed converter could not start:'))return 'runtime-spawn-failed';
+ return stderr.trim()?'unclassified-stderr':'empty';
+}
 export async function command(executable:string,args:string[],signal?:AbortSignal,timeoutMs=120_000,cwd?:string):Promise<string>{
  abort(signal);const resolved=await executablePath(executable);
  const home=await fs.mkdtemp(path.join(cwd??tmpdir(),'.maviso-tool-home-'));
  try{return await new Promise((resolve,reject)=>{
-  let output='',settled=false;
+  let output='',stderrSample='',settled=false;
   const child=spawn(resolved,args,{cwd,env:{PATH:[path.dirname(resolved),'/usr/bin','/bin','/usr/sbin','/sbin'].join(path.delimiter),HOME:home,TMPDIR:home,LANG:'en_US.UTF-8'},stdio:['ignore','pipe','pipe'],detached:process.platform!=='win32'});
   const untrack=trackProcessGroup(child.pid);child.once('close',untrack);child.once('error',untrack);
   const kill=()=>{try{if(child.pid&&process.platform!=='win32')process.kill(-child.pid,'SIGKILL');else child.kill('SIGKILL');}catch{}};
   const done=(error?:Error)=>{if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',cancel);if(error)reject(error);else resolve(output);};
   const cancel=()=>{kill();done(new DOMException('Generation cancelled; no partial result was published.','AbortError'));};
-  const timer=setTimeout(()=>{kill();done(new Error('Document/media renderer timed out. No result was published.'));},timeoutMs);
+  const timer=setTimeout(()=>{kill();done(new Error(`Document/media renderer timed out after ${timeoutMs}ms (diagnostic ${rendererDiagnostic(stderrSample)}). No result was published.`));},timeoutMs);
   // Never reflect stderr: a converter may echo document text or sensitive path data.
-  child.stdout?.on('data',chunk=>{if(output.length<8192)output+=chunk.toString().slice(0,8192-output.length);});child.stderr?.on('data',()=>{});
-  child.on('error',()=>done(new Error('Document/media renderer unavailable: '+path.basename(executable)+'. Install the packaged tools.')));
-  child.on('close',code=>done(code===0?undefined:new Error('Document/media renderer '+path.basename(executable)+' failed (exit '+code+').')));
+  child.stdout?.on('data',chunk=>{if(output.length<8192)output+=chunk.toString().slice(0,8192-output.length);});child.stderr?.on('data',chunk=>{if(stderrSample.length<4096)stderrSample+=chunk.toString().slice(0,4096-stderrSample.length);});
+  child.on('error',error=>{const code=(error as NodeJS.ErrnoException).code;const safeCode=typeof code==='string'&&/^[A-Z0-9_]{1,32}$/.test(code)?code:'unknown';done(new Error(`Document/media renderer unavailable: ${path.basename(executable)} (spawn error ${safeCode}; diagnostic ${rendererDiagnostic(stderrSample)}). Install the packaged tools.`));});
+  child.on('close',(code,signalCode)=>{if(code===0)return done();const exit=code===null?'unknown':String(code);const closedBy=signalCode&&/^SIG[A-Z0-9]+$/.test(signalCode)?signalCode:'none';done(new Error(`Document/media renderer ${path.basename(executable)} failed (exit ${exit}; signal ${closedBy}; diagnostic ${rendererDiagnostic(stderrSample)}).`));});
   signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();
  });}finally{await fs.rm(home,{recursive:true,force:true});}
 }

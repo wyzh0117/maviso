@@ -1,6 +1,6 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,rm,writeFile} from 'node:fs/promises';import {tmpdir}from'node:os';import {join}from'node:path';import {execFileSync}from'node:child_process';
+import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,rm,writeFile} from 'node:fs/promises';import {tmpdir}from'node:os';import {delimiter,join}from'node:path';import{existsSync}from'node:fs';import {execFileSync}from'node:child_process';
 import {verifyMedia,strictDownloadArguments,expectedFromMetadata} from '../../packages/media/src/index.ts';
-const tools={ffmpegPath:'/usr/bin/ffmpeg',ffprobePath:'/usr/bin/ffprobe'};
+const findTool=(name:string)=>process.env[`MAVISO_${name.toUpperCase()}_PATH`]??process.env.PATH?.split(delimiter).map(dir=>join(dir,name)).find(existsSync)??`/usr/bin/${name}`;const tools={ffmpegPath:findTool('ffmpeg'),ffprobePath:findTool('ffprobe')};
 test('strict yt-dlp arguments abort missing fragments and disable ambient configs/plugins/code downloads',()=>{
  const a=strictDownloadArguments('https://example.org/clip.m3u8','/tmp/output',tools.ffmpegPath);
  for(const flag of ['--abort-on-unavailable-fragments','--abort-on-error','--ignore-config','--no-plugin-dirs','--no-remote-components'])assert.ok(a.includes(flag),flag);
@@ -13,7 +13,7 @@ test('metadata cannot claim protected/live/unknown selection as complete source'
 });
 test('real full FFmpeg decode verifies original silent video, mismatches fail and unknown duration stays unverified',async t=>{
  const dir=await mkdtemp(join(tmpdir(),'maviso-media-'));t.after(()=>rm(dir,{recursive:true,force:true}));const file=join(dir,'silent.mp4');
- execFileSync(tools.ffmpegPath,['-v','error','-f','lavfi','-i','color=c=blue:s=160x90:r=10','-t','2','-c:v','libx264','-pix_fmt','yuv420p','-an',file]);
+ execFileSync(tools.ffmpegPath,['-v','error','-f','lavfi','-i','color=c=blue:s=160x90:r=10','-t','2','-c:v','mpeg4','-pix_fmt','yuv420p','-an',file]);
  const good=await verifyMedia(file,{duration:2,tracks:['video']},tools);assert.equal(good.state,'verified');assert.equal(good.verification.decoded,true);
  const unknown=await verifyMedia(file,{tracks:['video']},tools);assert.equal(unknown.state,'unverified');
  const missingAudio=await verifyMedia(file,{duration:2,tracks:['video','audio']},tools);assert.equal(missingAudio.state,'failed');

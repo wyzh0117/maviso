@@ -11,8 +11,12 @@ if [[ "$MODE" == --full ]];then
  codesign --verify --deep --strict dist/runtime/LibreOffice.app
 fi
 CONFIGURATION="${CONFIGURATION:-debug}"
-swift build --package-path apps/macos --configuration "$CONFIGURATION"
-BIN="$(swift build --package-path apps/macos --configuration "$CONFIGURATION" --show-bin-path)"
+# Build shipped products with ordinary compiler settings. The acceptance
+# harness is built separately by native-integration-test.sh with -enable-testing.
+for PRODUCT in Maviso MavisoSelfTest MavisoRenderPDF;do
+ swift build --package-path apps/macos --configuration "$CONFIGURATION" --product "$PRODUCT"
+done
+BIN="$(swift build --package-path apps/macos --configuration "$CONFIGURATION" --product Maviso --show-bin-path)"
 mkdir -p dist
 bash scripts/native-icon.sh apps/macos/Sources/MavisoNative/Resources/originalLogo.png "$ROOT/dist/AppIcon.icns"
 for EXECUTABLE in Maviso MavisoSelfTest; do

@@ -1,15 +1,83 @@
 export {serializeHTML,parseHTML,serializeMarkdown,parseMarkdown,sanitizeContentHTML} from './standard.ts';
+export {serializePlainText,TextLossConfirmationRequiredError} from './plain-text.ts';
 import {imageFormat} from './image.ts';
 import {readFile,writeFile,mkdir,mkdtemp,rm,stat,lstat,realpath} from 'node:fs/promises';import path from 'node:path';import {createHash} from 'node:crypto';import {DOMParser} from 'linkedom';
+import AdmZip from 'adm-zip';import {parseXML,children,attribute} from './xml.ts';
 import {newDocument,assertDocument} from '../../contracts/src/index.ts';import type {ImportResult,DocumentSnapshot,ImportIssue} from '../../contracts/src/index.ts';
 import {parseHTML,parseMarkdown,sanitizeContentHTML,escapeHTML as e,id,safeRelative} from './standard.ts';import {extractDOCX} from './ooxml.ts';import type {ExtractedAsset} from './ooxml.ts';import {inspectCFB} from './cfb.ts';import {convertDOC,checkCancelled} from './convert.ts';
 const sha=(data:Buffer)=>createHash('sha256').update(data).digest('hex');const PARSER_VERSION='maviso-document/0.1.0';
 const MAX_INPUT=64_000_000;
+const EDITABLE_IMPORTS='DOC、DOCX、HTML、Markdown 和 TXT';
+export type ImportProgressStage='checking'|'reading'|'detecting'|'converting'|'parsing'|'checking-references'|'preserving'|'publishing'|'complete';
+const importMessages:Record<string,string>={
+ import_unsupported_pdf:`Maviso 暂不支持导入 PDF 进行编辑；当前可编辑导入 ${EDITABLE_IMPORTS}。`,
+ import_unsupported_pptx:`Maviso 暂不支持导入 PowerPoint（PPTX）进行编辑；当前可编辑导入 ${EDITABLE_IMPORTS}。`,
+ import_doc_parse_failed:`无法解析此 DOC 文件；原文件未修改。请确认文件完整。当前可编辑导入 ${EDITABLE_IMPORTS}。`,
+ import_docx_parse_failed:`无法解析此 DOCX 文件；原文件未修改。请确认文件完整。当前可编辑导入 ${EDITABLE_IMPORTS}。`,
+ import_pptx_parse_failed:`无法解析此 PowerPoint（PPTX）文件；原文件未修改。请确认文件完整。当前可编辑导入 ${EDITABLE_IMPORTS}。`,
+ import_unsupported_format:`当前仅支持导入并编辑 ${EDITABLE_IMPORTS}。`
+};
+function importFailure(code:keyof typeof importMessages,detail?:unknown):Error{
+ const message=code.endsWith('_parse_failed')&&detail instanceof Error&&detail.message?`Office document parse failure: ${detail.message}`:importMessages[code];
+ return Object.assign(new Error(message),{code});
+}
+function isZipSignature(data:Buffer):boolean{return data.length>=4&&data.readUInt32LE(0)===0x04034b50;}
+function validPPTXPackage(data:Buffer):boolean{
+ try{
+  if(data.length<22)return false;let end=-1;
+  for(let i=data.length-22;i>=Math.max(0,data.length-65557);i--){if(data.readUInt32LE(i)===0x06054b50&&i+22+data.readUInt16LE(i+20)===data.length){end=i;break;}}
+  if(end<0||data.readUInt16LE(end+4)!==0||data.readUInt16LE(end+6)!==0)return false;
+  const totalEntries=data.readUInt16LE(end+10),entriesOnDisk=data.readUInt16LE(end+8),directorySize=data.readUInt32LE(end+12),directoryOffset=data.readUInt32LE(end+16);
+  if(!totalEntries||totalEntries!==entriesOnDisk||totalEntries>5000||directoryOffset+directorySize>end)return false;
+  const zip=new AdmZip(data),entries=zip.getEntries();if(entries.length!==totalEntries||entries.length>5000)return false;
+  const parts=new Map<string,any>();let uncompressed=0;
+  for(const entry of entries){
+   const name=entry.entryName,cleanName=name.endsWith('/')?name.slice(0,-1):name;
+   if(!cleanName||cleanName.startsWith('/')||cleanName.includes('\\')||cleanName.split('/').some((part:string)=>!part||part==='.'||part==='..')||/[\x00-\x1f]/.test(name)||parts.has(name)||((entry.attr>>>16)&0o170000)===0o120000||(entry.header.flags&1)!==0)return false;
+   uncompressed+=entry.header.size;if(entry.header.size>64_000_000||uncompressed>256_000_000)return false;parts.set(name,entry);
+  }
+  const read=(name:string):Buffer=>{const entry=parts.get(name);if(!entry)throw new Error('missing OPC part');const value=entry.getData();if(value.length!==entry.header.size||value.length>16_000_000)throw new Error('invalid OPC part');return value;};
+  const contentTypes=parseXML(read('[Content_Types].xml'));
+  if(contentTypes.name!=='Types'||contentTypes.uri!=='http://schemas.openxmlformats.org/package/2006/content-types')return false;
+  if(!children(contentTypes,'Override').some(item=>attribute(item,'PartName')==='/ppt/presentation.xml'&&attribute(item,'ContentType')==='application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml'))return false;
+  const relationships=parseXML(read('_rels/.rels'));
+  if(relationships.name!=='Relationships'||relationships.uri!=='http://schemas.openxmlformats.org/package/2006/relationships')return false;
+  const officeDocument=children(relationships,'Relationship').find(item=>attribute(item,'Type')?.endsWith('/officeDocument'));
+  if(!officeDocument||attribute(officeDocument,'TargetMode')==='External'||!['ppt/presentation.xml','/ppt/presentation.xml'].includes(attribute(officeDocument,'Target')||''))return false;
+  const presentation=parseXML(read('ppt/presentation.xml'));
+  return presentation.name==='presentation'&&['http://schemas.openxmlformats.org/presentationml/2006/main','http://purl.oclc.org/ooxml/presentationml/main'].includes(presentation.uri);
+ }catch{return false;}
+}
+function validPDFStructure(data:Buffer):boolean{
+ if(data.length<16)return false;const ascii=data.toString('latin1');
+ if(!/%PDF-(?:1\.[0-7]|2\.0)/.test(ascii.slice(0,1024)))return false;
+ const eof=ascii.lastIndexOf('%%EOF');if(eof<0||ascii.length-eof>1024)return false;
+ const start=ascii.slice(Math.max(0,eof-512),eof).match(/startxref\s+(\d+)\s*$/);if(!start)return false;
+ const offset=Number(start[1]);if(!Number.isSafeInteger(offset)||offset<0||offset>=eof)return false;
+ const section=ascii.slice(offset,Math.min(eof,offset+8192));
+ const xrefTable=/^xref(?:\s|$)/.test(section),xrefStream=/^\d+\s+\d+\s+obj\b/.test(section)&&/\/Type\s*\/XRef\b/.test(section);
+ if(!xrefTable&&!xrefStream)return false;
+ // A classic table can be large; its trailer (and /Root) may lie well beyond
+ // the first 8 KB. The startxref pointer plus a real xref table is sufficient
+ // for conservative format recognition; stream-style xrefs must carry /Root
+ // in their own dictionary.
+ return xrefTable||/\/Root\s+\d+\s+\d+\s+R\b/.test(section);
+}
 async function ensureDirectory(dir:string):Promise<void>{try{await mkdir(dir);}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}const s=await lstat(dir);if(!s.isDirectory()||s.isSymbolicLink())throw new Error('Unsafe output directory: '+dir);}
 function detect(data:Buffer,input:string):string {
- const ext=path.extname(input).toLowerCase();if(data.subarray(0,8).equals(Buffer.from('d0cf11e0a1b11ae1','hex')))return 'doc';if(data[0]===0x50&&data[1]===0x4b)return 'docx';
- if(['.doc','.docx'].includes(ext))throw new Error('Document format mismatch: expected genuine binary DOC or DOCX');
- if(data.includes(0))throw new Error('Unsupported binary document format');if(ext==='.html'||ext==='.htm')return 'html';if(ext==='.md'||ext==='.markdown')return 'md';if(ext==='.txt')return 'txt';throw new Error('Unsupported document format; choose DOC, DOCX, HTML, Markdown or TXT');
+ const ext=path.extname(input).toLowerCase();
+ if(data.subarray(0,8).equals(Buffer.from('d0cf11e0a1b11ae1','hex')))return 'doc';
+ if(validPDFStructure(data))throw importFailure('import_unsupported_pdf');
+ if(isZipSignature(data)){
+  if(validPPTXPackage(data))throw importFailure('import_unsupported_pptx');
+  if(ext==='.pptx')throw importFailure('import_pptx_parse_failed');
+  return 'docx';
+ }
+ if(ext==='.doc')throw importFailure('import_doc_parse_failed');
+ if(ext==='.docx')throw importFailure('import_docx_parse_failed');
+ if(ext==='.pptx')throw importFailure('import_pptx_parse_failed');
+ if(data.includes(0))throw importFailure('import_unsupported_format');
+ if(ext==='.html'||ext==='.htm')return 'html';if(ext==='.md'||ext==='.markdown')return 'md';if(ext==='.txt')return 'txt';throw importFailure('import_unsupported_format');
 }
 async function localHTMLReferences(snapshot:DocumentSnapshot,input:string,assets:ExtractedAsset[],issues:ImportIssue[],originalPath:string,signal?:AbortSignal,resourceRoot?:string):Promise<void>{
  const hasLocalReferences=snapshot.originals.some(o=>!!o.relativePath)||snapshot.sources.some(s=>!!s.relativePath)||snapshot.media.some(m=>!!m.relativePath||!!m.posterPath);
@@ -50,14 +118,14 @@ async function localHTMLReferences(snapshot:DocumentSnapshot,input:string,assets
   block.html=sanitizeContentHTML(doc.body.innerHTML);
  }
 }
-export async function importDocument(inputPath:string,outputDir:string,options:{signal?:AbortSignal;sofficePath?:string;resourceRoot?:string}={}):Promise<ImportResult>{
- checkCancelled(options.signal);const info=await stat(inputPath);if(!info.isFile()||info.size>MAX_INPUT)throw new Error('Document input must be a file no larger than 64 MB');const data=await readFile(inputPath);if(data.length>MAX_INPUT)throw new Error('Document input grew beyond size limit');checkCancelled(options.signal);const format=detect(data,inputPath),hash=sha(data);const originalPath=`sources/${hash}.${format}`;
+export async function importDocument(inputPath:string,outputDir:string,options:{signal?:AbortSignal;sofficePath?:string;resourceRoot?:string;onStage?:(stage:ImportProgressStage)=>void}={}):Promise<ImportResult>{
+ const progress=options.onStage??(()=>{});progress('checking');checkCancelled(options.signal);const info=await stat(inputPath);if(!info.isFile()||info.size>MAX_INPUT)throw new Error('Document input must be a file no larger than 64 MB');progress('reading');const data=await readFile(inputPath);if(data.length>MAX_INPUT)throw new Error('Document input grew beyond size limit');checkCancelled(options.signal);progress('detecting');const format=detect(data,inputPath),hash=sha(data);const originalPath=`sources/${hash}.${format}`;progress(format==='doc'?'converting':'parsing');
  await mkdir(outputDir,{recursive:true});const output=await realpath(outputDir);const temp=await mkdtemp(path.join(output,'.maviso-import-'));
  try {
   let snapshot=newDocument(path.basename(inputPath,path.extname(inputPath)));let coverage:Record<string,number>={};const assets:ExtractedAsset[]=[];let converterVersion:string|undefined,sourcePreview:string|undefined;
-  if(format==='docx'){const parsed=extractDOCX(data,snapshot,originalPath);assets.push(...parsed.assets);coverage=parsed.coverage;}
+  if(format==='docx'){let parsed;try{parsed=extractDOCX(data,snapshot,originalPath);}catch(error){throw importFailure('import_docx_parse_failed',error);}assets.push(...parsed.assets);coverage=parsed.coverage;}
   else if(format==='doc'){
-   const inventory=inspectCFB(data);checkCancelled(options.signal);const converted=await convertDOC(data,temp,options);converterVersion=converted.version;const parsed=extractDOCX(converted.docx,snapshot,originalPath);assets.push(...parsed.assets);coverage={...parsed.coverage,legacyStreams:inventory.streams.length,legacyEmbeddedObjects:inventory.embeddedObjects.length};
+   let inventory;try{inventory=inspectCFB(data);}catch(error){throw importFailure('import_doc_parse_failed',error);}checkCancelled(options.signal);const converted=await convertDOC(data,temp,options);converterVersion=converted.version;let parsed;try{parsed=extractDOCX(converted.docx,snapshot,originalPath);}catch(error){throw importFailure('import_doc_parse_failed',error);}assets.push(...parsed.assets);coverage={...parsed.coverage,legacyStreams:inventory.streams.length,legacyEmbeddedObjects:inventory.embeddedObjects.length};
    snapshot.issues.push({code:'legacy_conversion',severity:'review',message:'此视图由二进制 DOC 转换；分页、公式、浮动布局可能改变。原文件完整保留，不能视为无损往返编辑。',originalPath});
    if(/Dev|alpha|beta/i.test(converterVersion))snapshot.issues.push({code:'development_converter',severity:'review',message:'当前使用开发版文档转换器，尚未通过正式运行时兼容性验收。',originalPath});
    if(inventory.hasMacros)snapshot.issues.push({code:'macros_disabled',severity:'info',message:'原文件包含宏存储；导入未启用宏执行。',originalPath});
@@ -65,16 +133,17 @@ export async function importDocument(inputPath:string,outputDir:string,options:{
    if(converted.pdf){sourcePreview=`sources/${hash}.preview-${sha(converted.pdf)}.pdf`;assets.push({relativePath:sourcePreview,data:converted.pdf});snapshot.sources.push({id:id(),title:'DOC 原稿转换预览（非原始分页保证）',relativePath:sourcePreview,capturedAt:new Date().toISOString()});}else snapshot.issues.push({code:'preview_failed',severity:'review',message:converted.previewError||'原稿预览不可用',originalPath});
   }else{
    const text=new TextDecoder('utf-8',{fatal:true}).decode(data);snapshot=format==='md'?parseMarkdown(text,snapshot.title):format==='html'?parseHTML(text,snapshot.title):parseHTML(text.split(/\r?\n\s*\r?\n/).map(p=>`<p>${e(p).replace(/\r?\n/g,'<br>')}</p>`).join(''),snapshot.title);
+   progress('checking-references');
    await localHTMLReferences(snapshot,inputPath,assets,snapshot.issues,originalPath,options.signal,options.resourceRoot);coverage={blocks:snapshot.sections.flatMap(s=>s.blocks).length,images:snapshot.media.filter(m=>m.kind==='image').length};
-   if(format==='html'&&/(?:src|href)\s*=\s*['"](?:file:|javascript:|https?:\/\/)/i.test(text))snapshot.issues.push({code:'html_external_content',severity:'review',message:'导入 HTML 已清洗活动内容；外部图像未自动获取，链接仅作为来源。',originalPath});
+   if(format==='html'&&/src\s*=\s*['"](?:file:|javascript:|https?:\/\/)/i.test(text))snapshot.issues.push({code:'html_external_content',severity:'review',message:'导入 HTML 已清洗活动内容；外部图像未自动获取。',originalPath});
   }
-  checkCancelled(options.signal);for(const section of snapshot.sections)for(const block of section.blocks)block.html=sanitizeContentHTML(block.html);
-  if(!snapshot.originals.some(o=>o.relativePath===originalPath))snapshot.originals.push({relativePath:originalPath,sha256:hash,format});const sourceId=id();snapshot.sources.unshift({id:sourceId,title:path.basename(inputPath),relativePath:originalPath,capturedAt:new Date().toISOString()});for(const section of snapshot.sections)for(const block of section.blocks)block.sourceId??=sourceId;for(const media of snapshot.media)media.sourceId??=sourceId;assertDocument(snapshot);
+  checkCancelled(options.signal);progress('preserving');for(const section of snapshot.sections)for(const block of section.blocks)block.html=sanitizeContentHTML(block.html);
+  if(!snapshot.originals.some(o=>o.relativePath===originalPath))snapshot.originals.push({relativePath:originalPath,sha256:hash,format});snapshot.sources.unshift({id:id(),title:path.basename(inputPath),relativePath:originalPath,capturedAt:new Date().toISOString()});assertDocument(snapshot);
   // Publish only checked bytes. Never overwrite existing user files or follow symlinks.
   // On a publish I/O failure, only private staging is cleaned; already-published content-addressed
   // files are retained rather than risking deletion of a concurrent import's shared asset.
   const publish=async (relative:string,bytes:Buffer,mode:number)=>{if(!safeRelative(relative))throw new Error('Unsafe output asset path');const folder=path.join(output,path.dirname(relative));await ensureDirectory(folder);const dest=path.join(output,relative);try{await writeFile(dest,bytes,{flag:'wx',mode});}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;const existing=await lstat(dest);if(!existing.isFile()||existing.isSymbolicLink()||sha(await readFile(dest))!==sha(bytes))throw new Error('Output collision: existing file will not be replaced');}};
-  checkCancelled(options.signal);await publish(originalPath,data,0o444);for(const asset of assets)await publish(asset.relativePath,asset.data,0o444);
-  return {snapshot,issues:snapshot.issues,coverage,provenance:{inputSha256:hash,originalPath,detectedFormat:format,parserVersion:PARSER_VERSION,...(converterVersion?{converterVersion}:{}),...(sourcePreview?{sourcePreview}:{})}};
+  checkCancelled(options.signal);progress('publishing');await publish(originalPath,data,0o444);for(const asset of assets)await publish(asset.relativePath,asset.data,0o444);
+  const result={snapshot,issues:snapshot.issues,coverage,provenance:{inputSha256:hash,originalPath,detectedFormat:format,parserVersion:PARSER_VERSION,...(converterVersion?{converterVersion}:{}),...(sourcePreview?{sourcePreview}:{})}};progress('complete');return result;
  }finally{await rm(temp,{recursive:true,force:true});}
 }

@@ -3,7 +3,7 @@ import ApplicationServices
 import CoreGraphics
 import CryptoKit
 import Foundation
-import MavisoNative
+@testable import MavisoNative
 import MavisoAcceptanceSupport
 
 extension IntegrationVerifier {
@@ -73,8 +73,10 @@ extension IntegrationVerifier {
     }
     func navigatePicker(_ panel:NSSavePanel,to location:URL)async throws{
         let path=location.resolvingSymlinksInPath().standardizedFileURL.path
-        let roots=[output,URL(fileURLWithPath:FileManager.default.currentDirectoryPath).appendingPathComponent("tests/fixtures")].map{$0.resolvingSymlinksInPath().standardizedFileURL.path}
-        guard location.isFileURL,roots.contains(where:{path.hasPrefix($0+"/")}) else{throw HostError.denied("Picker navigation is restricted to approved public fixtures and owned test output")}
+        let projectRoot=URL(fileURLWithPath:FileManager.default.currentDirectoryPath,isDirectory:true)
+        let fixtureRoot=projectRoot.appendingPathComponent("tests/fixtures",isDirectory:true)
+        let fixedTwoPageFixture=projectRoot.appendingPathComponent("dist/native-acceptance/test-fixtures/complex-two-pages.docx")
+        guard AcceptancePath.allowsPickerNavigation(location,ownedOutput:output,publicFixtureRoot:fixtureRoot,exactFixtures:[fixedTwoPageFixture]) else{throw HostError.denied("Picker navigation is restricted to approved public fixtures and owned test output")}
         try await postPickerKey(panel,code:5,flags:[.maskCommand,.maskShift]);await pause(500)
         try await postPickerKey(panel,code:0,flags:.maskCommand,folderPhase:true)
         try await postPickerKey(panel,code:0,text:path,folderPhase:true)
@@ -82,7 +84,7 @@ extension IntegrationVerifier {
         try await wait("Go-to-Folder returns to the original picker",seconds:10){!panel.isVisible || self.pickerKeyIsOwned(panel,folderPhase:false)}
         await pause(300)
     }
-    func confirmNativePanel(_ panel:NSSavePanel)async throws{
+    func confirmNativePanel(_ panel:NSSavePanel,expectedFilename:String="integration.html",captureScreenshots:Bool=true)async throws{
         // Remote file panels require OS-authorized user input. No local OK action,
         // synthetic grant, permission prompt, or system authorization mutation.
         try guardPickerInput(panel)
@@ -90,13 +92,13 @@ extension IntegrationVerifier {
         if !(panel is NSOpenPanel){
             guard let directory=panel.directoryURL else{throw HostError.invalid("Missing public test destination")}
             let owned=output.resolvingSymlinksInPath().standardizedFileURL.path,chosen=directory.resolvingSymlinksInPath().standardizedFileURL.path
-            guard chosen.hasPrefix(owned+"/"),panel.nameFieldStringValue=="integration.html" else{throw HostError.denied("Save automation is limited to its public synthetic output")}
-            expectedSave=directory.appendingPathComponent("integration.html")
+            guard chosen.hasPrefix(owned+"/"),panel.nameFieldStringValue==expectedFilename,expectedFilename.range(of:"^[A-Za-z0-9._-]{1,100}\\.html$",options:.regularExpression) != nil else{throw HostError.denied("Save automation is limited to its public synthetic output")}
+            expectedSave=directory.appendingPathComponent(expectedFilename)
             // The real document title supplies this suggestion before presentation.
             // Do not edit the remote filename: Cmd+A can select only its basename,
             // retaining .html and duplicating a subsequently typed full filename.
             try await navigatePicker(panel,to:directory)
-            try await capture("native-save-picker-actual-input")
+            if captureScreenshots{try await capture("native-save-picker-actual-input")}
         }
         mark("authorized native picker Return input")
         try await postPickerKey(panel,code:36)
@@ -109,7 +111,7 @@ extension IntegrationVerifier {
             guard exact else{throw HostError.denied("Native save picker returned a different filename or destination; safe grant diagnostic saved")}
         }
     }
-    func chooseDocumentInNativePanel(_ file:URL)async throws{
+    func chooseDocumentInNativePanel(_ file:URL,captureScreenshots:Bool=true)async throws{
         clickNative(try nativeButton("open"))
         try await wait("native import picker or unsaved confirmation"){
             if NSApp.windows.contains(where:{$0 is NSOpenPanel && $0.isVisible}){return true}
@@ -118,13 +120,13 @@ extension IntegrationVerifier {
         if (try await evaluate(controller.workspace,"!!document.querySelector('[aria-labelledby=unsaved-title]')")) as? Bool==true{
             try await clickElement("Array.from(document.querySelectorAll('[role=dialog] button')).find(e=>e.textContent==='放弃更改并继续')")
         }
-        try await selectFileInNativePanel(file)
+        try await selectFileInNativePanel(file,captureScreenshots:captureScreenshots)
     }
-    func selectFileInNativePanel(_ file:URL)async throws{
+    func selectFileInNativePanel(_ file:URL,captureScreenshots:Bool=true)async throws{
         try await wait("actual NSOpenPanel visible"){NSApp.windows.contains{$0 is NSOpenPanel && $0.isVisible}}
         guard let panel=NSApp.windows.compactMap({$0 as? NSOpenPanel}).first(where:{$0.isVisible}) else{throw HostError.unavailable("Actual NSOpenPanel not found")}
         try await navigatePicker(panel,to:file)
-        if panel.isVisible{try await confirmNativePanel(panel)}
+        if panel.isVisible{try await confirmNativePanel(panel,captureScreenshots:captureScreenshots)}
         try await wait("native file picker confirms grant"){!panel.isVisible}
         guard panel.urls.contains(where:{AcceptancePath.matches($0,file)}) else{throw HostError.denied("native picker returned a different fixture")}
     }
@@ -170,7 +172,7 @@ extension IntegrationVerifier {
     }
     func importPhase(_ file:URL,applicationRoot:URL,legacy:Bool=false,unknown:Bool=false)async throws{
         let original=try Data(contentsOf:file),hash=SHA256.hash(data:original).map{String(format:"%02x",$0)}.joined()
-        let service=try NativeHostServices(applicationRoot:applicationRoot,resourceRoot:resources,credentialService:"app.maviso.import-test."+UUID().uuidString)
+        let service=try NativeHostServices(applicationRoot:applicationRoot,resourceRoot:resources,credentialStore:sessionCredentialStore,credentialStorageDescription:"本次测试进程内存（不写入钥匙串或磁盘凭据）",credentialSaveAction:"保存到测试内存")
         controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:service);controller.present()
         defer{controller.shutdown();controller.close();try? FileManager.default.removeItem(at:applicationRoot)}
         try await wait("fresh import workspace"){self.controller.ready}
@@ -178,8 +180,9 @@ extension IntegrationVerifier {
         try await chooseDocumentInNativePanel(file)
         try await wait("actual fixture imported",seconds:90){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('[data-testid=document-editor]')")) as? Bool==true}
         guard let session=try readSession(applicationRoot),let originals=session.snapshot["originals"] as? [[String:Any]],let preserved=originals.first,let relative=preserved["relativePath"] as? String else{throw HostError.invalid("Import did not preserve an original file")}
-        let copy=session.root.appendingPathComponent(relative).resolvingSymlinksInPath()
-        guard copy.path.hasPrefix(session.root.path+"/") else{throw HostError.denied("Original copy escaped session")}
+        let sessionRoot=session.root.resolvingSymlinksInPath().standardizedFileURL
+        let copy=sessionRoot.appendingPathComponent(relative).resolvingSymlinksInPath().standardizedFileURL
+        guard copy.path.hasPrefix(sessionRoot.path+"/") else{throw HostError.denied("Original copy escaped session")}
         let copyData=try Data(contentsOf:copy),sourceData=try Data(contentsOf:file)
         record("import original bytes preserved: "+file.lastPathComponent,copyData==original && sourceData==original,hash)
         if file.pathExtension=="docx" || legacy{

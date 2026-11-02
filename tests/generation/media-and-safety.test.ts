@@ -6,7 +6,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import AdmZip from 'adm-zip';
-import {renderGeneration} from '../../packages/generation/src/index.ts';
+import {renderGenerationForTests as renderGeneration} from '../fixtures/generation/rendering.ts';
 import {sampleRequest,samplePlan} from '../fixtures/generation/sample.ts';
 const fixture=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../fixtures/generation');
 const hash=(v:Buffer)=>createHash('sha256').update(v).digest('hex');

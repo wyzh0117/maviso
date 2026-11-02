@@ -8,7 +8,7 @@ import https,{type RequestOptions}from'node:https';
 import net,{isIP,type Socket}from'node:net';
 import{lookup}from'node:dns/promises';
 import{randomBytes,timingSafeEqual}from'node:crypto';
-import{Readable,Transform}from'node:stream';
+import{Transform}from'node:stream';
 
 export interface PublicAddress{address:string;family:4|6}
 /** Dependency seams are for tests/internal callers only, never URL/bridge input. */
@@ -54,18 +54,27 @@ function requestOptions(url:URL,address:PublicAddress,method:string,headers:http
 }
 const request=(deps:NetworkDependencies,secure:boolean,options:RequestOptions,callback:(response:IncomingMessage)=>void)=>deps.request?deps.request(secure,options,callback):(secure?https:http).request(options,callback);
 function headerData(headers:HeadersInit|undefined):Record<string,string>{const result:Record<string,string>={};for(const[name,value]of new Headers(headers)){if(!['accept','accept-language','user-agent','range','if-range','if-none-match','if-modified-since'].includes(name))throw failure('invalid_request','Credential or unsupported media request headers are not accepted.');result[name]=value;}return result;}
+function nodeResponseStream(source:Transform,onCancel:()=>void):ReadableStream<Uint8Array>{
+ let controller:ReadableStreamDefaultController<Uint8Array>|undefined,cancelled=false,finished=false;
+ const pump=()=>{if(cancelled||finished||!controller)return;while(controller.desiredSize!==null&&controller.desiredSize>0){const chunk=source.read()as Buffer|null;if(chunk===null)break;controller.enqueue(new Uint8Array(chunk));}};
+ const detach=()=>{source.off('readable',pump);source.off('end',end);source.off('error',error);};
+ const end=()=>{if(cancelled||finished)return;finished=true;detach();controller?.close();};
+ const error=(failure:Error)=>{if(cancelled||finished)return;finished=true;detach();controller?.error(failure);};
+ source.on('readable',pump);source.once('end',end);source.once('error',error);
+ return new ReadableStream<Uint8Array>({start(value){controller=value;pump();},pull(){pump();},cancel(){if(cancelled||finished)return;cancelled=true;detach();onCancel();}});
+}
 export async function safeResourceFetch(value:URL,init:{signal?:AbortSignal;headers?:HeadersInit;maxBytes?:number}={},deps:NetworkDependencies={}):Promise<Response>{
  const url=checkedURL(value),headers=headerData(init.headers);const max=init.maxBytes===undefined?MAX_BODY:Math.max(1,Math.min(MAX_BODY,Math.floor(init.maxBytes)));if(!Number.isFinite(max))throw failure('invalid_request','Invalid response size limit.');const address=await resolvePublic(url,deps,init.signal);checkAbort(init.signal);
  return await new Promise<Response>((yes,no)=>{
-  let upstream:IncomingMessage|undefined,body:Transform|undefined,ended=false;const req=request(deps,url.protocol==='https:',requestOptions(url,address,'GET',headers),res=>{
+  let upstream:IncomingMessage|undefined,body:Transform|undefined,ended=false,bodyCancelled=false;const req=request(deps,url.protocol==='https:',requestOptions(url,address,'GET',headers),res=>{
    upstream=res;const code=res.statusCode??502;
    if(code>=300&&code<400){const error=failure('redirect_refused','Media redirects are not followed by the direct resource transport.');res.destroy();req.destroy();finish(error);return;}
    const declared=Number(res.headers['content-length']);if(Number.isFinite(declared)&&declared>max){const error=failure('response_too_large','Media response exceeds the supported size.');res.destroy();req.destroy();finish(error);return;}
    let size=0;body=new Transform({transform(chunk,_encoding,callback){size+=chunk.length;if(size>max)callback(failure('response_too_large','Media response exceeds the supported size.'));else callback(null,chunk);}});
    const responseHeaders=new Headers();for(const[name,value]of Object.entries(res.headers))if(value!==undefined&&!['set-cookie','proxy-authenticate','connection','transfer-encoding'].includes(name))responseHeaders.set(name,Array.isArray(value)?value.join(', '):value);
-   body.once('error',()=>{res.destroy();req.destroy();});res.once('error',error=>body?.destroy(error));res.once('aborted',()=>body?.destroy(failure('network','Media response ended before completion.')));res.once('end',cleanup);res.once('close',()=>{if(!res.complete)body?.destroy(failure('network','Media response ended before completion.'));cleanup();});
+   body.once('error',()=>{res.destroy();req.destroy();});res.once('error',error=>body?.destroy(error));res.once('aborted',()=>body?.destroy(failure('network','Media response ended before completion.')));res.once('end',cleanup);res.once('close',()=>{if(!res.complete&&!bodyCancelled)body?.destroy(failure('network','Media response ended before completion.'));cleanup();});
    if(code===204||code===205||code===304){res.resume();yes(new Response(null,{status:code,headers:responseHeaders}));}
-   else{res.pipe(body);yes(new Response(Readable.toWeb(body)as ReadableStream<Uint8Array>,{status:code,headers:responseHeaders}));}
+   else{const transformed=body,responseBody=nodeResponseStream(transformed,()=>{bodyCancelled=true;cleanup();res.unpipe(transformed);res.destroy();req.destroy();transformed.destroy();});res.pipe(transformed);yes(new Response(responseBody,{status:code,headers:responseHeaders}));}
   });
   const abort=()=>{const error=cancelled();body?.destroy(error);upstream?.destroy(error);req.destroy(error);finish(error);};
   const timer=setTimeout(()=>{const error=failure('timeout','Media resource request timed out.');body?.destroy(error);upstream?.destroy(error);req.destroy(error);finish(error);},60000);

@@ -1,21 +1,243 @@
-import { useState } from 'react';
-import type { ModelConnection,CapabilityReport } from '../../../packages/models/src/types.ts';
-import type { JobRecord } from '../../../packages/contracts/src/index.ts';
-import { request,messageOf } from './bridge.ts';
-import type { JobCompletion } from './useJobs.ts';
-import {sameConnection,validatedConnection} from './interaction.ts';
-import { Empty,Field,Icon,IconButton } from './ui.tsx';
-export interface ModelsState {connections:ModelConnection[];defaultId?:string;credentialStates:Record<string,unknown>}
-export const emptyModels:ModelsState={connections:[],credentialStates:{}};
-export function credentialLabel(value:unknown):string {if(value==='set'||value===true||(typeof value==='object'&&value!==null&&('configured' in value&&value.configured===true||'isSet' in value&&value.isSet===true)))return '已设置 · 保存在系统钥匙串';if(value==='missing'||value===false)return '未设置';return '状态待查询';}
-function newConnection():ModelConnection{return {id:crypto.randomUUID(),name:'新连接',provider:'openai-compatible',protocol:'openai',baseURL:'https://api.example.com/v1',model:'',credentialOrigin:'',timeoutMs:60000,maxOutputTokens:4096};}
-export function ModelSettings({models,reload,report,run,cancel,jobs}:{models:ModelsState;reload:()=>Promise<void>;report:(m:string)=>void;run:(kind:string,input:unknown,ref:string|undefined,slot:string,done:JobCompletion)=>Promise<JobRecord|undefined>;cancel:(id:string)=>Promise<void>;jobs:Record<string,JobRecord>}){
- const [selected,setSelected]=useState<string>(),[drafts,setDrafts]=useState<Record<string,ModelConnection>>({}),[busy,setBusy]=useState(false),[asDefault,setAsDefault]=useState(false),[checkJob,setCheckJob]=useState<string>(),[capabilities,setCapabilities]=useState<Record<string,CapabilityReport>>({}),[deleteConfirm,setDeleteConfirm]=useState(false);
- const id=selected??models.connections[0]?.id;const stored=models.connections.find(c=>c.id===id),draft=id?drafts[id]??stored:undefined;const all=[...models.connections,...Object.values(drafts).filter(d=>!models.connections.some(c=>c.id===d.id))];const changed=!!draft&&!sameConnection(draft,stored);const update=(p:Partial<ModelConnection>)=>draft&&setDrafts(s=>({...s,[draft.id]:{...draft,...p}}));
- const job=checkJob?jobs[checkJob]:undefined;const running=job&&['queued','running'].includes(job.status);const capabilityLabels={authentication:'连接与鉴权',text:'文字',image:'图片输入',structuredOutput:'结构化输出'};const stateLabels={verified:'已验证',unverified:'未验证',unsupported:'不支持',failed:'验证失败'};
- async function save(){if(!draft)return;const submitted=draft;setBusy(true);try{const next=validatedConnection(submitted);const result=await request<ModelsState|null>('models.save',{connection:next,setDefault:asDefault||models.defaultId===next.id});if(!result){report('已取消保存连接，未提交的更改仍保留。');return;}const confirmed=result.connections.find(c=>c.id===next.id);if(!confirmed)throw new Error('原生保存未返回已确认的连接配置。');setDrafts(s=>s[next.id]&&s[next.id]!==submitted?s:{...s,[next.id]:confirmed});await reload();report('连接配置已保存。密钥单独保存在系统钥匙串。')}catch(e){report(messageOf(e))}finally{setBusy(false)}}
- async function credential(action:'set'|'delete'|'status'){if(!stored)return;setBusy(true);try{await request('models.credential',{connectionId:stored.id,action});await reload()}catch(e){report(messageOf(e))}finally{setBusy(false)}}
- async function check(){if(!stored)return;setBusy(true);try{const j=await run('model.check',{connectionId:stored.id},undefined,`model-${stored.id}`,(result)=>setCapabilities(s=>({...s,[stored.id]:result as CapabilityReport})));if(j)setCheckJob(j.jobId)}catch{}finally{setBusy(false)}}
- async function remove(){if(!draft)return;setBusy(true);try{if(stored)await request('models.delete',{connectionId:draft.id});setDrafts(s=>{const next={...s};delete next[draft.id];return next});setSelected(undefined);setDeleteConfirm(false);await reload()}catch(e){report(messageOf(e))}finally{setBusy(false)}}
- return <div className="settings-page" data-testid="model-settings"><nav className="settings-nav"><span className="eyebrow">设置</span><div className="settings-nav-item"><Icon name="settings"/>模型配置</div></nav><main className="settings-main"><div className="settings-title"><div><span className="eyebrow">连接你的模型服务</span><h1>模型配置</h1><p>一个默认连接，用于资料理解、对话与生成。</p></div><button className="button" onClick={()=>{const d=newConnection();setDrafts(s=>({...s,[d.id]:d}));setSelected(d.id);setAsDefault(!models.defaultId)}}><Icon name="plus"/>添加连接</button></div><div className="settings-columns"><div className="connections-list">{all.map(c=><button className={`connection-card ${id===c.id?'selected':''}`} key={c.id} onClick={()=>{setSelected(c.id);setAsDefault(models.defaultId===c.id);setDeleteConfirm(false)}}><div><Icon name="web"/><strong>{drafts[c.id]?.name??c.name}</strong>{models.defaultId===c.id&&<span className="tag">默认</span>}</div><small>{c.model||'尚未填写模型 ID'}</small><small>{c.baseURL}</small></button>)}{!all.length&&<p className="muted">还没有连接。文档仍然可以本地编辑。</p>}</div>{draft?<div className="connection-editor"><div className="connection-header"><div><span className="eyebrow">OPENAI 兼容协议</span><h2>{draft.name||'未命名连接'}</h2></div><IconButton label="删除连接" icon="trash" onClick={()=>setDeleteConfirm(true)}/></div><div className="settings-form"><div className="capability-row">{Object.entries(capabilityLabels).map(([key,label])=>{const c=capabilities[draft.id]?.[key as keyof typeof capabilityLabels];return <span className={`capability ${c?.status??'unverified'}`} key={key} title={c?.detail}>{label}<b>{stateLabels[c?.status??'unverified']}</b></span>})}</div>{capabilities[draft.id]&&<small className="muted">验证模型 {capabilities[draft.id].model} · {capabilities[draft.id].checkedAt}</small>}<Field label="配置名称"><input value={draft.name} onChange={e=>update({name:e.target.value})}/></Field><div className="field-grid"><Field label="服务商"><select value={draft.provider} onChange={e=>update({provider:e.target.value as ModelConnection['provider']})}><option value="openai-compatible">OpenAI-compatible</option><option value="deepseek">DeepSeek</option></select></Field><Field label="API 协议"><input value="OpenAI" readOnly/></Field></div><Field label="Base URL" hint="仅支持 HTTPS。请求将发送到这个地址，更换域名后必须重新设置密钥。"><input spellCheck={false} value={draft.baseURL} onChange={e=>update({baseURL:e.target.value})}/></Field>{stored&&stored.baseURL!==draft.baseURL&&<p className="inline-warning">地址已改变，保存前请核对新的接收目标：{draft.baseURL}</p>}<Field label="模型 ID"><input spellCheck={false} maxLength={256} value={draft.model} placeholder="输入服务商提供的模型 ID" onChange={e=>update({model:e.target.value})}/></Field><div className="credential-box"><div><span>API Key</span><small>{credentialLabel(models.credentialStates[draft.id])}</small></div><button className="button" disabled={!stored||changed||busy} onClick={()=>credential('set')}>在安全窗口中设置</button>{stored&&<button className="text-button" disabled={changed||busy} onClick={()=>credential('delete')}>删除密钥</button>}</div><small className="muted">网页不接收或存储密钥。请先保存连接，再使用原生安全输入窗口。</small><details className="advanced"><summary>高级参数</summary><div className="field-grid"><Field label="超时（秒）"><input type="number" min="0.001" step="0.001" max="300" value={draft.timeoutMs/1000} onChange={e=>update({timeoutMs:Number(e.target.value)*1000})}/></Field><Field label="最大输出 tokens"><input type="number" min="1" max="32768" value={draft.maxOutputTokens} onChange={e=>update({maxOutputTokens:Number(e.target.value)})}/></Field><Field label="温度（可选）"><input type="number" min="0" max="2" step="0.1" value={draft.temperature??''} onChange={e=>update({temperature:e.target.value===''?undefined:Number(e.target.value)})}/></Field><Field label="思考参数"><select value={draft.thinking??''} onChange={e=>update({thinking:(e.target.value||undefined) as ModelConnection['thinking']})}><option value="">由服务商决定</option><option value="enabled">启用</option><option value="disabled">禁用</option></select></Field></div></details></div><div className="connection-footer"><label className="checkbox"><input type="checkbox" checked={asDefault||models.defaultId===draft.id} onChange={e=>setAsDefault(e.target.checked)}/>设为默认连接</label><span className="muted">{changed?'有未保存更改':'已保存配置'}</span><div className="button-row"><button className="button" disabled={!stored||changed||busy||!!running} onClick={check}>验证能力</button>{running&&<button className="button" onClick={()=>cancel(job.jobId)}>取消验证</button>}<button className="button primary" disabled={busy||!draft.name.trim()||!draft.model.trim()} onClick={save}>保存连接</button></div>{job&&<small>{job.stage} · {job.status}</small>}</div>{deleteConfirm&&<div className="confirm-inline" role="alert"><p>删除「{draft.name}」连接？不会删除文档。</p><button className="button danger" disabled={busy} onClick={remove}>确认删除</button><button className="button" onClick={()=>setDeleteConfirm(false)}>保留连接</button></div>}</div>:<Empty icon="settings" title="添加第一个连接">填写服务商地址和模型 ID，再通过系统安全窗口设置密钥。</Empty>}</div></main></div>;
+import { useEffect, useRef, useState } from 'react';
+import type { ModelConnection, ModelDescriptor } from '../../../packages/models/src/types.ts';
+import { request, messageOf } from './bridge.ts';
+import { validatedConnection, validatedDiscoveryDraft } from './interaction.ts';
+import { Empty, Field, Icon, IconButton } from './ui.tsx';
+
+export interface ModelsState {
+  connections: ModelConnection[];
+  defaultId?: string;
+  credentialStates: Record<string, unknown>;
+}
+export const emptyModels: ModelsState = { connections: [], credentialStates: {} };
+interface ModelDiscoveryResult {
+  status: 'ready' | 'catalogUnsupported' | 'catalogInvalid' | 'authenticationFailed' | 'requestFailed';
+  models?: unknown;
+  credentialReady: boolean;
+  leasePending: boolean;
+  manualFallbackAllowed: boolean;
+  message?: string;
+}
+
+export function credentialLabel(value: unknown): string {
+  if (value === 'set' || value === true || (typeof value === 'object' && value !== null && ('configured' in value && value.configured === true || 'isSet' in value && value.isSet === true))) return 'API Key 已设置';
+  if (value === 'missing' || value === false) return 'API Key 未设置';
+  return 'API Key 状态未知';
+}
+
+function protocolLabel(provider: ModelConnection['provider']): string {
+  return provider === 'deepseek' ? 'DeepSeek · OpenAI-compatible' : 'OpenAI-compatible';
+}
+function baseFor(provider: ModelConnection['provider']): string {
+  return provider === 'deepseek' ? 'https://api.deepseek.com/v1' : 'https://api.openai.com/v1';
+}
+function newConnection(): ModelConnection {
+  const provider: ModelConnection['provider'] = 'openai-compatible';
+  return { id: crypto.randomUUID(), name: protocolLabel(provider), provider, protocol: 'openai', baseURL: baseFor(provider), model: '', credentialOrigin: '', timeoutMs: 60000, maxOutputTokens: 4096 };
+}
+function modelName(connection: ModelConnection['provider'], descriptor: ModelDescriptor): string {
+  const label = typeof descriptor.name === 'string' && descriptor.name.trim() ? descriptor.name.trim() : descriptor.id;
+  return `${protocolLabel(connection)} · ${label}`.slice(0, 128);
+}
+function safeCatalog(value: unknown): ModelDescriptor[] {
+  if (!Array.isArray(value) || value.length > 5000) throw new Error('模型服务返回的目录格式无效，请稍后重试。');
+  const seen = new Set<string>(), result: ModelDescriptor[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') continue;
+    const candidate = entry as Record<string, unknown>;
+    const id = typeof candidate.id === 'string' ? candidate.id.trim() : '';
+    if (!id || id.length > 256 || /[\u0000-\u001f\u007f]/.test(id) || seen.has(id)) continue;
+    const rawName = typeof candidate.name === 'string' ? candidate.name.trim() : '';
+    const name = rawName && rawName.length <= 256 && !/[\u0000-\u001f\u007f]/.test(rawName) ? rawName : undefined;
+    const input_modalities = Array.isArray(candidate.input_modalities) ? candidate.input_modalities.filter((item): item is 'text' | 'image' => item === 'text' || item === 'image') : undefined;
+    const output_modalities = Array.isArray(candidate.output_modalities) ? candidate.output_modalities.filter((item): item is string => item === 'text' || item === 'image' || item === 'audio' || item === 'video') : undefined;
+    seen.add(id); result.push({ id, ...(name ? { name } : {}), ...(input_modalities ? { input_modalities } : {}), ...(output_modalities ? { output_modalities } : {}) });
+  }
+  if (!result.length) throw new Error('模型服务未返回可选择的模型；请重试或在发现失败后手动填写模型 ID。');
+  return result;
+}
+
+export function ModelSetupCard({ models, connection, reload, report, compact = false, active = true, onSaved, onRemoved }: {
+  models: ModelsState;
+  connection?: ModelConnection;
+  reload: () => Promise<void>;
+  report: (message: string) => void;
+  compact?: boolean;
+  active?: boolean;
+  onSaved?: (connection: ModelConnection) => void;
+  onRemoved?: (connectionId: string) => void;
+}) {
+  const [draft, setDraft] = useState<ModelConnection>(() => connection ? { ...connection } : newConnection());
+  const draftRef = useRef(draft); draftRef.current = draft;
+  const draftRevision = useRef(0);
+  const [catalog, setCatalog] = useState<ModelDescriptor[]>([]);
+  const [search, setSearch] = useState('');
+  const [selected, setSelected] = useState<ModelDescriptor | undefined>(() => connection?.model ? { id: connection.model, name: connection.name } : undefined);
+  const [manual, setManual] = useState(false);
+  const [failure, setFailure] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [collapsed, setCollapsed] = useState(compact && !!connection?.model);
+  const [pendingCredential, setPendingCredential] = useState(false);
+  const [credentialReadyForDraft, setCredentialReadyForDraft] = useState(false);
+  const activeDraftToken = useRef<string | undefined>(undefined);
+  const discoveryRevision = useRef(0);
+  const discoveryInFlightToken = useRef<string | undefined>(undefined);
+
+  function discardLease(connectionId = draftRef.current.id, token = activeDraftToken.current) {
+    activeDraftToken.current = undefined;
+    setPendingCredential(false); setCredentialReadyForDraft(false);
+    if (token) void request('models.discardDraft', { connectionId, draftToken: token }).catch(() => {});
+  }
+  function clearTransientDraft(reportMessage = false, force = false) {
+    const token = activeDraftToken.current;
+    if (!token && !force) return;
+    discoveryRevision.current++;
+    discardLease(draftRef.current.id, token);
+    setBusy(!!discoveryInFlightToken.current); setCatalog([]); setSearch(''); setSelected(undefined); setManual(false); setFailure('');
+    setDraft(current => connection ? ({ ...current, model: '', name: protocolLabel(current.provider) }) : newConnection());
+    if (token && reportMessage) report('已请求取消模型目录查询并清除本地草稿；已经发送到服务端的请求无法撤回。重新选择模型前请重新获取目录。');
+  }
+  useEffect(() => {
+    if (!active) clearTransientDraft(true);
+  }, [active]);
+  useEffect(() => () => {
+    if (activeDraftToken.current) discardLease();
+  }, []);
+
+  function selectModel(model: ModelDescriptor) {
+    draftRevision.current++;
+    setSelected(model);
+    setDraft(current => ({ ...current, model: model.id, name: modelName(current.provider, model) }));
+    setFailure(''); setManual(false);
+  }
+  function updateEndpoint(next: Partial<ModelConnection>) {
+    const changed = next.provider !== undefined && next.provider !== draft.provider || next.baseURL !== undefined && next.baseURL !== draft.baseURL;
+    if (changed) {
+      discoveryRevision.current++;
+      discardLease(draft.id);
+      draftRevision.current++;
+      setCatalog([]); setSearch(''); setSelected(undefined); setManual(false); setFailure('');
+      setDraft(current => ({ ...current, ...next, model: '', name: protocolLabel(next.provider ?? current.provider) }));
+      return;
+    }
+    setDraft(current => ({ ...current, ...next }));
+  }
+  async function discover() {
+    setFailure('');
+    const priorToken = activeDraftToken.current;
+    if (priorToken) discardLease(draft.id, priorToken);
+    const token = crypto.randomUUID(), revision = ++discoveryRevision.current;
+    activeDraftToken.current = token;
+    discoveryInFlightToken.current = token;
+    setPendingCredential(false); setCredentialReadyForDraft(false);
+    let config: ModelConnection;
+    try { config = validatedDiscoveryDraft({ ...draft, model: '' }); }
+    catch (error) { activeDraftToken.current = undefined; discoveryInFlightToken.current = undefined; setFailure(messageOf(error)); return; }
+    setBusy(true); setCatalog([]); setFailure(''); setManual(false); setSelected(undefined); setSearch('');
+    setDraft(current => ({ ...current, model: '', name: protocolLabel(current.provider) }));
+    try {
+      const raw = await request<ModelDiscoveryResult | null>('models.discoverDraft', { connection: config, draftToken: token });
+      if (activeDraftToken.current !== token || discoveryRevision.current !== revision) return;
+      if (raw === null) {
+        discardLease(draft.id, token);
+        setCatalog([]); setSelected(undefined); setManual(false); setDraft(current => ({ ...current, model: '', name: protocolLabel(current.provider) }));
+        setFailure('模型连接已取消；未保存 API Key。');
+        return;
+      }
+      if (!raw || typeof raw !== 'object' || typeof raw.credentialReady !== 'boolean' || typeof raw.leasePending !== 'boolean' || typeof raw.manualFallbackAllowed !== 'boolean') throw new Error('模型目录响应格式无效；未保存 API Key。');
+      const message = typeof raw.message === 'string' && raw.message.length <= 512 ? raw.message : '';
+      if (raw.status === 'ready' && raw.credentialReady) {
+        const results = safeCatalog(raw.models);
+        setPendingCredential(raw.leasePending); setCredentialReadyForDraft(true); setCatalog(results);
+        const match = connection?.model ? results.find(item => item.id === connection.model) : undefined;
+        if (match) selectModel(match);
+        else if (results.length === 1) selectModel(results[0]);
+      } else if ((raw.status === 'catalogUnsupported' || raw.status === 'catalogInvalid') && raw.manualFallbackAllowed && raw.credentialReady) {
+        setPendingCredential(raw.leasePending); setCredentialReadyForDraft(true); setFailure(message || '服务未提供可用模型目录；可手动填写模型 ID。'); setManual(true); setCatalog([]);
+      } else {
+        discardLease(draft.id, token); setManual(false); setCatalog([]); setSelected(undefined);
+        setFailure(message || (raw.status === 'authenticationFailed' ? 'API Key 鉴权失败，请检查密钥后重试。' : '模型目录请求未完成；请检查连接后重试。'));
+      }
+    } catch (error) {
+      if (activeDraftToken.current !== token || discoveryRevision.current !== revision) return;
+      discardLease(draft.id, token); setFailure(messageOf(error)); setManual(false); setCatalog([]); setSelected(undefined);
+    } finally { if (discoveryInFlightToken.current === token) { discoveryInFlightToken.current = undefined; setBusy(false); } }
+  }
+  async function save() {
+    try {
+      if (!draft.model.trim()) throw new Error('请先从目录中选择模型，或在目录发现失败后填写模型 ID。');
+      const credentialMatches = credentialReadyForDraft || !!connection && connection.baseURL === draft.baseURL && connection.credentialOrigin === draft.credentialOrigin && models.credentialStates[connection.id] === 'set';
+      if (!credentialMatches) throw new Error('请先通过原生安全输入框获取当前服务的模型目录，再保存模型配置。');
+      const next = validatedConnection(draft), submitted = next, submittedRevision = draftRevision.current;
+      setBusy(true);
+      const result = await request<ModelsState | null>('models.save', { connection: next, setDefault: true, ...(activeDraftToken.current ? { draftToken: activeDraftToken.current } : {}) });
+      if (!result) { discardLease(draft.id); report('已取消保存；未保存的 API Key 已清除。重新获取模型目录后可再次尝试。'); return; }
+      const confirmed = result.connections.find(item => item.id === next.id);
+      if (!confirmed) throw new Error('原生保存未返回已确认的模型配置。');
+      setPendingCredential(false); setCredentialReadyForDraft(false);
+      activeDraftToken.current = undefined;
+      if (draftRevision.current === submittedRevision) setDraft(current => current.id === submitted.id ? confirmed : current);
+      onSaved?.(confirmed); await reload();
+      report('模型配置已保存；密钥由原生凭据存储与公开配置分开保管。');
+      if (compact) setCollapsed(true);
+    } catch (error) { discardLease(draft.id); setFailure('保存未完成；为保护密钥，已清除未保存的 API Key。请重新获取模型目录后重试。'); report(messageOf(error)); }
+    finally { setBusy(false); }
+  }
+  async function changeCredential() {
+    if (!connection) { await discover(); return; }
+    setBusy(true);
+    try { await request('models.credential', { connectionId: connection.id, action: 'set' }); await reload(); report('API Key 已通过原生安全窗口更新。'); }
+    catch (error) { report(messageOf(error)); }
+    finally { setBusy(false); }
+  }
+  async function remove() {
+    if (!connection) return;
+    if (!window.confirm(`删除「${connection.name}」模型配置？`)) return;
+    setBusy(true);
+    try { discardLease(connection.id); await request('models.delete', { connectionId: connection.id }); await reload(); report('模型配置已删除。'); onRemoved?.(connection.id); }
+    catch (error) { report(messageOf(error)); }
+    finally { setBusy(false); }
+  }
+  const filtered = catalog.filter(item => `${item.name ?? ''} ${item.id}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  const credential = connection ? models.credentialStates[connection.id] : undefined;
+  const existingCredentialMatches = !!connection && connection.baseURL === draft.baseURL && connection.credentialOrigin === draft.credentialOrigin && credential === 'set';
+  const credentialReady = credentialReadyForDraft || existingCredentialMatches;
+  const credentialText = pendingCredential ? 'API Key 已准备；保存模型后由原生安全存储保管' : credentialReadyForDraft ? 'API Key 已验证，可保存当前服务' : existingCredentialMatches ? credentialLabel(credential) : connection ? '此服务地址需要重新输入 API Key' : '尚未输入 API Key';
+
+  if (collapsed && compact) return <section className="home-model-summary" data-testid="model-setup-collapsed">
+    <div className="home-model-summary-icon"><Icon name="settings"/></div>
+    <div><small>模型配置</small><strong>{connection?.name ?? draft.name}</strong><span>{credentialLabel(credential)}</span></div>
+    <button className="text-button" onClick={() => setCollapsed(false)}>展开设置</button>
+  </section>;
+
+  return <section className={`model-setup-card ${compact ? 'compact' : ''}`} data-testid="model-setup-card">
+    <div className="model-setup-heading"><div><span className="eyebrow">{connection ? '已配置模型' : '先连接一个模型服务'}</span><h2>{draft.name || '模型配置'}</h2><p>API Key 通过 macOS 安全输入框处理，不进入网页。</p></div>{connection && compact && <IconButton label="收起模型配置" icon="close" onClick={() => setCollapsed(true)}/>}</div>
+    <div className="model-setup-form">
+      <Field label="API 协议"><select aria-label="API 协议" value={draft.provider} disabled={busy} onChange={event => updateEndpoint({ provider: event.target.value as ModelConnection['provider'], baseURL: baseFor(event.target.value as ModelConnection['provider']) })}><option value="openai-compatible">OpenAI-compatible</option><option value="deepseek">DeepSeek · OpenAI-compatible</option></select></Field>
+      <Field label="Base URL"><input aria-label="Base URL" spellCheck={false} value={draft.baseURL} disabled={busy} onChange={event => updateEndpoint({ baseURL: event.target.value })}/></Field>
+      <div className="model-credential-actions"><div><strong>API Key</strong><small>{credentialText}</small></div><button className="button primary" disabled={busy} onClick={discover}>{busy ? '正在连接…' : connection ? '获取模型列表' : '输入 API Key 并获取模型'}</button>{connection && <button className="text-button" disabled={busy} onClick={changeCredential}>更换 API Key</button>}</div>
+      {failure && <p className="model-discovery-error" role="alert"><Icon name="alert"/>{failure}</p>}
+      {catalog.length > 0 && <div className="model-catalog" role="listbox" aria-label="可用模型"><Field label="搜索模型"><input aria-label="搜索模型" type="search" value={search} placeholder="按名称或模型 ID 搜索" onChange={event => setSearch(event.target.value)}/></Field><div className="model-catalog-options">{filtered.map(item => <button type="button" role="option" aria-selected={draft.model === item.id} key={item.id} data-input-modalities={item.input_modalities?.join(',') ?? ''} data-output-modalities={item.output_modalities?.join(',') ?? ''} onClick={() => selectModel(item)}><span>{item.name || item.id}</span><small>{item.id}</small></button>)}{!filtered.length && <p className="muted">没有匹配的模型。</p>}</div></div>}
+      {manual && <Field label="手动模型 ID"><input aria-label="手动模型 ID" spellCheck={false} maxLength={256} value={draft.model} placeholder="填写服务商提供的模型 ID" onChange={event => { draftRevision.current++; const model = event.target.value; setSelected(undefined); setDraft(current => ({ ...current, model, name: model.trim() ? modelName(current.provider, { id: model.trim() }) : protocolLabel(current.provider) })); }}/></Field>}
+      {catalog.length > 0 && !manual && <Field label="模型 ID"><input aria-label="模型 ID" spellCheck={false} value={draft.model} readOnly placeholder="从上方搜索并选择模型"/></Field>}
+      {draft.model && <Field label="配置名称"><input aria-label="配置名称" value={draft.name} readOnly/></Field>}
+      <div className="model-setup-footer"><span className="muted">{draft.model ? '已选择模型' : connection ? `当前模型：${connection.model}` : '尚未保存连接'}</span><div className="button-row">{!connection && <button className="text-button" onClick={() => clearTransientDraft(true, true)}>{busy ? activeDraftToken.current ? '取消目录查询并清除草稿' : '正在取消目录查询…' : '放弃此连接'}</button>}{connection && <button className="text-button" disabled={busy} onClick={remove}>删除连接</button>}<button className="button primary" disabled={busy || !draft.model.trim() || !credentialReady} onClick={save}>保存模型配置</button></div></div>
+    </div>
+  </section>;
+}
+
+export function ModelHomeSetup({ models, reload, report, active = true }: { models: ModelsState; reload: () => Promise<void>; report: (message: string) => void; active?: boolean }) {
+  const connection = models.connections.find(item => item.id === models.defaultId && !!item.model);
+  return <ModelSetupCard key={connection?.id ?? 'home-new-model'} models={models} connection={connection} reload={reload} report={report} compact active={active}/>
+}
+
+export function ModelSettings({ models, reload, report, active = true }: { models: ModelsState; reload: () => Promise<void>; report: (message: string) => void; active?: boolean }) {
+  const [activeId, setActiveId] = useState<string | undefined>(models.defaultId ?? models.connections[0]?.id);
+  const [newKey, setNewKey] = useState(0);
+  useEffect(() => { if (activeId && !models.connections.some(item => item.id === activeId)) setActiveId(models.defaultId ?? models.connections[0]?.id); }, [models.connections, models.defaultId, activeId]);
+  const selected = models.connections.find(item => item.id === activeId);
+  return <div className="settings-page" data-testid="model-settings"><nav className="settings-nav"><span className="eyebrow">设置</span><div className="settings-nav-item"><Icon name="settings"/>模型配置</div></nav><main className="settings-main">
+    <div className="settings-title"><div><span className="eyebrow">连接你的模型服务</span><h1>模型配置</h1><p>连接模型后，可用于资料理解、对话与生成。</p></div><button className="button" onClick={() => { setActiveId(undefined); setNewKey(key => key + 1); }}><Icon name="plus"/>添加连接</button></div>
+    <div className="settings-columns"><div className="connections-list">{models.connections.map(item => <button key={item.id} className={`connection-card ${activeId === item.id ? 'selected' : ''}`} onClick={() => setActiveId(item.id)}><div><Icon name="web"/><strong>{item.name}</strong>{models.defaultId === item.id && <span className="tag">默认</span>}</div><small>{item.model}</small><small>{credentialLabel(models.credentialStates[item.id])}</small></button>)}{!models.connections.length && <p className="muted">还没有模型配置。可以先导入并编辑本地文档。</p>}</div><div className="connection-editor"><ModelSetupCard key={selected?.id ?? `new-${newKey}`} models={models} connection={selected} reload={reload} report={report} active={active} onSaved={connection => setActiveId(connection.id)} onRemoved={() => setActiveId(undefined)}/></div></div>
+  </main></div>;
 }

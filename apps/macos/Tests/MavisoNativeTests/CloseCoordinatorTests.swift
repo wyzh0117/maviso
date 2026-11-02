@@ -9,8 +9,11 @@ final class CloseCoordinatorTests:XCTestCase {
             coordinator.request{decisions.append($0)}
             coordinator.request{decisions.append($0)}
             XCTAssertEqual(requests.count,1)
+            XCTAssertTrue(coordinator.isPending(requestID:requests[0]))
+            XCTAssertFalse(coordinator.isPending(requestID:"forged"))
             XCTAssertFalse(coordinator.complete(requestID:"forged",approved:true));XCTAssertTrue(decisions.isEmpty)
             XCTAssertTrue(coordinator.complete(requestID:requests[0],approved:false));XCTAssertEqual(decisions,[false,false])
+            XCTAssertFalse(coordinator.isPending(requestID:requests[0]))
             coordinator.request{decisions.append($0)}
             XCTAssertTrue(coordinator.complete(requestID:requests[1],approved:true));XCTAssertEqual(decisions,[false,false,true])
         }

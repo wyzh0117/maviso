@@ -43,24 +43,23 @@ export function parseHTML(html:string,title?:string):DocumentSnapshot {
  };
  for(const el of Array.from(clean.body.childNodes))add(el);
  // Core source/original links remain standard HTML even when auxiliary metadata is removed.
- const byHref=new Map<string,SourceRef>(),byOldId=new Map<string,string>();
+ const byOldId=new Map<string,string>();
  for(const entry of Array.from(clean.querySelectorAll('footer [data-source-record]')) as any[]){
   const source:SourceRef={id:id(),title:entry.querySelector('[data-source-title]')?.textContent||'来源',capturedAt:entry.getAttribute('data-source-captured-at')||new Date().toISOString()};
-  const href=entry.querySelector('[data-source-title][href]')?.getAttribute('href');if(href&&safeHref(href)){if(/^[a-z]+:/i.test(href))source.url=href;else source.relativePath=href;if(!byHref.has(href))byHref.set(href,source);}
+  const href=entry.querySelector('[data-source-title][href]')?.getAttribute('href');if(href&&safeHref(href)){if(/^[a-z]+:/i.test(href))source.url=href;else source.relativePath=href;}
   const online=entry.querySelector('[data-source-online]')?.getAttribute('href');if(online&&/^https?:\/\//i.test(online)&&safeHref(online))source.url=online;
   const fields=[['locator','data-source-locator-text'],['excerpt','data-source-excerpt'],['contextBefore','data-source-context-before'],['contextAfter','data-source-context-after']] as const;
   for(const [field,attr] of fields){const node=entry.querySelector(`[${attr}]`);if(node)source[field]=node.textContent||'';}
   result.sources.push(source);const old=entry.getAttribute('data-source-id');if(old)byOldId.set(old,source.id);
  }
- const anchors=Array.from(clean.querySelectorAll('a[href]')) as any[];
- anchors.sort((a,b)=>Number(b.hasAttribute('data-source-id'))-Number(a.hasAttribute('data-source-id')));
- for(const anchor of anchors){
-  // Media-library links are preserved as media, not silently adopted as text sources.
+ // Ordinary hyperlinks are document content, not citations. Keep them inline in their
+ // original blocks; only explicit source records below create SourceRefs. An explicit
+ // original-file marker is document-level metadata, so recover it separately without
+ // turning its link into a research/source record.
+ for(const anchor of Array.from(clean.querySelectorAll('a[data-original][href]')) as any[]){
   if(anchor.closest('[data-media-record],[data-source-record]'))continue;
-  const href=anchor.getAttribute('href');if(!href||href.startsWith('#')||!safeHref(href))continue;
-  let source=byHref.get(href);if(!source){source={id:id(),title:anchor.textContent||href,capturedAt:anchor.getAttribute('data-source-captured-at')||new Date().toISOString(),...(/^[a-z]+:/i.test(href)?{url:href}:{relativePath:href})};if(anchor.getAttribute('data-source-locator'))source.locator=anchor.getAttribute('data-source-locator');result.sources.push(source);byHref.set(href,source);}
-  const oldId=anchor.getAttribute('data-source-id');if(oldId&&!byOldId.has(oldId))byOldId.set(oldId,source.id);
-  if(anchor.hasAttribute('data-original')&&safeRelative(href)&&!result.originals.some(o=>o.relativePath===href))result.originals.push({relativePath:href,sha256:anchor.getAttribute('data-sha256')||'',format:anchor.getAttribute('data-format')||href.split('.').pop()||'unknown'});
+  const href=anchor.getAttribute('href');if(!href||!safeRelative(href))continue;
+  if(!result.originals.some(o=>o.relativePath===href))result.originals.push({relativePath:href,sha256:anchor.getAttribute('data-sha256')||'',format:anchor.getAttribute('data-format')||href.split('.').pop()||'unknown'});
  }
  for(const pending of pendingSources){const sourceId=byOldId.get(pending.oldId);if(sourceId)pending.block.sourceId=sourceId;}
  for(const item of Array.from(clean.querySelectorAll('footer[data-maviso-metadata] li[data-review-code]')) as any[]){const severity=item.getAttribute('data-review-severity');const originalPath=item.querySelector('a')?.getAttribute('href');const locator=item.getAttribute('data-source-locator');result.issues.push({code:item.getAttribute('data-review-code')||'review',severity:['info','review','error'].includes(severity)?severity:'review',message:item.querySelector('[data-review-message]')?.textContent||item.textContent||'',...(originalPath&&safeRelative(originalPath)?{originalPath}:{}),...(locator?{sourceLocator:locator}:{})});}
@@ -74,6 +73,23 @@ export function parseHTML(html:string,title?:string):DocumentSnapshot {
   const duration=Number(entry.getAttribute('data-media-duration'));if(Number.isFinite(duration)&&duration>0)media.duration=duration;
   const sourceId=byOldId.get(entry.getAttribute('data-source-id'));if(sourceId)media.sourceId=sourceId;
   result.media.push(media);const old=entry.getAttribute('data-media-id');if(old)mediaIds.set(old,media.id);
+ }
+ // If a user removes private data-* attributes while editing/exporting, a clearly labelled
+ // media-library footer is still structured context, not ordinary document hyperlinks. Keep
+ // its file/online links as collected media (never as SourceRefs or adopted body blocks).
+ for(const footer of Array.from(clean.querySelectorAll('footer')) as any[]){
+  if(!Array.from(footer.querySelectorAll('h3')).some((heading:any)=>/素材库/.test(heading.textContent||'')))continue;
+  for(const entry of Array.from(footer.querySelectorAll('li:not([data-media-record])')) as any[]){
+   const links=Array.from(entry.querySelectorAll('a[href]')) as any[];
+   const local=links.map(a=>a.getAttribute('href')).find(h=>h&&safeRelative(h)&&!h.startsWith('#')) as string|undefined;
+   const url=links.map(a=>a.getAttribute('href')).find(h=>h&&/^https?:\/\//i.test(h)&&safeHref(h)) as string|undefined;
+   if(!local&&!url)continue;
+   const extension=(local||url||'').split(/[?#]/)[0].split('.').pop()?.toLowerCase()||'';
+   const kind:MediaAsset['kind']=/^(?:mp4|webm)$/i.test(extension)?'video':/^(?:mp3|m4a|wav|ogg)$/i.test(extension)?'audio':/^(?:png|jpe?g|gif|webp)$/i.test(extension)?'image':'web';
+   const content=entry.textContent||'';const state:MediaAsset['state']=/\bfailed\b/i.test(content)?'failed':/\bcancelled\b/i.test(content)?'cancelled':/\blink_only\b/i.test(content)?'link_only':'unverified';
+   const title=entry.querySelector('span')?.textContent||local||url||'素材';const error=entry.querySelector('p')?.textContent;
+   result.media.push({id:id(),kind,title,...(local?{relativePath:local}:{}),...(url?{url}:{}),state,...(error?{error}:{})});
+  }
  }
  for(const el of Array.from(clean.querySelectorAll('img[src],video[src],audio[src]')) as any[]){const path=el.getAttribute('src');if(safeRelative(path)&&!result.media.some(x=>x.relativePath===path||x.posterPath===path)){const sourceId=byOldId.get(el.closest('[data-source-id]')?.getAttribute('data-source-id'));result.media.push({id:id(),kind:el.localName==='img'?'image':el.localName,title:el.getAttribute('alt')||path,relativePath:path,state:'unverified',...(sourceId?{sourceId}:{})});}}
  for(const pending of pendingMedia){const mediaId=mediaIds.get(pending.oldId);if(mediaId){pending.block.mediaId=mediaId;const media=result.media.find(m=>m.id===mediaId)!;pending.block.kind=media.kind==='web'?'object':media.kind;pending.block.sourceId??=media.sourceId;}}
@@ -120,18 +136,142 @@ function metadataFooter(snapshot:DocumentSnapshot):string {
  const issues=snapshot.issues.map(i=>`<li data-review-code="${escapeHTML(i.code)}" data-review-severity="${escapeHTML(i.severity)}"${i.sourceLocator?` data-source-locator="${escapeHTML(i.sourceLocator)}"`:''}><span data-review-message="true">${escapeHTML(i.message)}</span>${i.originalPath&&safeRelative(i.originalPath)?` <a href="${escapeHTML(i.originalPath)}">查看原文件</a>`:''}</li>`).join('');
  return origins||sources||issues||library?`<footer data-maviso-metadata="true"><h2>来源与原文件</h2><ul>${origins}${sources}</ul>${library?`<h3>素材库（仅收集不等于采用）</h3><ul data-media-library="true">${library}</ul>`:''}${issues?`<h3>待核对</h3><ul>${issues}</ul>`:''}</footer>`:'';
 }
+function onlyAttributes(element:any,allowed:string[]=[]):boolean {return Array.from(element.attributes as Iterable<Attr>).every(attribute=>allowed.includes(attribute.name.toLowerCase()));}
+function markdownText(text:string):string {
+ const tick=String.fromCharCode(96);
+ return text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\\/g,'\\\\').replace(/\*/g,'\\*').replace(/_/g,'\\_').replace(/\[/g,'\\[').replace(/\]/g,'\\]').replace(/#/g,'\\#').replace(/\|/g,'\\|').replace(new RegExp(tick,'g'),'\\'+tick)
+  .replace(/(^|\n)([ \t]{0,3})(-{3,}|=+)(?=[ \t]*$)/g,(_,line,prefix,marker)=>line+prefix+'\\'+marker)
+  .replace(/(^|\n)([ \t]{0,3})([-+])(?=[ \t]|$)/g,(_,line,prefix,marker)=>line+prefix+'\\'+marker)
+  .replace(/(^|\n)([ \t]{0,3})(\d{1,9})([.)])(?=[ \t]|$)/g,(_,line,prefix,number,punctuation)=>line+prefix+number+'\\'+punctuation);
+}
+function markdownInline(node:any,inTableCell=false):string|undefined {
+ if(node.nodeType===3)return markdownText(node.nodeValue||'');
+ if(node.nodeType!==1)return '';
+ const tag=String(node.localName||'').toLowerCase(),children=Array.from(node.childNodes as Iterable<any>);
+ const inline=():string|undefined=>{let value='';for(const child of children){const part=markdownInline(child,inTableCell);if(part===undefined)return undefined;value+=part;}return value;};
+ if(tag==='br')return onlyAttributes(node)?'  \n':undefined;
+ if(tag==='img'){
+  if(!onlyAttributes(node,['src','alt','title']))return undefined;
+  const src=node.getAttribute('src')||'',alt=node.getAttribute('alt')||'';
+  if(!src||!safeHref(src))return undefined;
+  const title=node.getAttribute('title');let destination=src.replaceAll(' ','%20');
+  if(inTableCell)destination=destination.replace(/\|/g,'%7C');
+  return '!['+markdownText(alt)+']('+destination+(title?' "'+markdownTitle(title,inTableCell)+'"':'')+')';
+ }
+ if(tag==='code'&&onlyAttributes(node)) {
+  const tick=String.fromCharCode(96),rawText=String(node.textContent||''),text=inTableCell?rawText.replace(/\|/g,'\\|'):rawText,runs=text.match(new RegExp(tick+'+','g'))||[],fence=tick.repeat(Math.max(1,...runs.map(run=>run.length+1)));
+  const padded=/^\s|\s$/.test(text)&&!/^\s+$/.test(text);
+  return fence+(padded?' ':'')+text+(padded?' ':'')+fence;
+ }
+ const value=inline();if(value===undefined)return undefined;
+ if(tag==='strong'||tag==='b')return onlyAttributes(node)?'**'+value+'**':undefined;
+ if(tag==='em'||tag==='i')return onlyAttributes(node)?'*'+value+'*':undefined;
+ if(tag==='s')return onlyAttributes(node)?'~~'+value+'~~':undefined;
+ if(tag==='a'){
+  if(!onlyAttributes(node,['href','title']))return undefined;
+  const href=node.getAttribute('href');if(!href||!safeHref(href))return undefined;
+  const title=node.getAttribute('title');let destination=href.replaceAll(' ','%20').replace(/\(/g,'%28').replace(/\)/g,'%29');
+  if(inTableCell)destination=destination.replace(/\|/g,'%7C');
+  return '['+value+']('+destination+(title?' "'+markdownTitle(title,inTableCell)+'"':'')+')';
+ }
+ if(tag==='span'&&onlyAttributes(node))return value;
+ return undefined;
+}
+function markdownInlineChildren(element:any,inTableCell=false):string|undefined {
+ let value='';for(const child of Array.from(element.childNodes as Iterable<any>)){const part=markdownInline(child,inTableCell);if(part===undefined)return undefined;value+=part;}return value;
+}
+function markdownTitle(title:string,inTableCell:boolean):string {return title.replaceAll('"','\\"').replace(/\|/g,inTableCell?'\\|':'|');}
+
+function markdownList(element:any):string|undefined {
+ const tag=String(element.localName||'').toLowerCase(),ordered=tag==='ol';
+ if(!['ol','ul'].includes(tag)||!onlyAttributes(element,ordered?['start']:[]))return undefined;
+ const items=Array.from(element.children as Iterable<any>);if(!items.length||items.some((item:any)=>item.localName!=='li'||!onlyAttributes(item)))return undefined;
+ let number=Math.max(1,Number(element.getAttribute('start'))||1);
+ const lines:string[]=[];
+ for(const item of items){
+  const value=markdownInlineChildren(item);if(value===undefined||value.includes('\n'))return undefined;
+  lines.push((ordered?number++ + '. ':'- ')+value);
+ }
+ return lines.join('\n');
+}
+function markdownTable(element:any):string|undefined {
+ if(!onlyAttributes(element)||element.querySelector('table table'))return undefined;const wrappers=Array.from(element.querySelectorAll('thead,tbody,tfoot,colgroup,col') as NodeListOf<any>);if(wrappers.some(wrapper=>!onlyAttributes(wrapper)))return undefined;
+ const rows=Array.from(element.querySelectorAll('tr') as NodeListOf<any>);
+ if(rows.length<1||rows.some(row=>!onlyAttributes(row)))return undefined;
+ const cells=rows.map(row=>Array.from(row.children as Iterable<any>));
+ if(!cells[0].length||cells[0].some((cell:any)=>cell.localName!=='th')||cells.some(row=>row.length!==cells[0].length))return undefined;
+ const values:string[][]=[];
+ for(const row of cells){
+  const line:string[]=[];
+  for(const cell of row){
+   if(!['th','td'].includes(cell.localName)||!onlyAttributes(cell))return undefined;
+   const value=markdownInlineChildren(cell,true);if(value===undefined||value.includes('\n'))return undefined;
+   line.push(value);
+  }
+  values.push(line);
+ }
+ return '| '+values[0].join(' | ')+' |\n| '+values[0].map(()=> '---').join(' | ')+' |'+values.slice(1).map(row=>'\n| '+row.join(' | ')+' |').join('');
+}
+function markdownBlock(block:ContentBlock,snapshot:DocumentSnapshot):string {
+ const html=serializeBlock(block,snapshot);
+ if(block.sourceId||block.mediaId||block.review)return html;
+ const dom=new DOMParser().parseFromString('<html><body>'+html+'</body></html>','text/html');
+ if(dom.body.children.length!==1)return html;
+ const element=dom.body.firstElementChild as any,tag=String(element.localName||'').toLowerCase();
+ if(/^h[1-6]$/.test(tag)){
+  if(!onlyAttributes(element))return html;
+  const value=markdownInlineChildren(element);return value===undefined?html:'#'.repeat(Number(tag[1]))+' '+value;
+ }
+ if(tag==='p'){
+  if(!onlyAttributes(element))return html;
+  const value=markdownInlineChildren(element);return value===undefined?html:value;
+ }
+ if(tag==='blockquote'){
+  if(!onlyAttributes(element))return html;
+  const paragraphs=Array.from(element.children as Iterable<any>);if(!paragraphs.length||paragraphs.some((child:any)=>child.localName!=='p'||!onlyAttributes(child)))return html;
+  const lines=paragraphs.map((child:any)=>markdownInlineChildren(child));if(lines.some(value=>value===undefined))return html;
+  return (lines as string[]).map(value=>value.split('\n').map(line=>'> '+line).join('\n')).join('\n>\n');
+ }
+ if(tag==='ul'||tag==='ol')return markdownList(element)??html;
+ if(tag==='pre'){
+  if(!onlyAttributes(element)||element.children.length!==1||element.firstElementChild?.localName!=='code')return html;
+  const code=element.firstElementChild as any;if(!onlyAttributes(code))return html;
+  const text=String(code.textContent||''),tick=String.fromCharCode(96),runs=text.match(new RegExp(tick+'+','g'))||[],fence=tick.repeat(Math.max(3,...runs.map(run=>run.length+1)));
+  return fence+'\n'+text+(text.endsWith('\n')?'':'\n')+fence;
+ }
+ if(tag==='table')return markdownTable(element)??html;
+ return html;
+}
 export function serializeHTML(snapshot:DocumentSnapshot):string {
  assertDocument(snapshot);
  const sections=snapshot.sections.map(s=>`<section data-maviso-section="${escapeHTML(s.id)}"><h2>${escapeHTML(s.title)}</h2>${s.blocks.map(b=>serializeBlock(b,snapshot)).join('\n')}</section>`).join('\n');
  return `<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHTML(snapshot.title)}</title><style>body{max-width:1000px;margin:2rem auto;padding:1rem;font:16px/1.6 system-ui,sans-serif;color:#222;background:#fff}table{border-collapse:collapse;max-width:100%}td,th{border:1px solid #aaa;padding:.35em;vertical-align:top}img,video{max-width:100%;height:auto}aside,figure{border-left:3px solid #aaa;padding-left:1em}a{overflow-wrap:anywhere}</style></head><body><header data-maviso-title="true"><h1>${escapeHTML(snapshot.title)}</h1></header><article>${sections}</article>${metadataFooter(snapshot)}</body></html>`;
 }
-export function parseMarkdown(text:string,title?:string):DocumentSnapshot {if(text.length>32_000_000)throw new Error('Markdown exceeds the text limit');return parseHTML(marked.parse(text,{async:false,gfm:true}) as string,title);}
+function expandMarkdownSections(source:string):string {
+ let tokenPrefix='MAVISO_MD_TOKEN_';
+ while(source.includes(tokenPrefix))tokenPrefix+='_';
+ const wrappers:string[]=[];
+ const masked=source.replace(/<section data-maviso-section="[^"]+">|<\/section>|<\/?h2>/g,markup=>{const token=tokenPrefix+'W'+wrappers.length+'Z';wrappers.push(markup);return token;});
+ const restoreWrappers=(value:string):string=>wrappers.reduce((output,markup,index)=>output.replaceAll(tokenPrefix+'W'+index+'Z',markup),value);
+ const codeBlocks:string[]=[];let lexed='';
+ for(const token of marked.lexer(masked)){
+  if(token.type==='code'){codeBlocks.push(restoreWrappers(token.raw));lexed+=tokenPrefix+'C'+(codeBlocks.length-1)+'Z';}
+  else lexed+=restoreWrappers(token.raw);
+ }
+ const restoreCode=(value:string):string=>codeBlocks.reduce((output,code,index)=>output.replaceAll(tokenPrefix+'C'+index+'Z',code),value);
+ const expanded=lexed.replace(/<section data-maviso-section="([^"]+)">\s*<h2>([\s\S]*?)<\/h2>\s*([\s\S]*?)<\/section>/g,(_,sectionId,sectionTitle,body)=>'<section data-maviso-section="'+sectionId+'"><h2>'+sectionTitle+'</h2>'+(marked.parse(restoreCode(body),{async:false,gfm:true}) as string)+'</section>');
+ return restoreCode(expanded);
+}
+export function parseMarkdown(text:string,title?:string):DocumentSnapshot {
+ if(text.length>32_000_000)throw new Error('Markdown exceeds the text limit');
+ return parseHTML(marked.parse(expandMarkdownSections(text),{async:false,gfm:true}) as string,title);
+}
 export function serializeMarkdown(snapshot:DocumentSnapshot):string {
  assertDocument(snapshot);
  const title=escapeHTML(snapshot.title.replace(/[\r\n]/g,' ')).replace(/[\\`*_\[\]]/g,'\\$&');
  let out=`# ${title}\n\n`;
- // CommonMark permits standard HTML for structures its table syntax cannot express.
- // No private JSON is needed to recover nested tables, merges, notes or source links.
- for(const section of snapshot.sections)out+=`<section data-maviso-section="${escapeHTML(section.id)}">\n<h2>${escapeHTML(section.title)}</h2>\n${section.blocks.map(b=>serializeBlock(b,snapshot)).join('\n')}\n</section>\n\n`;
+ // The existing wrapper distinguishes the document title from body H1s; parseMarkdown expands Markdown inside it.
+ // Complex tables, source links and media keep their ordinary HTML representations.
+ for(const section of snapshot.sections)out+='<section data-maviso-section="'+escapeHTML(section.id)+'">\n<h2>'+escapeHTML(section.title)+'</h2>\n'+section.blocks.map(block=>markdownBlock(block,snapshot)).join('\n\n')+'\n</section>\n\n';
  return out+metadataFooter(snapshot)+'\n';
 }

@@ -4,12 +4,20 @@ import CoreFoundation
 public enum ModelConfigurationPolicy {
     private static let fields:Set<String>=["id","name","provider","protocol","baseURL","model","credentialOrigin","timeoutMs","maxOutputTokens","temperature","thinking"]
     public static func validate(_ input:[String:Any])throws->[String:Any]{
+        try validate(input,modelRequired:true)
+    }
+    /** Validates the public, unsaved fields needed for native model-catalog discovery.
+     * Unlike `validate`, this intentionally permits an empty model ID and is never persisted. */
+    public static func validateDraft(_ input:[String:Any])throws->[String:Any]{
+        try validate(input,modelRequired:false)
+    }
+    private static func validate(_ input:[String:Any],modelRequired:Bool)throws->[String:Any]{
         guard Set(input.keys).isSubset(of:fields),let id=input["id"] as? String,id.range(of:"^[A-Za-z0-9_-]{1,100}$",options:.regularExpression) != nil,
               let name=input["name"] as? String,!name.trimmingCharacters(in:.whitespaces).isEmpty,name.count<=128,
               let provider=input["provider"] as? String,["deepseek","openai-compatible"].contains(provider),input["protocol"] as? String=="openai",
               let base=input["baseURL"] as? String,var url=URLComponents(string:base),url.scheme=="https",let host=url.host,!host.isEmpty,
               url.user==nil,url.password==nil,url.query==nil,url.fragment==nil,
-              let model=input["model"] as? String,!model.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,model.count<=256,!model.contains("\n"),!model.contains("\r"),
+              let model=input["model"] as? String,(!modelRequired || !model.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty),model.count<=256,!model.contains("\n"),!model.contains("\r"),
               let timeout=integer(input["timeoutMs"]),(1...300_000).contains(timeout),let tokens=integer(input["maxOutputTokens"]),(1...32_768).contains(tokens) else{throw HostError.invalid("请核对模型配置；只支持 HTTPS，超时 1–300000 ms，输出 1–32768 tokens")}
         url.host=host.lowercased()
         if url.port==443{url.port=nil}

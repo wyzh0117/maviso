@@ -14,6 +14,8 @@ final class BoundaryTests: XCTestCase {
         XCTAssertThrowsError(try BridgeRequest(body: ["id":"1", "method":"shell.exec", "params":[:]]))
         XCTAssertThrowsError(try BridgeRequest(body:["id":"1","method":"document.root","params":[:]]))
         XCTAssertEqual(try BridgeRequest(body:["id":"1","method":"document.open","params":[:]]).method,"document.open")
+        XCTAssertNoThrow(try BridgeRequest(body:["id":"preview","method":"files.preview","params":["fileRef":"native-grant"]]))
+        XCTAssertNoThrow(try BridgeRequest(body:["id":"discard","method":"files.preview.discard","params":["previewRef":"native-nonce"]]))
         XCTAssertThrowsError(try BridgeRequest(body: ["id":1, "method":"host.ready"]))
         XCTAssertThrowsError(try BridgeRequest(body: ["id":"1", "method":"host.ready", "params":"bad"]))
         XCTAssertEqual(try BridgeRequest(body:["id":"x", "method":"host.ready", "params":[:]]).id, "x")

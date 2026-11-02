@@ -2,7 +2,7 @@ import AppKit
 import WebKit
 import CoreGraphics
 import Darwin
-import MavisoNative
+@testable import MavisoNative
 import MavisoAcceptanceSupport
 
 struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
@@ -11,15 +11,21 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
     var checks:[IntegrationCheck]=[],screenshots:[String]=[]
     var originalMode:CGDisplayMode?
     var liveGate:[String:Any]=["status":"not_requested","reason":"No acceptance secret supplied; no live API requests made"]
-    private let acceptanceSecret:String?
+    private var acceptanceSecret:String?
+    let sessionCredentialStore=SessionMemoryCredentialStore()
     init(acceptanceSecret:String?=nil){self.acceptanceSecret=acceptanceSecret;super.init()}
     let arguments=CommandLine.arguments
-    var preflight:Bool{arguments.contains("--workspace-preflight")}
+    var modelCancelPreflight:Bool{arguments.contains("--model-cancel-preflight")}
+    var documentReviewPreflight:Bool{arguments.contains("--document-review-preflight")}
+    var preflight:Bool{arguments.contains("--workspace-preflight") || modelCancelPreflight || documentReviewPreflight}
     var resources:URL{URL(fileURLWithPath:argument("--resources") ?? "dist/Maviso.app/Contents/Resources")}
     var output:URL{URL(fileURLWithPath:argument("--output") ?? "artifacts/native-integration")}
     lazy var privateRoot=output.appendingPathComponent("private-test-session")
     func argument(_ name:String)->String?{guard let i=arguments.firstIndex(of:name),arguments.indices.contains(i+1) else{return nil};return arguments[i+1]}
-    func applicationDidFinishLaunching(_ notification:Notification){Task{@MainActor in if arguments.contains("--launch-smoke"){await runShippedLauncherSmoke()}else{await run()}}}
+    func applicationDidFinishLaunching(_ notification:Notification){
+        if documentReviewPreflight{do{try validateDocumentReviewInvocation()}catch{fputs("Document review preflight refused: \(error.localizedDescription)\n",stderr);exit(64)}}
+        Task{@MainActor in if arguments.contains("--launch-smoke"){await runShippedLauncherSmoke()}else{await run()}}
+    }
     func mark(_ stage:String){print("STAGE \(stage)");try? Data(stage.utf8).write(to:output.appendingPathComponent("runtime-stage.txt"))}
     func record(_ name:String,_ pass:Bool,_ detail:String=""){checks.append(IntegrationCheck(name:name,passed:pass,detail:detail));print("\(pass ? "PASS":"FAIL") \(name): \(detail)")}
     func pause(_ milliseconds:UInt64=200)async{try? await Task.sleep(nanoseconds:milliseconds*1_000_000)}
@@ -93,20 +99,35 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
         return nil
     }
     func run()async{
+        var documentWatchdog:Task<Void,Never>?
+        var secret=acceptanceSecret
+        acceptanceSecret=nil
+        defer{secret=nil;sessionCredentialStore.clear()}
         do{
             try FileManager.default.createDirectory(at:output,withIntermediateDirectories:true)
-            if preflight{startPreflightWatchdog(output:output)}else{startFullAcceptanceWatchdog(output:output)}
+            if documentReviewPreflight{
+                documentWatchdog=Task{@MainActor in
+                    do{try await Task.sleep(nanoseconds:180_000_000_000)}catch{return}
+                    self.controller?.shutdown();self.sessionCredentialStore.clear();try? FileManager.default.removeItem(at:self.privateRoot)
+                    let stage=String(((try? String(contentsOf:self.output.appendingPathComponent("runtime-stage.txt"),encoding:.utf8)) ?? "unknown").prefix(160))
+                    let failure:[String:Any] = ["status":"failed","reason":"document-review preflight exceeded 180 seconds; isolated worker stopped and private session removed","lastStage":stage,"liveModelGate":"not_requested"]
+                    if let data=try? JSONSerialization.data(withJSONObject:failure,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:self.output.appendingPathComponent("document-review-watchdog.json"))}
+                    fputs("FAIL document-review preflight watchdog after 180s; isolated worker stopped.\n",stderr);fflush(stderr);exit(124)
+                }
+            }else if preflight{startPreflightWatchdog(output:output)}else{startFullAcceptanceWatchdog(output:output)}
             guard FileManager.default.fileExists(atPath:resources.appendingPathComponent("Workspace/index.html").path),!FileManager.default.fileExists(atPath:privateRoot.path) else{throw HostError.invalid("Require complete real app and a fresh synthetic session directory")}
-            try requirePickerAuthorization()
-            configureDisplay()
-            if let icon=NSImage(contentsOf:resources.appendingPathComponent("AppIcon.icns")){NSApp.applicationIconImage=icon;record("original logo app icon decodes",icon.size.width>0)}else{record("original logo app icon decodes",false)}
-            let secret=acceptanceSecret,credentialService="app.maviso.integration."+UUID().uuidString
+            if documentReviewPreflight{try requirePickerAuthorization()}
+            else if !modelCancelPreflight{try requirePickerAuthorization();configureDisplay()}
+            if !modelCancelPreflight && !documentReviewPreflight{if let icon=NSImage(contentsOf:resources.appendingPathComponent("AppIcon.icns")){NSApp.applicationIconImage=icon;record("original logo app icon decodes",icon.size.width>0)}else{record("original logo app icon decodes",false)}}
             if preflight && secret?.isEmpty==false{throw HostError.denied("Workspace preflight refuses live credentials even when invoked directly")}
-            if secret?.isEmpty==false{liveGate=["status":"not_started","reason":"Native prerequisites must pass before the credential sheet and any live model requests","maximum":16]}
-            let acceptancePolicy:[String:Any]?=secret?.isEmpty==false ? ["maximumModelRequests":16,"allowedModelOrigin":"https://api.deepseek.com"]:nil
-            var service=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialService:credentialService,acceptancePolicy:acceptancePolicy)
+            if secret?.isEmpty==false{liveGate=["status":"not_started","reason":"Native prerequisites must pass before the secure field and bounded live smoke","maximum":2]}
+            let acceptancePolicy:[String:Any]?=secret?.isEmpty==false ? ["maximumModelRequests":2,"allowedModelOrigin":"https://api.deepseek.com"]:nil
+            var service=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialStore:sessionCredentialStore,credentialStorageDescription:"本次测试进程内存（不写入钥匙串或磁盘凭据）",credentialSaveAction:"保存到测试内存",acceptancePolicy:acceptancePolicy)
             controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:service);controller.present();controller.window?.acceptsMouseMovedEvents=true
             try await wait("full React workspace"){(try? await self.evaluate(self.controller.workspace,"document.body.innerText.includes('发现资料')")) as? Bool==true}
+            if modelCancelPreflight{try await runModelCancelPreflight()}
+            else if documentReviewPreflight{try await runDocumentReviewPreflight()}
+            else{
             _=try await evaluate(controller.workspace,"window.maviso.request('host.ready').then(x=>window.__nativeCapabilities=x);void 0")
             try await wait("actual bundled Node worker"){(try? await self.evaluate(self.controller.workspace,"window.__nativeCapabilities?.taskLauncher===true")) as? Bool==true}
             record("full React and bundled worker initialized",true)
@@ -233,7 +254,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             controller.window?.performClose(nil)
             try await wait("native close waits for the latest private checkpoint"){self.controller.window?.isVisible==false}
             record("last immediate keystroke is checkpointed before native close",String(describing:try snapshot()).contains("CLOSE-COMMIT"))
-            service=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialService:credentialService,acceptancePolicy:acceptancePolicy)
+            service=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialStore:sessionCredentialStore,credentialStorageDescription:"本次测试进程内存（不写入钥匙串或磁盘凭据）",credentialSaveAction:"保存到测试内存",acceptancePolicy:acceptancePolicy)
             controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:service);controller.present();controller.window?.acceptsMouseMovedEvents=true
             try await wait("explicit recovery offer after native restart"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('.recovery-banner')")) as? Bool==true}
             try await clickElement("Array.from(document.querySelectorAll('.recovery-banner button')).find(e=>e.textContent==='恢复整理稿')")
@@ -248,23 +269,43 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             try await runImportChecks()
             if !preflight,let secret,!secret.isEmpty{
                 guard checks.allSatisfy(\.passed) else{liveGate=["status":"blocked","reason":"preceding_native_checks_failed"];throw HostError.unavailable("Paid acceptance blocked because an earlier native/UI/import check failed")}
-                liveGate=["status":"running","maximum":16];liveGate=try await runLiveModelGate(secret:secret,service:service,credentialService:credentialService)
+                liveGate=["status":"running","maximum":2];liveGate=try await runBoundedNativeModelSmoke(secret:secret)
             }
-        }catch{if liveGate["status"] as? String=="running"{liveGate["status"]="failed"};record("integration runtime",false,error.localizedDescription);try? await capture("integration-failure-diagnostic")}
+            }
+        }catch{
+            if liveGate["status"] as? String=="running"{liveGate["status"]="failed"}
+            let detail:String
+            if documentReviewPreflight,let host=error as? HostError{detail=String((host.errorDescription ?? "Document review preflight failed").prefix(220))}
+            else if documentReviewPreflight,let worker=error as? WorkerFailure{detail=String(worker.message.prefix(220))}
+            else if documentReviewPreflight{
+                let diagnostic=error as NSError
+                var message=diagnostic.localizedDescription.components(separatedBy:.newlines).first ?? ""
+                message=message.replacingOccurrences(of:#"/(?:Users|private/var|var/folders)/[^\s)\]}]+"#,with:"[path]",options:.regularExpression)
+                message=message.replacingOccurrences(of:#"(?i)(?:api[_-]?key|access[_-]?token|authorization|bearer)\s*[:=]?\s*[A-Za-z0-9._-]{8,}"#,with:"[credential-redacted]",options:.regularExpression)
+                detail="Document review failed (\(diagnostic.domain) code \(diagnostic.code)): \(String(message.prefix(180)))"
+            }
+            else{detail=error.localizedDescription;try? await capture("integration-failure-diagnostic")}
+            record("integration runtime",false,detail)
+        }
         controller?.shutdown()
         if let originalMode{_=CGDisplaySetDisplayMode(CGMainDisplayID(),originalMode,nil)}
         let passed=checks.allSatisfy(\.passed)
-        let evidence:[String:Any]=["status":passed ? (preflight ? "partial_ui_passed":"passed"):"failed","scope":preflight ? "PARTIAL UI PREFLIGHT: real React/AppKit and pinned Node worker; converter/media/live/release gates NOT RUN":"real full React workspace + bundled native worker and runtime; public synthetic inputs only","checks":checks.map{["name":$0.name,"passed":$0.passed,"detail":$0.detail] as [String:Any]},"screenshots":screenshots,"liveModelGate":liveGate,"microsoftOffice":NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.microsoft.Powerpoint") == nil ? "not_available_on_runner; no Microsoft Office compatibility certification":"installed; separate Office-open verification required","os":ProcessInfo.processInfo.operatingSystemVersionString]
+        let scope=documentReviewPreflight ? "DOCUMENT-REVIEW PREFLIGHT: fixed synthetic DOCX import, bundled original-layout preview, editable table and HTML save; no API or credential use; no Office compatibility certification" : modelCancelPreflight ? "MODEL-CANCEL UI PREFLIGHT: real AppKit secure prompt and V4.1 React settings from empty home; no credential typed, no worker/API/import/preview/export gates run" : preflight ? "PARTIAL UI PREFLIGHT: real React/AppKit and pinned Node worker; converter/media/live/release gates NOT RUN":"real full React workspace + bundled native worker and runtime; public synthetic inputs only"
+        let evidence:[String:Any]=["status":passed ? (documentReviewPreflight ? "document_review_preflight_passed" : preflight ? "partial_ui_passed":"passed"):"failed","scope":scope,"checks":checks.map{["name":$0.name,"passed":$0.passed,"detail":$0.detail] as [String:Any]},"screenshots":screenshots,"liveModelGate":liveGate,"candidateResources":documentReviewPreflight ? resources.path : "not_applicable","harnessExecutable":documentReviewPreflight ? (CommandLine.arguments.first ?? "unknown") : "not_applicable","microsoftOffice":NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.microsoft.Powerpoint") == nil ? "not_available_on_runner; no Microsoft Office compatibility certification":"installed; separate Office-open verification required","os":ProcessInfo.processInfo.operatingSystemVersionString]
         if let data=try? JSONSerialization.data(withJSONObject:evidence,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("results.json"))}
         // Private recovery state is synthetic but not an intended evidence artifact.
         try? FileManager.default.removeItem(at:privateRoot)
+        secret=nil;acceptanceSecret=nil;sessionCredentialStore.clear();documentWatchdog?.cancel()
         exit(passed ? 0:1)
     }
 }
 MainActor.assumeIsolated{
     setbuf(stdout,nil)
-    let secret=getenv("MAVISO_DEEPSEEK_TEST_KEY").map{String(cString:$0)}
+    let documentReview=CommandLine.arguments.contains("--document-review-preflight")
+    let guardedKeys=["MAVISO_DEEPSEEK_TEST_KEY","OPENAI_API_KEY","DEEPSEEK_API_KEY","ANTHROPIC_API_KEY","GEMINI_API_KEY","GROQ_API_KEY","MISTRAL_API_KEY","COHERE_API_KEY","AZURE_OPENAI_API_KEY"]
+    if documentReview && guardedKeys.contains(where:{getenv($0) != nil}){fputs("Document review preflight refuses any configured API credential environment variable; no value was read or used.\n",stderr);exit(65)}
+    let secret=documentReview ? nil : getenv("MAVISO_DEEPSEEK_TEST_KEY").map{String(cString:$0)}
     guard unsetenv("MAVISO_DEEPSEEK_TEST_KEY")==0 else{exit(70)}
-    if (CommandLine.arguments.contains("--workspace-preflight") || CommandLine.arguments.contains("--launch-smoke")) && secret?.isEmpty==false{fputs("Secret-free native modes refuse live credentials.\n",stderr);exit(65)}
+    if (CommandLine.arguments.contains("--workspace-preflight") || CommandLine.arguments.contains("--model-cancel-preflight") || CommandLine.arguments.contains("--launch-smoke")) && secret?.isEmpty==false{fputs("Secret-free native modes refuse live credentials.\n",stderr);exit(65)}
     let app=NSApplication.shared,delegate=IntegrationVerifier(acceptanceSecret:secret);app.delegate=delegate;app.setActivationPolicy(.regular);app.run()
 }

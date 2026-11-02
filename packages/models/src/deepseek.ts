@@ -133,6 +133,27 @@ export class ModelAdapter {
     return { model: this.#connection.model, messages, max_tokens: maxTokens, ...(request.json ? { response_format: { type: 'json_object' } } : {}), ...(request.onDelta ? { stream: true, stream_options: { include_usage: true } } : {}), ...(this.#connection.provider === 'deepseek' ? { thinking: { type: this.#connection.thinking ?? 'disabled' } } : {}), ...(this.#connection.temperature === undefined || this.#connection.thinking === 'enabled' ? {} : { temperature: this.#connection.temperature }) };
   }
   async complete(request: CompleteRequest): Promise<ModelReply> { return this.#complete(request); }
+  /** Lists only sanitized provider model identifiers. The credential is sent only in the
+   * native/worker request header and can never be reflected into catalog metadata. */
+  async listModels(signal?: AbortSignal): Promise<ModelDescriptor[]> {
+    return this.#request('/models', undefined, signal, async (response, requestSignal) => {
+      const value = object(await readJSON(response, requestSignal));
+      if (!value || (value.object !== undefined && value.object !== 'list') || !Array.isArray(value.data) || value.data.length === 0 || value.data.length > 5000) invalidResponse();
+      const models: ModelDescriptor[] = [], seen = new Set<string>();
+      for (const entry of value.data) {
+        const item = object(entry), id = string(item?.id).trim();
+        if (!item || !id || id.length > 256 || /[\u0000-\u001f\u007f]/.test(id) || id.includes(this.#secret) || seen.has(id)) continue;
+        const rawName = string(item.name).trim();
+        const name = rawName && rawName.length <= 256 && !/[\u0000-\u001f\u007f]/.test(rawName) && !rawName.includes(this.#secret) ? rawName : undefined;
+        const inputModalities = Array.isArray(item.input_modalities) ? item.input_modalities.filter((x: unknown): x is 'text' | 'image' => x === 'text' || x === 'image') : undefined;
+        const outputModalities = Array.isArray(item.output_modalities) ? item.output_modalities.filter((x: unknown): x is string => x === 'text' || x === 'image' || x === 'audio' || x === 'video') : undefined;
+        seen.add(id);
+        models.push({ id, ...(name ? { name } : {}), ...(inputModalities ? { input_modalities: inputModalities } : {}), ...(outputModalities ? { output_modalities: outputModalities } : {}) });
+      }
+      if (!models.length) invalidResponse();
+      return models;
+    });
+  }
   async #complete(request: CompleteRequest, maxTokens?: number): Promise<ModelReply> {
     const payload = this.#payload(request, maxTokens);
     const reply = await this.#request('/chat/completions', payload, request.signal, async (response, signal) => {

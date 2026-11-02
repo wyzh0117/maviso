@@ -10,4 +10,9 @@ final class SubprocessEnvironmentTests:XCTestCase {
         XCTAssertEqual(child.terminationStatus,0)
         let text=String(data:data,encoding:.utf8)!;XCTAssertFalse(text.contains(variable));XCTAssertFalse(text.contains("public-test-sentinel"));XCTAssertFalse(text.contains("MAVISO_DEEPSEEK_TEST_KEY"))
     }
+    func testIsolatedOverrideIsLimitedToHomeAndTempPaths(){
+        let env=SubprocessEnvironment.utility(overrides:["HOME":"/tmp/synthetic-home","CFFIXED_USER_HOME":"/tmp/synthetic-home","TMPDIR":"/tmp/synthetic-temp","PATH":"/tmp/unsafe","SECRET":"synthetic-secret"])
+        XCTAssertEqual(env["HOME"],"/tmp/synthetic-home");XCTAssertEqual(env["CFFIXED_USER_HOME"],"/tmp/synthetic-home");XCTAssertEqual(env["TMPDIR"],"/tmp/synthetic-temp")
+        XCTAssertNotEqual(env["PATH"],"/tmp/unsafe");XCTAssertNil(env["SECRET"])
+    }
 }

@@ -20,9 +20,9 @@ import UniformTypeIdentifiers
             if let window{panel.beginSheetModal(for:window,completionHandler:done)}else{panel.begin(completionHandler:done)}
         }
     }
-    static func alert(window:NSWindow?,title:String,message:String,confirm:String="继续",secure:Bool=false)async->String?{
+    static func alert(window:NSWindow?,title:String,message:String,confirm:String="继续",secure:Bool=false,securePlaceholder:String="只会保存到系统钥匙串")async->String?{
         let alert=NSAlert();alert.messageText=title;alert.informativeText=message;alert.addButton(withTitle:confirm);alert.addButton(withTitle:"取消")
-        let field=NSSecureTextField(frame:NSRect(x:0,y:0,width:360,height:28));field.placeholderString="只会保存到系统钥匙串"
+        let field=NSSecureTextField(frame:NSRect(x:0,y:0,width:360,height:28));field.placeholderString=securePlaceholder
         if secure{alert.accessoryView=field}
         let response:NSApplication.ModalResponse=await withCheckedContinuation{continuation in
             let timer=Timer.scheduledTimer(withTimeInterval:lifetime,repeats:false){_ in Task{@MainActor in if let parent=alert.window.sheetParent{parent.endSheet(alert.window,returnCode:.abort)}else{NSApp.abortModal()}}}

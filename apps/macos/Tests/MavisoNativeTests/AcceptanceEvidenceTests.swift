@@ -12,6 +12,12 @@ final class AcceptanceEvidenceTests:XCTestCase{
         XCTAssertFalse(AcceptanceEvidence.isInvalidModelRejection(job:failed("not_found"),before:8,after:9))
         XCTAssertFalse(AcceptanceEvidence.isInvalidModelRejection(job:failed("invalid_request",400),before:8,after:10))
     }
+    func testOfficePreviewFailureDiagnosticKeepsOnlyTheValidatedSafeEnvelope(){
+        let raw="导入预览失败：Office preview convert failed (exit 71; signal none; permission-denial-marker) /Users/private/source.docx"
+        XCTAssertEqual(AcceptanceEvidence.officePreviewFailureDiagnostic(raw),"Office preview convert failed (exit 71; signal none; permission-denial-marker)")
+        XCTAssertNil(AcceptanceEvidence.officePreviewFailureDiagnostic("Office preview convert failed (exit 9999; signal none; no-stderr)"))
+        XCTAssertNil(AcceptanceEvidence.officePreviewFailureDiagnostic("Office preview convert failed (exit 71; signal none; permission-denial-marker) /Users/private/source.docx".replacingOccurrences(of:"permission-denial-marker",with:"secret-token")))
+    }
     func testHTTPBudgetEvidenceRejectsResetCountersGapsAndMissingLedger(){
         func events(_ counts:[Int])->[[String:Any]]{counts.map{["count":$0,"maximum":16]}}
         XCTAssertTrue(AcceptanceEvidence.hasSequentialHTTPTrace(events([1,2,3])))

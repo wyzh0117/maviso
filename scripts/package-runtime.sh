@@ -55,6 +55,5 @@ bash scripts/runtime-ffmpeg.sh "$CACHE/ffmpeg-8.1.3.tar.xz" "$STAGE/build" "$OUT
 bash scripts/runtime-verify.sh "$OUT"
 "$OUT/node/bin/node" tests/runtime/mac-smoke.mjs "$OUT"
 du -sk "$OUT" > "$OUT/evidence/installed-kib.txt"
-[[ ! -e "$ROOT/dist/runtime" ]] || mv "$ROOT/dist/runtime" "$STAGE/previous-runtime"
-mv "$OUT" "$ROOT/dist/runtime"
+bash scripts/publish-runtime.sh "$OUT" "$ROOT/dist/runtime" "$ROOT/dist/.runtime-previous.$$"
 echo "Verified macOS arm64 runtime: $ROOT/dist/runtime"

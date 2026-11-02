@@ -5,8 +5,8 @@ let package = Package(
     platforms: [.macOS("26.0")],
     products: [.executable(name:"MavisoIntegrationTest",targets:["MavisoIntegrationTest"]), .executable(name:"MavisoRenderPDF",targets:["MavisoRenderPDF"]), .executable(name:"Maviso",targets:["Maviso"]), .executable(name:"MavisoSelfTest",targets:["MavisoSelfTest"])],
     targets: [
-        .target(name:"MavisoNative",resources:[.copy("Resources")]),
-        .target(name:"MavisoAcceptanceSupport",path:"Tests/AcceptanceSupport"),
+        .target(name:"MavisoNative",resources:[.copy("Resources")],swiftSettings:[.unsafeFlags(["-enable-testing"],.when(configuration:.debug))]),
+        .target(name:"MavisoAcceptanceSupport",dependencies:["MavisoNative"],path:"Tests/AcceptanceSupport"),
         .executableTarget(name:"MavisoRenderPDF",dependencies:["MavisoNative"]),
         .executableTarget(name:"Maviso",dependencies:["MavisoNative"],path:"Sources/MavisoApp"),
         .executableTarget(name:"MavisoSelfTest",dependencies:["MavisoNative"],path:"Tests/MavisoSelfTest"),

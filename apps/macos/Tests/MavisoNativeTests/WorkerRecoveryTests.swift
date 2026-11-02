@@ -88,6 +88,8 @@ final class WorkerRecoveryTests:XCTestCase {
         defer{try? FileManager.default.removeItem(at:root)}
         let host=try fixture(root,acceptancePolicy:["maximumModelRequests":16,"allowedModelOrigin":"https://api.deepseek.com"]);defer{host.worker.stop()}
         _=try await create(host);host.worker.stop()
+        let stopped=await host.worker.stopGracefully(timeout:2)
+        XCTAssertTrue(stopped,"The test must confirm the child process exit before asserting the budget cannot restart")
         do{_=try await host.initialize();XCTFail("Even zero observed HTTP events cannot prove no in-flight paid request; never reset acceptance allowance")}catch{}
         XCTAssertFalse(host.worker.isRunning)
     }

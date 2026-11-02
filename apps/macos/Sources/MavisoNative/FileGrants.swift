@@ -25,7 +25,7 @@ public final class FileGrantRegistry {
             let values=try child.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey,.fileSizeKey])
             let symlink=values.isSymbolicLink==true, directory=values.isDirectory==true && !symlink
             let token=UUID().uuidString.lowercased();entries[token]=Grant(url:child,scope:parent.scope,directory:directory)
-            let supported = !symlink && ["doc","docx","md","markdown","txt","html","htm","png","jpg","jpeg","webp","gif","mp4","mov","mp3","wav","m4a"].contains(child.pathExtension.lowercased())
+            let supported = !symlink && ["doc","docx","md","markdown","txt","html","htm","pdf","pptx","png","jpg","jpeg","webp","gif","mp4","mov","mp3","wav","m4a"].contains(child.pathExtension.lowercased())
             return ["ref":token,"name":child.lastPathComponent,"isDirectory":directory,"supported":supported,"size":values.fileSize ?? 0]
         }
         var result:[String:Any]=["directoryRef":ref,"pathLabel":Self.label(url),"entries":files]
@@ -44,10 +44,13 @@ public final class DocumentAssetRegistry {
     public init(dataRoot:URL){self.dataRoot=dataRoot.resolvingSymlinksInPath().standardizedFileURL}
     public func register(documentRef:String,root:URL)throws{
         let actual=root.resolvingSymlinksInPath().standardizedFileURL
+        let ref=documentRef.lowercased(),documentRoot=dataRoot.appendingPathComponent(ref).standardizedFileURL
+        let previewRoot=dataRoot.appendingPathComponent("previews",isDirectory:true).appendingPathComponent(ref).standardizedFileURL
+        let isPreview=UUID(uuidString:documentRef) != nil && actual==previewRoot
         guard documentRef.range(of:"^[A-Za-z0-9_-]{1,100}$",options:.regularExpression) != nil,
-              actual==dataRoot.appendingPathComponent(documentRef.lowercased()).standardizedFileURL,
+              actual==documentRoot || isPreview,
               (try? actual.resourceValues(forKeys:[.isDirectoryKey]).isDirectory)==true else{throw HostError.denied("Invalid private document root")}
-        roots[documentRef.lowercased()]=actual
+        roots[ref]=actual
     }
     public func unregister(documentRef:String){roots.removeValue(forKey:documentRef.lowercased())}
     public func resolveForExternal(documentRef:String,path:String)throws->URL{
