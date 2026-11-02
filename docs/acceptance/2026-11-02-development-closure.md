@@ -77,3 +77,38 @@ An independent review of `edf8bd4..1239d6f` found four additional Important issu
 The switch now performs a final DOM commit/checkpoint after all asynchronous opening/old-preview cleanup and before replacing history. PDF copying uses nonblocking open with FD validation on a background task. Failed construction releases only this attempt's registered ownership; directory collisions are not deleted, and cleanup failure retains exact retry records. The three PDF tests passed; late-input/link cases passed 3/3. Ordinary relative attachments remain an explicit unsupported portability boundary, with locatable review warnings; no sibling file is silently read or elevated to a research source.
 
 The bundled production Node 24.22.1 rejects the development Rolldown addon because of Team IDs. Its signature was preserved. An existing development Node 25.8.1 successfully loads the installed addon and builds UI/Worker offline; it satisfies the declared Node floor. Runtime tests still use bundled Node 24.22.1. No dependency reinstall or security-setting change was used. Native release builds accept a separate scratch directory and map source paths, allowing the distribution scan to check actual bytes before any upload.
+
+## Frozen verification result
+
+The tested commit is `59981523a5106655986386332135a695d9d5528c`. All production inputs and the complete native package tree are identical to the release build and native-tested commit `d0ea0681c05edd5c9756319370d69b941a499dfc`; only two UI fixtures changed afterward. Subsequent delivery documentation does not alter these production inputs. The machine-readable sanitized receipt is [2026-11-02-verification.json](2026-11-02-verification.json).
+
+| Check | Actual result |
+|---|---|
+| Complete JS, shipped Node 24.22.1 | 420 discovered, 409 passed, 0 failed, 11 skipped, exit 0 |
+| Complete native XCTest, no filter | 99 discovered, 99 passed, 0 failed, 0 skipped, exit 0 |
+| Typecheck / UI+Worker / native release build | All exit 0; build Node 25.8.1, shipped Node 24.22.1 |
+| Actual packaged Worker, model budget 0 | PPTX and DOCX each render one real PDF/PNG page and export; HTML save/reopen passed; Worker exits 0 |
+| New archive | 432,477,309 bytes; SHA256 `dbca30387f91769c92cd319dc7c38af2fbdfdfef5e1606891ceb1a5e734e167a`; all 17,583 file/link entries match the built app |
+| Preservation | All 315 old frozen source files match; old candidate retained without rehashing its large ZIP |
+
+The 11 JS skips are explicit: two pinned yt-dlp network/playlist cases remain assigned to runtime acceptance, and nine non-macOS refusal cases cannot execute on this macOS host. They are not passed tests. The initial complete run at d0ea was 406 passed / 3 failed / 11 skipped. Its three UI fixture failures were preserved: a bridge stub did not return the real `host.closeReady` `{applied:true}` response, and a same-content reopen assertion returned before the file operation finished. The repaired fixtures retained assertions and passed 10/10 before the final complete run. No product protection was changed for those failures.
+
+An initial packaged smoke also failed on the second export. Stage records show both generation jobs succeeded. Synthetic IDs `offline-pptx` and `offline-docx` shared the first eight characters, producing the same protected export directory. Changing only the helper input to normal UUIDs closed this fixture collision. Source and diagnostic-bundle DOCX checks passed independently; the final unmodified shipped bundle passed both formats and save/reopen. Historical failed logs remain in local evidence; they are not reclassified as unrun or as product renderer failures.
+
+The final focused independent review found no definite Important/Critical in the two fixture changes or the export-collision diagnosis. No dedicated historical DOCX harness was rerun. These backend and rendered-component checks are not a foreground native UI acceptance or a new real-provider certification.
+
+## Publishable asset and source gate
+
+The new 0.1.1 internal candidate is separately preserved in project evidence under `20261102-development-closure/delivery-0.1.1-5998152/`. It is locally ad-hoc signed, not notarized, and has not been uploaded. Strict signatures checked on the app, own executable, renderer and shipped Node pass. Its 67 npm notice files and 11 runtime license/source files are present; copied runtime license bytes match the preserved source runtime. No new dependencies were added.
+
+The distribution scan found no first-party private build paths. Four unchanged FFmpeg files retain the earlier local configure prefix: `Runtime/bin/ffmpeg`, `Runtime/bin/ffprobe`, and `Runtime/licenses/ffmpeg/config.h` / `config.mak`. Other upstream components contain upstream/example build prefixes. LibreOffice's private-key-header pattern is a string-marker hit, with zero complete contiguous PEM key blocks, and its bytes match the preserved upstream file. A pattern scan is not proof against every secret type. Raw logs and environment dumps are not selected Release assets. Do not silently strip license build configuration or patch a signed third-party binary; choose a documented internal-only treatment or rebuild FFmpeg at a neutral prefix and revalidate the changed runtime before publication.
+
+The pinned source redistribution manifest requires 37 archives totalling 508,811,609 bytes, including separate LibreOffice core source. Source preparation verified `astring-1.9.0.tar.gz`; BoringSSL transfer was about 44KB/s, projecting beyond the existing per-download time budget. Only that owned download was terminated, with exit 143 recorded; there was no checksum mismatch, installation, execution or denied permission. The other source assets and the source addendum remain incomplete. Resume the existing pinned preparation script from the verified cache or obtain a verified existing asset set; do not publish an incomplete source package as complete.
+
+The current fail-closed Release verifier additionally requires the trusted successful hosted application workflow, five actual native screenshots, bounded live-model evidence and specific credential cleanup evidence. This development round does not satisfy or weaken it. The workflow and verifier currently name `native-proof`; the coordinator must align this trusted flow with the requested final `main` branch before retiring `native-proof`, preserving all other predicates. Real-service and ordinary persistent-credential UI testing remain outside this zero-request synthetic round. Signing/notarization and actual Microsoft Office compatibility remain separate gates.
+
+## Branch inventory for the coordinated handoff
+
+The authoritative repository remains private `wyzh0117/maviso`. Local `main` / `origin/main` is `64d381f` and has no commits outside delivery ancestry. `origin/native-proof` is `edf8bd4`, also an ancestor of delivery. At tested commit 5998152, delivery has four additional commits beyond native-proof and 64 beyond main; final documentation adds only documentation commits. There are two clean local worktrees: main and delivery/0.1.1. No remote branch or tag was created, changed or deleted, and no Release exists from this work.
+
+Propose immutable tag `v0.1.1` after the coordinator's two-project gate; do not overwrite an existing tag. Before cleanup, refresh refs, prove every old branch's unique commits reachable from the final main or a verified retained bundle, preserve dirty/untracked work and never force-delete a dirty worktree. Only then may delivery/native-proof branches be retired under the user's existing authorization. No PR approval is inferred from that authorization.

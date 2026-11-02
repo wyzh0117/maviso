@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "verifiedCommit": "59981523a5106655986386332135a695d9d5528c",
+  "builtProductCommit": "d0ea0681c05edd5c9756319370d69b941a499dfc",
+  "nativePackageTree": "bfff82fd3e3b66b36a4581b4455cfc59062bf162",
+  "productionInputsIdenticalBetweenCommits": true,
+  "testOnlyDelta": [
+    "tests/ui/workspace.test.ts",
+    "tests/ui/synthetic-workflow.test.ts"
+  ],
+  "javascript": {
+    "discovered": 420,
+    "passed": 409,
+    "failed": 0,
+    "skipped": 11,
+    "exit": 0,
+    "runtimeNode": "24.22.1",
+    "runner": "actual new application bundled Node",
+    "firstFullRunAtBuiltCommit": {
+      "passed": 406,
+      "failed": 3,
+      "skipped": 11,
+      "exit": 1
+    },
+    "fixtureRecheck": {
+      "passed": 10,
+      "failed": 0
+    }
+  },
+  "nativeXCTest": {
+    "commit": "d0ea0681c05edd5c9756319370d69b941a499dfc",
+    "discovered": 99,
+    "passed": 99,
+    "failed": 0,
+    "skipped": 0,
+    "exit": 0,
+    "filter": null,
+    "guiAcceptance": false
+  },
+  "build": {
+    "typecheckExit": 0,
+    "uiWorkerExit": 0,
+    "nativeReleaseExit": 0,
+    "developmentNode": "25.8.1",
+    "shippedNode": "24.22.1",
+    "shippedNodeDevelopmentAddonLoad": "Rolldown native addon refused because of Team IDs; production signature retained"
+  },
+  "packagedWorker": {
+    "sourceCommit": "59981523a5106655986386332135a695d9d5528c",
+    "formats": [
+      "pptx",
+      "docx"
+    ],
+    "renderedPagesPerFormat": 1,
+    "actualExports": true,
+    "htmlSaveReopen": true,
+    "workerExit": 0,
+    "modelRequestMaximum": 0,
+    "realModelRequests": 0,
+    "initialFailure": "Synthetic request IDs shared first eight characters, colliding at a protected export directory. Both generation jobs succeeded. Only auxiliary input changed to normal UUIDs."
+  },
+  "independentReview": {
+    "remainingDefiniteImportantOrCritical": 0,
+    "scope": "whole branch plus focused follow-up; static review, not exhaustive audit"
+  },
+  "candidate": {
+    "source_head": "59981523a5106655986386332135a695d9d5528c",
+    "built_product_head": "d0ea0681c05edd5c9756319370d69b941a499dfc",
+    "later_changes": "2 UI fixture files only; production trees identical",
+    "archive": "Maviso-0.1.1-macos26-arm64-internal-candidate.zip",
+    "sha256": "dbca30387f91769c92cd319dc7c38af2fbdfdfef5e1606891ceb1a5e734e167a",
+    "bytes": 432477309,
+    "bundle_version": "0.1.1",
+    "archive_tree_matches_build": true,
+    "manifest_entries": 17583,
+    "old_frozen_source_files_checked": 315,
+    "old_frozen_source_mismatches": [],
+    "old_zip_rehashed": false,
+    "published": false,
+    "ad_hoc_not_notarized": true
+  },
+  "releaseGate": {
+    "passed": false,
+    "published": false,
+    "remaining": [
+      "New candidate foreground/native settings UI acceptance and hosted trusted release evidence",
+      "Fresh specifically authorized real-service acceptance; no destroyed credential reused",
+      "Complete pinned runtime source redistribution assets",
+      "Disposition of retained FFmpeg build-prefix paths before selecting publishable binary assets",
+      "Coordinator two-project delivery gate and branch transition to main"
+    ]
+  },
+  "credentialAndPrivacyScan": {
+    "trackedSourcePatternHits": 0,
+    "newDependencies": false,
+    "firstPartyBundlePrivatePathHits": 0,
+    "retainedFFmpegBuilderPathFiles": 4,
+    "upstreamLibreOfficePrivateKeyMarker": "Header constants only; zero complete contiguous PEM private-key blocks; file byte-identical to preserved upstream runtime",
+    "rawLogsExcludedFromReleaseAssets": true
+  },
+  "historicalRealModelRequests": 4,
+  "realModelRequestsThisDevelopmentRound": 0,
+  "dedicatedHistoricalDocxHarnessRerun": false
+}

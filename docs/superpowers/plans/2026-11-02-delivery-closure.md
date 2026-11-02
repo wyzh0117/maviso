@@ -51,9 +51,11 @@ Interfaces: use existing `TaskRun`, `JobRecord`, `models.discoverDraft`, `models
 Files: version metadata/build script, sanitized Git acceptance/release docs and this plan.
 
 - [x] Propose patch version 0.1.1 (package currently 0.1.0, no remote tags); keep native bundle metadata consistent if adopted.
-- [ ] Reuse existing verified runtime/dependencies in this worktree only; build actual changed UI/Worker/native products.
-- [ ] Run full JS, typecheck/build and full native unit suite on the resulting commit; retain discovered/pass/fail/skip counts and limitations.
-- [ ] Independently review the actual branch diff, then address material findings with regression tests.
-- [ ] Scan tracked text and release inputs for credentials/private paths; check third-party notices and runtime license source obligations.
-- [ ] List branches, unique commits and recovery/merge evidence before any deletion; document release inputs and manual/real-service gaps precisely.
-- [ ] Return the ready/not-ready gate to the coordinator. Do not execute remote delivery operations yet.
+- [x] Reuse existing verified runtime/dependencies in this worktree only; build actual changed UI/Worker/native products.
+- [x] Run full JS, typecheck/build and full native unit suite on the resulting commit; retain discovered/pass/fail/skip counts and limitations.
+- [x] Independently review the actual branch diff, then address material findings with regression tests.
+- [x] Scan tracked text and release inputs for credentials/private paths; check third-party notices and runtime license source obligations.
+- [x] List branches, unique commits and recovery/merge evidence before any deletion; document release inputs and manual/real-service gaps precisely.
+- [x] Return the ready/not-ready gate to the coordinator. Do not execute remote delivery operations yet.
+
+Execution evidence and remaining publication gates are recorded in `docs/acceptance/2026-11-02-development-closure.md`; completion of these preparation tasks does not authorize bypassing the coordinated Release gate.
