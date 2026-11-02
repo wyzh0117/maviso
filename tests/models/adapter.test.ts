@@ -181,3 +181,41 @@ test('JSON syntax success with wrong boolean type remains a failed structured ca
   const result = await new ModelAdapter(config, 'synthetic-secret', f).checkCapabilities({});
   assert.equal(result.text.status, 'verified'); assert.equal(result.structuredOutput.status, 'failed');
 });
+
+
+test('successful completions refuse reflected credentials before publishing text or model metadata',async()=>{
+ for(const response of [success('Bearer synthetic-secret'),new Response(JSON.stringify({model:'synthetic-secret',choices:[{message:{content:'Safe answer'},finish_reason:'stop'}]}))]){
+  await assert.rejects(new ModelAdapter(config,'synthetic-secret',queue([response])).complete(prompt),(error:any)=>error.code==='invalid_response'&&!String(error).includes('synthetic-secret'));
+ }
+});
+
+test('credential reflection split across SSE frames never reaches deltas or a completed reply',async()=>{
+ const secret='synthetic-secret';
+ for(let split=1;split<secret.length;split++){
+  const frame=(part:string)=>'data: '+JSON.stringify({choices:[{delta:{content:part},finish_reason:null}]})+'\n\n';
+  const body=frame('Safe ')+frame(secret.slice(0,split))+frame(secret.slice(split))+'data: '+JSON.stringify({choices:[{delta:{},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n';
+  const parts:string[]=[];
+  await assert.rejects(new ModelAdapter(config,secret,queue([sse(body,3)])).complete({...prompt,onDelta:t=>parts.push(t)}),errorCode('invalid_response'));
+  assert.equal(parts.join(''),'Safe ','no credential prefix is emitted before detecting the full reflected key');
+ }
+});
+
+test('a legitimate streamed prefix of a credential is flushed only after clean completion',async()=>{
+ const body='data: '+JSON.stringify({choices:[{delta:{content:'A synthetic-'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n',parts:string[]=[];
+ const result=await new ModelAdapter(config,'synthetic-secret',queue([sse(body)])).complete({...prompt,onDelta:t=>parts.push(t)});
+ assert.equal(result.text,'A synthetic-');assert.equal(parts.join(''),result.text);
+});
+
+test('successful search and fetch responses refuse reflected credentials in public fields',async()=>{
+ for(const field of ['title','summary','snippet','content','site_name']){
+  const response=new Response(JSON.stringify({results:[{title:'Safe',url:'https://example.com',...{[field]:'synthetic-secret'}}]}));
+  await assert.rejects(new ModelAdapter(config,'synthetic-secret',queue([response])).search('Synthetic query'),errorCode('invalid_response'));
+ }
+ const response=new Response(JSON.stringify({title:'Safe',content:'Bearer synthetic-secret'}));
+ await assert.rejects(new ModelAdapter(config,'synthetic-secret',queue([response])).fetchPage('https://example.com'),errorCode('invalid_response'));
+});
+
+test('legacy capability catalog cannot return a reflected credential',async()=>{
+ const response=new Response(JSON.stringify({data:[{id:'synthetic-secret'}]}));
+ await assert.rejects(new ModelAdapter(config,'synthetic-secret',queue([response])).models(),errorCode('invalid_response'));
+});

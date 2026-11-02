@@ -82,6 +82,8 @@ export function ModelSetupCard({ models, connection, reload, report, compact = f
   const activeDraftToken = useRef<string | undefined>(undefined);
   const discoveryRevision = useRef(0);
   const discoveryInFlightToken = useRef<string | undefined>(undefined);
+  // React state renders after an event turn; secure native operations need a synchronous owner.
+  const operationInFlight = useRef(false);
 
   function discardLease(connectionId = draftRef.current.id, token = activeDraftToken.current) {
     activeDraftToken.current = undefined;
@@ -123,6 +125,8 @@ export function ModelSetupCard({ models, connection, reload, report, compact = f
     setDraft(current => ({ ...current, ...next }));
   }
   async function discover() {
+    if (operationInFlight.current) return;
+    operationInFlight.current = true;
     setFailure('');
     const priorToken = activeDraftToken.current;
     if (priorToken) discardLease(draft.id, priorToken);
@@ -132,7 +136,7 @@ export function ModelSetupCard({ models, connection, reload, report, compact = f
     setPendingCredential(false); setCredentialReadyForDraft(false);
     let config: ModelConnection;
     try { config = validatedDiscoveryDraft({ ...draft, model: '' }); }
-    catch (error) { activeDraftToken.current = undefined; discoveryInFlightToken.current = undefined; setFailure(messageOf(error)); return; }
+    catch (error) { activeDraftToken.current = undefined; discoveryInFlightToken.current = undefined; operationInFlight.current = false; setFailure(messageOf(error)); return; }
     setBusy(true); setCatalog([]); setFailure(''); setManual(false); setSelected(undefined); setSearch('');
     setDraft(current => ({ ...current, model: '', name: protocolLabel(current.provider) }));
     try {
@@ -161,9 +165,11 @@ export function ModelSetupCard({ models, connection, reload, report, compact = f
     } catch (error) {
       if (activeDraftToken.current !== token || discoveryRevision.current !== revision) return;
       discardLease(draft.id, token); setFailure(messageOf(error)); setManual(false); setCatalog([]); setSelected(undefined);
-    } finally { if (discoveryInFlightToken.current === token) { discoveryInFlightToken.current = undefined; setBusy(false); } }
+    } finally { if (discoveryInFlightToken.current === token) { discoveryInFlightToken.current = undefined; operationInFlight.current = false; setBusy(false); } }
   }
   async function save() {
+    if (operationInFlight.current) return;
+    operationInFlight.current = true;
     try {
       if (!draft.model.trim()) throw new Error('请先从目录中选择模型，或在目录发现失败后填写模型 ID。');
       const credentialMatches = credentialReadyForDraft || !!connection && connection.baseURL === draft.baseURL && connection.credentialOrigin === draft.credentialOrigin && models.credentialStates[connection.id] === 'set';
@@ -181,22 +187,25 @@ export function ModelSetupCard({ models, connection, reload, report, compact = f
       report('模型配置已保存；密钥由原生凭据存储与公开配置分开保管。');
       if (compact) setCollapsed(true);
     } catch (error) { discardLease(draft.id); setFailure('保存未完成；为保护密钥，已清除未保存的 API Key。请重新获取模型目录后重试。'); report(messageOf(error)); }
-    finally { setBusy(false); }
+    finally { operationInFlight.current = false; setBusy(false); }
   }
   async function changeCredential() {
     if (!connection) { await discover(); return; }
+    if (operationInFlight.current) return;
+    operationInFlight.current = true;
     setBusy(true);
     try { await request('models.credential', { connectionId: connection.id, action: 'set' }); await reload(); report('API Key 已通过原生安全窗口更新。'); }
     catch (error) { report(messageOf(error)); }
-    finally { setBusy(false); }
+    finally { operationInFlight.current = false; setBusy(false); }
   }
   async function remove() {
-    if (!connection) return;
+    if (!connection || operationInFlight.current) return;
     if (!window.confirm(`删除「${connection.name}」模型配置？`)) return;
+    operationInFlight.current = true;
     setBusy(true);
     try { discardLease(connection.id); await request('models.delete', { connectionId: connection.id }); await reload(); report('模型配置已删除。'); onRemoved?.(connection.id); }
     catch (error) { report(messageOf(error)); }
-    finally { setBusy(false); }
+    finally { operationInFlight.current = false; setBusy(false); }
   }
   const filtered = catalog.filter(item => `${item.name ?? ''} ${item.id}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
   const credential = connection ? models.credentialStates[connection.id] : undefined;
@@ -221,7 +230,7 @@ export function ModelSetupCard({ models, connection, reload, report, compact = f
       {manual && <Field label="手动模型 ID"><input aria-label="手动模型 ID" spellCheck={false} maxLength={256} value={draft.model} placeholder="填写服务商提供的模型 ID" onChange={event => { draftRevision.current++; const model = event.target.value; setSelected(undefined); setDraft(current => ({ ...current, model, name: model.trim() ? modelName(current.provider, { id: model.trim() }) : protocolLabel(current.provider) })); }}/></Field>}
       {catalog.length > 0 && !manual && <Field label="模型 ID"><input aria-label="模型 ID" spellCheck={false} value={draft.model} readOnly placeholder="从上方搜索并选择模型"/></Field>}
       {draft.model && <Field label="配置名称"><input aria-label="配置名称" value={draft.name} readOnly/></Field>}
-      <div className="model-setup-footer"><span className="muted">{draft.model ? '已选择模型' : connection ? `当前模型：${connection.model}` : '尚未保存连接'}</span><div className="button-row">{!connection && <button className="text-button" onClick={() => clearTransientDraft(true, true)}>{busy ? activeDraftToken.current ? '取消目录查询并清除草稿' : '正在取消目录查询…' : '放弃此连接'}</button>}{connection && <button className="text-button" disabled={busy} onClick={remove}>删除连接</button>}<button className="button primary" disabled={busy || !draft.model.trim() || !credentialReady} onClick={save}>保存模型配置</button></div></div>
+      <div className="model-setup-footer"><span className="muted">{draft.model ? '已选择模型' : connection ? `当前模型：${connection.model}` : '尚未保存连接'}</span><div className="button-row">{!connection && <button className="text-button" disabled={busy && !discoveryInFlightToken.current} onClick={() => clearTransientDraft(true, true)}>{busy ? activeDraftToken.current ? '取消目录查询并清除草稿' : '正在取消目录查询…' : '放弃此连接'}</button>}{connection && <button className="text-button" disabled={busy} onClick={remove}>删除连接</button>}<button className="button primary" disabled={busy || !draft.model.trim() || !credentialReady} onClick={save}>保存模型配置</button></div></div>
     </div>
   </section>;
 }

@@ -1,11 +1,13 @@
-# Maviso 0.1.0
+# Maviso 0.1.1 internal preview
 
-Native macOS 26+ application for Apple silicon. Local ad-hoc signature only; **not notarized**. This private release does not change repository visibility.
+Native macOS 26+ application for Apple silicon. This is a private internal preview with a local ad-hoc signature; it is **not notarized** and does not change repository visibility.
 
-Open the ZIP to extract `Maviso.app`. Node, document converters and media tools are bundled; no developer installation is required. Internet access and your own model credentials are required for online AI/search. Credentials are entered in a native secure field and stored in macOS Keychain, not in the editor or exported documents.
+This update restores the verified local workbench improvements to the authoritative Git history and closes model-operation duplication, task/file ownership during close, canonical private-data paths, successful credential reflection, and renderer scratch-file publication. Font caches are no longer deliverables; symlinks and unsafe asset paths remain rejected.
 
-The accompanying `native-acceptance.json` records actual tested checks and the precise Office availability boundary. Deterministic Office files and rendered previews are tested, but LibreOffice rendering is not certification of every Microsoft PowerPoint or Word version. Unsupported complex source objects remain linked to preserved originals for review. Unknown video completeness is never promoted to verified.
+The ordinary workspace has a synthetic-provider integration path covering configuration, discovery, explicit source adoption, actual document rendering, export, save and reopen. It runs production UI/Worker/adapter/renderer modules with intercepted HTTP and memory-only native choices. It is not certification of the shipped secure credential dialog, persistent Keychain settings UI or current provider service behavior. New real-service requests were not made for this update; earlier bounded smoke evidence is separately dated.
 
-`SHA256SUMS` identifies the exact app and evidence bytes. Exact covered LibreOffice core source and a verified runtime source addendum accompany this release. The addendum retains the actual macOS yt-dlp standalone dependencies and build recipes; FFmpeg source/configuration and Node/JavaScript dependency notices are also retained inside the application. The full upstream LibreOffice app is unmodified; its optional Base/Firebird database plugin has an upstream missing dependency and is not a Maviso feature.
+Node, document converters and media tools are bundled. Online AI/search needs a configured service and credentials. The ordinary application separates Keychain credentials from public model configuration; no key belongs in editor state, exported files or logs. Unsupported complex source objects remain linked to preserved originals. Unknown media completeness is not promoted to verified.
 
-The independent HTML acceptance report is delivered in the conversation, separately from this repository. Formal signing/notarization and all-version Office compatibility are not claimed.
+Release inputs must include exact checksums, the sanitized verification receipt, third-party notices and required matching source/rebuild material for redistributed components. Raw test/build logs and personal paths are kept outside the distributable. LibreOffice rendering does not certify every Microsoft Office version, font substitution or embedded-media playback. Reused runtime provenance is retained separately from fresh application verification; no upstream LibreOffice source change is claimed by this closure.
+
+Merge, tag, upload, Release publication and branch cleanup wait for the coordinator's two-project delivery gate. Formal signing/notarization, full real-service generation/research and all-version Office compatibility are not claimed.

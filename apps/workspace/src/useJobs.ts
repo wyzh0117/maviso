@@ -58,5 +58,8 @@ export function useJobs(report:(message:string)=>void){
   try{await request('tasks.cancel',{jobId});if(currentEpoch!==epoch.current)return;const actual=await request<JobRecord>('tasks.get',{jobId});if(currentEpoch===epoch.current)accept(actual);}
   catch(e){if(currentEpoch===epoch.current)reportRef.current(messageOf(e))}
  },[accept]);
- return {jobs,run,cancel};
+ const hasPendingStarts=useCallback((slot?:string)=>slot===undefined?[...slots.current.slots.values()].some(id=>id===undefined):slots.current.slots.has(slot)&&slots.current.slots.get(slot)===undefined,[]);
+ const getActiveJobs=useCallback(()=>Object.values(records.current).filter(job=>!isTerminal(job)),[]);
+ const getSlotJob=useCallback((slot:string)=>{const id=slots.current.slots.get(slot);return id?records.current[id]:undefined},[]);
+ return {jobs,run,cancel,hasPendingStarts,getActiveJobs,getSlotJob};
 }

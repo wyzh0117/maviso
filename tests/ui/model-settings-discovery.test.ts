@@ -123,3 +123,12 @@ test('authentication and native-busy failures do not enable manual fallback or a
     assert.equal(button('保存模型配置').disabled, true, 'authentication/native-busy errors do not mark a credential lease ready');
   }
 });
+
+
+test('same-turn catalog clicks own one secure native request', async t => {
+  let release!: (value:unknown)=>void;
+  const view = await harness(t, () => new Promise(resolve => { release = resolve; }));
+  await view.act(async () => { view.button('输入 API Key 并获取模型').click(); view.button('输入 API Key 并获取模型').click(); });
+  try { assert.equal(view.requests.filter(item => item.method === 'models.discoverDraft').length, 1); }
+  finally { await view.act(async () => release({status:'cancelled',models:[],credentialReady:false,leasePending:false,manualFallbackAllowed:false})); }
+});

@@ -101,4 +101,3 @@ test('explicit loss confirmation flattens rich text, keeps link text, and omits 
   assert.equal(plain, 'Headline\n\nKeep bold, link text.\n\nNext');
   assert.doesNotMatch(plain, /<[^>]+>|secret|href|src|image alt|Metadata|media fallback|frame content|icon text/);
 });
-

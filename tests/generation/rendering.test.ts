@@ -36,3 +36,29 @@ test('external renderers do not inherit worker credentials or Node loader hooks'
 test('generation LibreOffice invocation passes the exact bundled sandbox allowlist for actual PPTX DOCX HTML conversion',async t=>{const dir=await root(t);const helper=path.join(dir,'checked-soffice');const soffice=(process.env.PATH??'').split(path.delimiter).map(d=>path.join(d,'soffice')).find(p=>existsSync(p));assert.ok(soffice);const policy=pathToFileURL(path.resolve('runtime/soffice-policy.ts')).href;await writeFile(helper,'#!'+process.execPath+'\nimport {spawnSync} from "node:child_process";\nimport {validateInvocation} from '+JSON.stringify(policy)+';\nconst checked=await validateInvocation(process.cwd(),process.argv.slice(2));\nconst result=spawnSync('+JSON.stringify(soffice)+',checked.args,{stdio:"inherit",cwd:checked.job});process.exit(result.status??1);\n',{mode:0o755});for(const format of ['pptx','docx','html'] as const){const result=await renderGeneration(sampleRequest(format),samplePlan(),{documentRoot:dir,outputDir:'checked-'+format,sofficePath:helper});assert.equal(result.previewPaths.length,2);}});
 
 test('PPTX inspection checks actual table-frame bounds as well as text-shape bounds',async t=>{const dir=await root(t);const req=sampleRequest(),plan=samplePlan();const result=await renderGeneration(req,plan,{documentRoot:dir,outputDir:'table-bounds'});const zip=new AdmZip(await readFile(path.join(dir,result.outputs.find(o=>o.kind==='pptx')!.relativePath)));const xml=zip.readAsText('ppt/slides/slide2.xml');assert.match(xml,/<p:xfrm>/);zip.updateFile('ppt/slides/slide2.xml',Buffer.from(xml.replace(/(<p:xfrm>\s*<a:off x="\d+" y=")\d+/, '$1'+String(7.4*914400))));assert.throws(()=>inspectPPTX(zip.toBuffer(),materialize(req,plan),designFor(req)),/beyond|overflow/i);});
+
+
+for(const kind of ['scratch','artifact'] as const)test(`renderer ${kind} symlink cannot enter published generation`,async t=>{
+ const dir=await root(t),sentinel=path.join(dir,'private-synthetic.txt'),helper=path.join(dir,'renderer-with-symlink');
+ await writeFile(sentinel,'PRIVATE_SYNTHETIC_RENDERER_SENTINEL');
+ const quote=(text:string)=>"'"+text.replaceAll("'","'\\''")+"'";
+ const injection=kind==='scratch'?`mkdir -p .cache
+ln -s ${quote(sentinel)} .cache/fixture-link`:`rm -f document.md
+ln -s ${quote(sentinel)} document.md`;
+ await writeFile(helper,`#!/bin/sh
+(
+${testRendererDelegateCommand()}
+) || exit $?
+${injection}
+`,{mode:0o700});
+ const options={documentRoot:dir,outputDir:path.join(dir,'result'),pdfRendererPath:helper};
+ if(kind==='artifact'){
+  await assert.rejects(renderGeneration(sampleRequest('html'),samplePlan(),options),(error:any)=>error.code==='unsafe_output');
+  assert.equal((await readdir(dir)).includes('result'),false);
+ }else{
+  const result=await renderGeneration(sampleRequest('html'),samplePlan(),options);
+  assert.equal(result.outputs.some(output=>output.relativePath.split('/').some(part=>part.startsWith('.'))),false,'tool cache is not a deliverable');
+  assert.equal((await readdir(path.join(dir,'result'))).includes('.cache'),false,'scratch files must not survive publication');
+ }
+ assert.equal(await readFile(sentinel,'utf8'),'PRIVATE_SYNTHETIC_RENDERER_SENTINEL');
+});

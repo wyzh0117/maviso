@@ -44,6 +44,9 @@ test('shutdown removes successful session previews, not originals, saves, output
   const documentRoot = join(f.dataRoot, document.documentRef);
   const saved = join(f.root, 'saved.html');
   await f.service.handle('document.save', {documentRef:document.documentRef, snapshot:document.snapshot, targetPath:saved, format:'html'});
+  document.snapshot.version++;
+  document.snapshot.sections[0].blocks.push({id:'unsaved-edit',kind:'paragraph',html:'<p>Unsaved synthetic edit</p>'});
+  await f.service.handle('document.checkpoint', {documentRef:document.documentRef, snapshot:document.snapshot});
   await mkdir(join(documentRoot, 'outputs'));
   const output = join(documentRoot, 'outputs', 'generated.txt');
   await writeFile(output, 'generated output sentinel');

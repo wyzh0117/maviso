@@ -154,11 +154,19 @@ export class ModelAdapter {
       return models;
     });
   }
+  #rejectCredentialReflection(value: unknown): void {
+    const pending: unknown[] = [value];
+    while (pending.length) {
+      const item = pending.pop();
+      if (typeof item === 'string') { if (item.includes(this.#secret)) invalidResponse(); }
+      else if (item && typeof item === 'object') for (const [key, child] of Object.entries(item)) pending.push(key, child);
+    }
+  }
   async #complete(request: CompleteRequest, maxTokens?: number): Promise<ModelReply> {
     const payload = this.#payload(request, maxTokens);
     const reply = await this.#request('/chat/completions', payload, request.signal, async (response, signal) => {
       if (request.onDelta) return this.#stream(response, signal, request.onDelta);
-      const value = object(await readJSON(response, signal)); const choice = object(value?.choices?.[0]); const message = object(choice?.message);
+      const value = object(await readJSON(response, signal)); this.#rejectCredentialReflection(value); const choice = object(value?.choices?.[0]); const message = object(choice?.message);
       const text = string(message?.content); if (!text.trim() || !choice) invalidResponse();
       return { text, model: string(value?.model, this.#connection.model), finishReason: string(choice.finish_reason, 'unknown'), ...(usage(value?.usage) ? { usage: usage(value?.usage) } : {}) } as ModelReply;
     });
@@ -170,18 +178,28 @@ export class ModelAdapter {
     const reader = response.body.getReader(); const decoder = new TextDecoder('utf-8', { fatal: true });
     let buffer = '', text = '', model = this.#connection.model, finishReason = 'unknown', totalBytes = 0, doneMarker = false;
     let receivedUsage: ModelUsage | undefined;
+    let withheld = '';
+    const emitPart = (part: string) => {
+      const candidate = withheld + part; this.#rejectCredentialReflection(candidate);
+      let suffix = Math.min(this.#secret.length - 1, candidate.length);
+      while (suffix && !this.#secret.startsWith(candidate.slice(-suffix))) suffix--;
+      const safe = candidate.slice(0, candidate.length - suffix);
+      withheld = suffix ? candidate.slice(-suffix) : '';
+      if (safe) onDelta(safe);
+    };
     const frame = (raw: string) => {
       const data = raw.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
       if (!data) return; if (data.trim() === '[DONE]') { doneMarker = true; return; }
       let value: Record<string, any> | undefined; try { value = object(JSON.parse(data)); } catch { invalidResponse(); }
       if (!value || value.error) invalidResponse();
+      this.#rejectCredentialReflection(value);
       if (typeof value.model === 'string') model = value.model;
       if (usage(value.usage)) receivedUsage = usage(value.usage);
       if (!Array.isArray(value.choices)) invalidResponse();
       for (const item of value.choices) {
         const choice = object(item); if (!choice) invalidResponse();
         const part = choice.delta?.content;
-        if (typeof part === 'string' && part) { aborted(signal); text += part; onDelta(part); aborted(signal); }
+        if (typeof part === 'string' && part) { aborted(signal); text += part; emitPart(part); aborted(signal); }
         if (typeof choice.finish_reason === 'string') finishReason = choice.finish_reason;
       }
     };
@@ -195,12 +213,13 @@ export class ModelAdapter {
       aborted(signal);
       if (!doneMarker) throw new ModelAdapterError('incomplete_stream', 'The stream ended before completion. Partial output was not marked complete.');
       if (!text.trim()) invalidResponse();
+      if (withheld) { onDelta(withheld); aborted(signal); }
       return { text, model, finishReason, ...(receivedUsage ? { usage: receivedUsage } : {}) };
     } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
   }
   async models(signal?: AbortSignal): Promise<ModelCatalog> {
     return this.#request('/models', undefined, signal, async (response, internalSignal) => {
-      const raw = object(await readJSON(response, internalSignal)); if (!Array.isArray(raw?.data)) invalidResponse();
+      const raw = object(await readJSON(response, internalSignal)); this.#rejectCredentialReflection(raw); if (!Array.isArray(raw?.data)) invalidResponse();
       const data: ModelDescriptor[] = raw.data.flatMap((item: unknown) => {
         const value = object(item); if (!value || typeof value.id !== 'string') return [];
         return [{ id: value.id, ...(typeof value.name === 'string' ? { name: value.name } : {}), ...(Array.isArray(value.input_modalities) ? { input_modalities: value.input_modalities.filter((x: unknown) => x === 'text' || x === 'image') } : {}), ...(Array.isArray(value.output_modalities) ? { output_modalities: value.output_modalities.filter((x: unknown) => typeof x === 'string') } : {}), ...(Number.isSafeInteger(value.context_window) ? { context_window: value.context_window } : {}), ...(Number.isSafeInteger(value.max_output_tokens) ? { max_output_tokens: value.max_output_tokens } : {}) }];
@@ -212,7 +231,7 @@ export class ModelAdapter {
     if (this.#connection.provider !== 'deepseek') throw new ModelAdapterError('unsupported', 'Search is not available for this provider adapter.');
     if (typeof query !== 'string' || !query.trim() || [...query].length > 128 || !Number.isSafeInteger(count) || count < 1 || count > 50) invalidRequest('Search requires a 1–128 character query and 1–50 results.');
     return this.#request('/v1/tools/search', { query, count, need_content: false }, signal, async (response, internalSignal) => {
-      const raw = object(await readJSON(response, internalSignal)); if (!Array.isArray(raw?.results)) invalidResponse();
+      const raw = object(await readJSON(response, internalSignal)); this.#rejectCredentialReflection(raw); if (!Array.isArray(raw?.results)) invalidResponse();
       return raw.results.flatMap((item: unknown) => {
         const r = object(item); const url = publicURL(string(r?.url)); if (!r || !url) return [];
         return [{ title: string(r.title), url, snippet: string(r.snippet), summary: string(r.summary), content: string(r.content), ...(typeof r.site_name === 'string' ? { siteName: r.site_name } : {}), ...(typeof r.date === 'string' ? { publishedAt: r.date } : {}), ...(typeof r.rerank_score === 'number' ? { score: r.rerank_score } : {}) }];
@@ -223,7 +242,7 @@ export class ModelAdapter {
     if (this.#connection.provider !== 'deepseek') throw new ModelAdapterError('unsupported', 'Page fetch is not available for this provider adapter.');
     if (typeof url !== 'string' || url.length > 8192 || !publicURL(url)) invalidRequest('Page fetch requires a public HTTP(S) URL without credentials.');
     return this.#request('/v1/tools/fetch', { url }, signal, async (response, internalSignal) => {
-      const raw = object(await readJSON(response, internalSignal)); if (typeof raw?.content !== 'string' || !raw.content.trim()) invalidResponse();
+      const raw = object(await readJSON(response, internalSignal)); this.#rejectCredentialReflection(raw); if (typeof raw?.content !== 'string' || !raw.content.trim()) invalidResponse();
       return { url, title: string(raw.title), content: raw.content };
     }, true);
   }

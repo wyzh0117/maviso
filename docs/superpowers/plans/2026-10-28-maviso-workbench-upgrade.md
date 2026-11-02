@@ -121,4 +121,3 @@
 - Source baseline is the user-provided snapshot zip for GitHub `wyzh0117/maviso` `native-proof` HEAD `edf8bd4fc89455a41a7fb6f56d8c40d2f5c62abe`. Preserve the archive; apply changes only to a separate work copy and compare hashes/patches with the read-only desktop baseline before final integration.
 - Do not trigger GitHub Actions, paid services, releases, publication, or pushes without parent confirmation. If a later authorized commit is made, use `[skip ci]`.
 - At implementation time run `npm ci` only from the lockfile and report any network denial. Run aggregate tests/typecheck/build after focused checks; distinguish passed, failed, blocked, and not-run native acceptance.
-

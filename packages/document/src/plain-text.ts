@@ -102,4 +102,3 @@ export function serializePlainText(snapshot: DocumentSnapshot, options: Serializ
 
   return paragraphs.join('\n\n');
 }
-

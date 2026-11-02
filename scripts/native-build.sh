@@ -3,6 +3,8 @@ set -euo pipefail
 if [[ "$(uname -s)" != Darwin ]]; then echo 'Native build requires macOS 26+ and an Xcode 26+ SDK; no native verification was run.' >&2; exit 78; fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)";cd "$ROOT"
 [[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ]] || { echo 'macOS 26+ is required.' >&2; exit 78; }
+APP_VERSION="$(node -p 'require("./package.json").version')"
+[[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid application version.' >&2; exit 65; }
 MODE="${1:---full}"
 [[ "$MODE" == --full || "$MODE" == --proof-only ]] || { echo 'Usage: native-build.sh [--full|--proof-only]' >&2;exit 64; }
 if [[ "$MODE" == --full ]];then
@@ -11,12 +13,13 @@ if [[ "$MODE" == --full ]];then
  codesign --verify --deep --strict dist/runtime/LibreOffice.app
 fi
 CONFIGURATION="${CONFIGURATION:-debug}"
+SWIFT_PREFIX_FLAGS=(-Xswiftc -debug-prefix-map -Xswiftc "$ROOT=/maviso" -Xswiftc -file-prefix-map -Xswiftc "$ROOT=/maviso")
 # Build shipped products with ordinary compiler settings. The acceptance
 # harness is built separately by native-integration-test.sh with -enable-testing.
 for PRODUCT in Maviso MavisoSelfTest MavisoRenderPDF;do
- swift build --package-path apps/macos --configuration "$CONFIGURATION" --product "$PRODUCT"
+ swift build --package-path apps/macos --configuration "$CONFIGURATION" "${SWIFT_PREFIX_FLAGS[@]}" --product "$PRODUCT"
 done
-BIN="$(swift build --package-path apps/macos --configuration "$CONFIGURATION" --product Maviso --show-bin-path)"
+BIN="$(swift build --package-path apps/macos --configuration "$CONFIGURATION" "${SWIFT_PREFIX_FLAGS[@]}" --product Maviso --show-bin-path)"
 mkdir -p dist
 bash scripts/native-icon.sh apps/macos/Sources/MavisoNative/Resources/originalLogo.png "$ROOT/dist/AppIcon.icns"
 for EXECUTABLE in Maviso MavisoSelfTest; do
@@ -46,7 +49,7 @@ for EXECUTABLE in Maviso MavisoSelfTest; do
   codesign --verify --deep --strict "$APP/Contents/Resources/Runtime/LibreOffice.app"
  fi
  cat > "$APP/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>$EXECUTABLE</string><key>CFBundleIdentifier</key><string>app.maviso.$NAME</string><key>CFBundleName</key><string>$NAME</string><key>CFBundleIconFile</key><string>AppIcon.icns</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>0.1.0</string><key>CFBundleVersion</key><string>1</string><key>LSMinimumSystemVersion</key><string>26.0</string><key>NSHighResolutionCapable</key><true/><key>MavisoProofOnly</key><$PROOF/><key>NSPrincipalClass</key><string>NSApplication</string></dict></plist>
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>$EXECUTABLE</string><key>CFBundleIdentifier</key><string>app.maviso.$NAME</string><key>CFBundleName</key><string>$NAME</string><key>CFBundleIconFile</key><string>AppIcon.icns</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>$APP_VERSION</string><key>CFBundleVersion</key><string>1</string><key>LSMinimumSystemVersion</key><string>26.0</string><key>NSHighResolutionCapable</key><true/><key>MavisoProofOnly</key><$PROOF/><key>NSPrincipalClass</key><string>NSApplication</string></dict></plist>
 PLIST
  { sw_vers;uname -m;xcodebuild -version;xcrun --sdk macosx --show-sdk-version;swift --version; } > "$APP/Contents/Resources/build-toolchain.txt"
  codesign --force --sign - "$APP"

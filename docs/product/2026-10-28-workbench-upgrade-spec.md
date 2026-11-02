@@ -36,4 +36,3 @@ Maviso is an AI workbench for understanding and using office materials. It is **
 - Do not move originals. Keep cloud-created/sourced test fixtures in a dedicated cloud fixture collection for later transfer. Any fixture created or sourced on the user’s Mac belongs under `local test workspace`.
 - Use public/synthetic material for approved live model smoke tests; no private user documents are sent to external AI. A temporary official DeepSeek credential is parent-coordinated and must never be requested from or read out of notes/history.
 - Preserve and inspect existing tests for Chinese preview-font behavior and the DOC composite assertion. Neither is “solved” without evidence. Report native macOS integration/visual checks separately from cloud TypeScript/worker tests.
-

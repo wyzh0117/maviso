@@ -1,0 +1,71 @@
+# Maviso 0.1.1 development and release gate
+
+This is a sanitized current development record. Earlier acceptance documents retain their historical dates and counts. A synthetic provider is an intercepted HTTP fixture, not a real service claim.
+
+## Repository and source authority
+
+- Authoritative origin: `https://github.com/wyzh0117/maviso.git`, private, default branch `main`. Authenticated repository access is available; no credentials are recorded here.
+- Remote `main`: `64d381ff6c96999d844d06801a9aa721f5a58217`; remote `native-proof`: `edf8bd4fc89455a41a7fb6f56d8c40d2f5c62abe`. No tags existed at the inventory.
+- The 260-file source handoff matches every tracked file at `edf8bd4`. The final local freeze contains 315 verified source files; 71 baseline paths changed, 56 were added. Baseline `.npmrc` was deliberately preserved because it was outside the frozen scope, rather than interpreting omission as deletion.
+- Recovery commit `850f162b6350f6d7850a77bf229dfee2b7714bda` preserves that exact source snapshot. New closure changes are separate. The original internal candidate and all old evidence remain unchanged.
+- Work is isolated on `delivery/0.1.1`. No repository instructions or extra project skills were found in this recovered tree. Dependencies and runtime are reused; none were installed.
+
+## Requirement coverage
+
+| Spec IDs / flow | Implementation | Evidence to refresh on new HEAD | Remaining boundary |
+|---|---|---|---|
+| A01, model-free local work | Workspace, Editor, DocumentStore | workspace/document tests | AI requires an explicitly selected connection. |
+| A02–A03, file browser/layout | Library, FileGrants, Workspace layout | library/UI/native policy suites | Native folder chooser and foreground layout smoke remain separate. |
+| A04–A05, faithful import | document/ooxml, office-preview, OriginalPreview | import/format/native HostServices suites | Unsupported OOXML objects stay disclosed; this is not a replacement Word editor. |
+| A06–A08, selection and independent tabs | state, Research, native BrowserController | interaction, native browser boundaries, pending-chat close test | Actual external browser capture is a native UI gate. |
+| A09, A13, adopted sources only | selectedGenerationSnapshot, worker ai, generation adopted/materialize | synthetic Workspace discovery→explicit insertion→generation; workflow privacy tests | Search results alone never become adopted content. |
+| A10–A12, honest media completeness | media capture/network/verify | decode, duration, truncation and cancellation suites | No new public-video service requests this round. |
+| A14–A15, config/capabilities/credential boundary | ModelSettings, native model services, ModelAdapter | rendered config save/discovery; native memory-store tests; success/error/SSE reflection regressions | Synthetic RPC does not verify the shipped secure dialog or persistent Keychain UI. |
+| A16–A17, theme and output palette | native theme startup, Workspace/theme.css, deterministic renderer | theme/native/UI tests and rendered output tests | Earlier GUI screenshots belong to their recorded candidate, not automatically to 0.1.1. |
+| A18–A19, conflict/version/cancel | generation planning, JobManager, useJobs, native close | overflow, stale snapshot, concurrent start/quit/cancel and close-version regressions | Complex layout quality is not established by one simple synthetic page. |
+| A20–A22, actual files and provenance | generation renderers/files/style-guide, exportOutputs | editable XML, rendered PDF/PNG, HTML/MD, relocated companion tests | Actual Microsoft Office playback/opening and external application compatibility remain separate. |
+| A23, external edit conflict | persistence atomicSave, DocumentStore | hash conflict and extension-before-write tests | User must choose a new target or reload after a conflict. |
+| A24, platform fallback | native materials/theme policy | native transparency/fallback tests | No system preference or TCC setting is changed for this run. |
+| A25, standard document reopen | standard serializers and DocumentStore | synthetic HTML save/reopen with content assertion | Native file chooser itself is not replaced by this synthetic evidence. |
+| A26, reuse style rules | style-guide with output digest and inspected geometry | generation style/visual tests | Another real model continuing the deck has not been re-run. |
+
+## Reproduced closure defects
+
+- Same-event-turn catalog/save clicks issued two native operations before React could render disabled controls. A synchronous component operation owner now protects all model operations; configuration regression: 11/11 passed.
+- A private Worker data root could be canonical for previews but aliased for documents. Generation then failed its output-root boundary check before media/rendering. DocumentStore now receives the already-resolved approved root; a symlink-root regression pins the contract.
+- Pending task IDs were absent from rendered jobs when quitting or closing a chat. Pending starts and active records are now checked synchronously; close owns new task/file operations and verifies the exact protected document version before approval.
+- Successful provider content could reflect its Authorization credential into a reply, result or file. The adapter now rejects such successful values; streamed possible credential prefixes are withheld across SSE frames. Adapter/catalog regression: 35/35 passed with synthetic values and no external requests.
+
+Initial synthetic fixture corrections (browser form default action, `/v1` routing, a visible-content-only model plan and an existing chosen export directory) are recorded separately from product fixes. They are not counted as product fixes. Historical full/targeted failures are retained; later success does not establish one root cause for all of them.
+
+## Verification status
+
+The first bare JS baseline executed 388 tests: 344 passed, 33 failed, 11 skipped. Missing runtime/PDFKit paths explain the rendering group; five old fixtures/assertions assumed obsolete recovery behavior. Raw logs remain in the project-local acceptance evidence and are not release assets. Final new-HEAD JS/native/build counts belong to the fresh sanitized execution receipt. The preliminary bare baseline used system Node 22.23.2 and is investigative only; final verification uses bundled Node 24.22.1.
+
+The test command now discovers both TypeScript and MJS suites in the existing test directories, including prior MJS suites outside `tests/native`. No tests are removed to obtain a pass.
+
+Latest targeted checks before broad verification: 33/33 related UI/model/preview/worker-stop cases passed under Node 24.22.1; adapter/catalog 35/35 passed. Third independent focused review found no remaining Important/Critical in the reviewed closure changes. These counts are not summed into a full-suite total.
+
+The full Workspace flow exposed renderer font-cache symlinks in the generated outputs manifest. Publication now retains only declared root artifacts and ordinary nested files; two real-renderer regressions verify scratch exclusion and rejection of a symlink replacing `document.md`. A separate 7/7 targeted run covered those boundaries plus the complete workspace export/save/reopen flow.
+
+Final ownership regressions cover pending and bound-but-uncommitted chat IDs, media/file operations before React busy state commits, close processing ownership, and keeping the editor inert/browser hidden until native `applied:true` acknowledgement. New file operations cannot begin during close; new document edits are compared with the exact protected version.
+
+## Real-service plan — not executed
+
+The previous bounded model round completed four official requests total (two cloud, two native acceptance-host). That host was not the shipped credential settings UI. Old temporary credentials were destroyed; none are reused or retrieved. No real requests are made in this development round.
+
+A future fresh-credential acceptance can be bounded to five official requests: model catalog (1), declarative discovery query planning (1), Search (1), Fetch for one synthetic public source (1), and structured document planning (1). Rendering, explicit adoption, export and save/reopen then run locally. This requires a fresh specifically authorized credential path; ordinary Keychain persistence needs its own concrete confirmation. Search/Fetch are real DeepSeek capabilities, but are not certified by intercepted fixtures. A failure stops the remaining requests rather than spending the whole budget.
+
+## Delivery gate and branch safety
+
+Proposed version: **0.1.1**, tag `v0.1.1`; package was 0.1.0 and no tag existed. Native bundle version now reads package metadata. This is an internal ad-hoc, unnotarized preview; paid signing, notarization and public-store readiness are not claimed.
+
+| Ref | Current unique-work status | Safe final disposition prerequisite |
+|---|---|---|
+| main | Initial repository state, separate clean checkout | Merge tested delivery history without discarding its commits. |
+| native-proof | 60 commits beyond initial main; authoritative handoff history, ancestor of delivery | Delete only after its exact tip is proven reachable from new main. |
+| delivery/0.1.1 | Recovered snapshot and current new work | Commit/review/test, merge to main, verify release tag, then detach retained build worktree before deleting branch. |
+
+No push, merge, tag, Release, approval or branch deletion is performed by this preparation. The coordinator must first confirm both projects have reached the delivery gate. Preserve any dirty worktree and unique commits; never force-push, overwrite tags or infer safety from branch names.
+
+Before that gate: record exact commit/test counts, finish independent review, scan Git and release inputs for secrets/private paths, verify third-party notices/source obligations, and select sanitized release assets. Raw test logs, personal compile paths and real documents are not automatically published. Existing native scripts require hosted evidence for their release path; do not silently lower that gate. A coordinated private internal Release must explicitly state any local-evidence alternative and unnotarized limitations.

@@ -1,0 +1,169 @@
+import test, {type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+import {parseHTML} from 'linkedom';
+import {mkdtemp,realpath,lstat,mkdir,writeFile,readFile,readdir,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {WorkerService} from '../../workers/tasks/src/service.ts';
+import type {JobRecord} from '../../packages/contracts/src/index.ts';
+
+// Real Workspace + private Worker + ModelAdapter + renderer. Only native user
+// choices/credential storage and HTTP transport are fixtures. No socket opens.
+async function harness(t:TestContext) {
+ const root=await realpath(await mkdtemp(path.join(tmpdir(),'maviso-synthetic-workflow-')));
+ await mkdir(path.join(root,'export'));
+ const originalFetch=globalThis.fetch, calls:{method:string;params:any}[]=[], http:string[]=[], events=new Map<string,Set<(p:any)=>void>>();
+ const emit=(type:string,p:any)=>{for(const fn of events.get(type)??[])fn(p)};
+ const state={holdStart:undefined as Promise<void>|undefined,holdPlan:false,planStarted:false,aborted:false,openPath:'',savedPath:path.join(root,'draft.html'),exportDirectory:path.join(root,'export'),lease:undefined as string|undefined};
+ const reply=(text:string)=>new Response(JSON.stringify({choices:[{message:{content:text},finish_reason:'stop'}],model:'synthetic-model'}));
+ globalThis.fetch=(async(url:RequestInfo|URL,init:RequestInit={})=>{
+  const endpoint=new URL(String(url));assert.equal(endpoint.origin,'https://api.deepseek.com');const route=endpoint.pathname.replace(/^\/v1(?=\/(?:models|chat\/completions)$)/,'');http.push(route);
+  const body=init.body?JSON.parse(String(init.body)):{};
+  if(route==='/models')return new Response(JSON.stringify({data:[{id:'synthetic-model',name:'Synthetic model'}]}));
+  if(route==='/v1/tools/search')return new Response(JSON.stringify({results:[{title:'Synthetic reference',url:'https://example.com/solar',summary:'Synthetic search summary'}]}));
+  if(route==='/v1/tools/fetch')return new Response(JSON.stringify({title:'Synthetic reference',content:'Synthetic fetched public text.'}));
+  assert.equal(route,'/chat/completions','all unlisted transport requests are blocked');
+  if(state.holdPlan){state.planStarted=true;return new Promise<Response>((_resolve,reject)=>{const signal=init.signal!;const abort=()=>{state.aborted=true;reject(signal.reason)};if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});});}
+  if(body.stream)return new Response('data: '+JSON.stringify({choices:[{delta:{content:'Synthetic chat answer'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+  if(String(body.messages?.[0]?.content).includes('Plan a document')) {
+   const data=JSON.parse(body.messages[1].content), blocks=data.sections.flatMap((s:any)=>s.blocks).filter((b:any)=>b.mediaId||b.html.replace(/<[^>]*>/g,'').trim());
+   return reply(JSON.stringify({title:'Synthetic output',pages:[{id:'page-one',title:'Synthetic solar notes',body:[],blockIds:blocks.map((b:any)=>b.id),sourceIds:[...new Set(blocks.flatMap((b:any)=>b.sourceId?[b.sourceId]:[]))],mediaIds:[],layout:'text'}]}));
+  }
+  return reply('{"queries":["synthetic solar notes"]}');
+ }) as typeof fetch;
+ const stages:string[]=[];
+ const service=new WorkerService(event=>{if(event.type==='job.updated'&&event.payload.kind==='generate')stages.push(event.payload.stage);emit(event.type,event.payload)});
+ const resources=path.resolve('dist/Maviso.app/Contents/Resources');
+ await service.handle('initialize',{dataRoot:path.join(root,'data'),tools:{sofficePath:path.join(resources,'Runtime/bin/soffice'),ffmpegPath:path.join(resources,'Runtime/bin/ffmpeg'),ffprobePath:path.join(resources,'Runtime/bin/ffprobe'),pdfRendererPath:path.join(resources,'Helpers/MavisoRenderPDF')}});
+ let models:any={connections:[],credentialStates:{}};
+ const {window}=parseHTML('<html><body><div id="root"></div></body></html>');
+ Object.defineProperty(window.document,'oninput',{value:null,configurable:true});
+ Object.assign(window,{innerWidth:1440,innerHeight:900,location:{protocol:'maviso:',href:'maviso://app/'},localStorage:{getItem:()=>null,setItem:()=>{}},getSelection:()=>null,requestAnimationFrame:(f:()=>void)=>setTimeout(f,0),cancelAnimationFrame:clearTimeout,ResizeObserver:class{observe(){}disconnect(){}}});
+ Object.defineProperty(globalThis,'MessageChannel',{value:class{port1:{onmessage?:()=>void}={};port2={postMessage:()=>setTimeout(()=>this.port1.onmessage?.(),0)}},configurable:true,writable:true});
+ for(const [k,v]of Object.entries({window,document:window.document,navigator:window.navigator,HTMLElement:window.HTMLElement,Node:window.Node,Event:window.Event,MouseEvent:window.Event,DOMParser:window.DOMParser,localStorage:window.localStorage,requestAnimationFrame:window.requestAnimationFrame,cancelAnimationFrame:window.cancelAnimationFrame,ResizeObserver:window.ResizeObserver,IS_REACT_ACT_ENVIRONMENT:true}))Object.defineProperty(globalThis,k,{value:v,configurable:true,writable:true});
+ window.maviso={request:async(method:string,params:any={})=>{
+  calls.push({method,params:structuredClone(params)});
+  if(method==='host.ready')return {theme:'light',recovery:[]};
+  if(method==='models.list')return structuredClone(models);
+  if(method==='models.discoverDraft'){
+   state.lease=params.draftToken;
+   const result=await service.handle('models.catalog',{...params,credential:'fixture-only-not-a-provider-credential'});
+   return {status:'ready',models:result,credentialReady:true,leasePending:true,manualFallbackAllowed:false};
+  }
+  if(method==='models.discardDraft'){state.lease=undefined;return {discarded:true};}
+  if(method==='models.save'){
+   assert.equal(params.draftToken,state.lease);state.lease=undefined;
+   models={connections:[params.connection],defaultId:params.connection.id,credentialStates:{[params.connection.id]:'set'}};return structuredClone(models);
+  }
+  if(method==='document.save')return service.handle(method,{...params,targetPath:state.savedPath});
+  if(method==='document.open')return service.handle(method,{...params,inputPath:state.openPath,resourceRoot:root});
+  if(method==='outputs.save')return service.handle(method,{...params,targetDirectory:state.exportDirectory});
+  if(method==='tasks.start'){
+   if(state.holdStart)await state.holdStart;
+   return service.handle(method,{...params,connection:models.connections[0],credential:'fixture-only-not-a-provider-credential'});
+  }
+  if(['host.state','host.closeReady','browser.setFrame'].includes(method))return {applied:true};
+  if(method.startsWith('host.recoveryDismissedRefs.'))return {refs:[]};
+  return service.handle(method,params);
+ },on:(type:string,fn:(p:any)=>void)=>{const set=events.get(type)??new Set();set.add(fn);events.set(type,set);return()=>set.delete(fn)}} as any;
+ const built=await build({stdin:{contents:`import React,{act} from 'react';import {createRoot} from 'react-dom/client';import {Workspace} from './apps/workspace/src/Workspace.tsx';export {act};export function mount(el){const root=createRoot(el);root.render(React.createElement(Workspace));return root}`,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,format:'esm',platform:'browser',define:{'process.env.NODE_ENV':'"development"'}});
+ const file=path.join(root,'ui.mjs');await writeFile(file,built.outputFiles[0].text);const ui=await import(pathToFileURL(file).href);let mounted:any;
+ t.after(async()=>{if(mounted)await ui.act(async()=>mounted.unmount());await service.shutdown();state.lease=undefined;globalThis.fetch=originalFetch;await rm(root,{recursive:true,force:true});});
+ await ui.act(async()=>{mounted=ui.mount(window.document.getElementById('root'))});
+ const button=(name:string)=>{const node=Array.from(window.document.querySelectorAll('button')).find(n=>n.getAttribute('aria-label')===name||n.textContent?.trim()===name) as any;assert.ok(node,'button: '+name);return node;};
+ const click=async(name:string)=>ui.act(async()=>{const node=button(name);node.click();if(node.getAttribute('type')==='submit')node.closest('form')?.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await new Promise(resolve=>setTimeout(resolve,5))});
+ const field=(name:string)=>window.document.querySelector(`[aria-label="${name}"]`)??Array.from(window.document.querySelectorAll('label.field')).find(n=>n.querySelector('span')?.textContent===name)?.querySelector('input,textarea,select');
+ const set=async(name:string,value:string)=>ui.act(async()=>{const n=field(name) as any;assert.ok(n,'field: '+name);if(n.tagName==='SELECT')Object.defineProperty(n,'value',{value,configurable:true,writable:true});else{if(n.tagName==='INPUT'&&!n.getAttribute('type'))n.setAttribute('type','text');const proto=n.tagName==='TEXTAREA'?window.HTMLTextAreaElement.prototype:window.HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value')?.set?.call(n,value);}n.dispatchEvent(new window.Event('input',{bubbles:true}));n.dispatchEvent(new window.Event('change',{bubbles:true}));});
+ const wait=async(check:()=>boolean,description:string,timeout=30000)=>{const until=Date.now()+timeout;while(!check()&&Date.now()<until){const failed=service.jobs.list().find(j=>j.status==='failed');if(failed)assert.fail('synthetic '+failed.kind+' failed: '+failed.error?.code+'; stages='+stages.join(','));await ui.act(async()=>{await new Promise(resolve=>setTimeout(resolve,20))});}assert.ok(check(),description+'; notice='+window.document.querySelector('.notice')?.textContent+'; task='+window.document.querySelector('.job-inline')?.textContent+'; errors='+window.document.querySelector('.inline-error')?.textContent);};
+ const setup=async()=>{await set('API 协议','deepseek');await click('输入 API Key 并获取模型');assert.ok(field('模型 ID'),'synthetic catalog succeeded; error='+window.document.querySelector('.model-discovery-error')?.textContent+'; connection='+JSON.stringify(calls.find(c=>c.method==='models.discoverDraft')?.params.connection));await click('保存模型配置');assert.equal(calls.filter(c=>c.method==='models.save').length,1,'configured connection saved before AI use');await click('新建空白稿');};
+ return {root,window,ui,calls,http,state,service,emit,button,click,field,set,wait,setup};
+}
+
+test('ordinary workspace config → discovery → adopted-source generation → export/save/reopen uses production modules', {timeout:90000}, async t=>{
+ const a=await harness(t);await a.setup();
+ assert.equal(a.state.lease,undefined);assert.equal(a.window.document.querySelector('input[type=password]'),null);
+ await a.ui.act(async()=>{(a.window.document.querySelector('.insert-row button') as any).click()});
+ const editable=a.window.document.querySelector('.content-block .editable')!;editable.innerHTML='<p>Synthetic adopted solar content, cost 123.40.</p>';
+ await a.ui.act(async()=>{editable.dispatchEvent(new a.window.Event('focusout',{bubbles:true}))});
+ await a.set('检索关键词','synthetic solar');
+ await a.click('开始检索');await a.wait(()=>!!a.window.document.querySelector('.resource-card'),'real discovery result reaches the UI');
+ assert.equal(a.window.document.querySelectorAll('[data-testid=document-editor] [data-media-id]').length,0,'a result is not automatically adopted');
+ await a.click('插入本节');
+ await a.ui.act(async()=>a.emit('host.action',{action:'stage.generate'}));
+ await a.set('输出格式','html');await a.set('受众 · 必填','Synthetic colleagues');await a.set('希望记住的一句话 · 必填','Use adopted sources only.');await a.set('目标页数','1');
+ await a.ui.act(async()=>{a.button('生成预览').click();a.button('生成预览').click()});
+ const submitted=a.calls.find(c=>c.method==='tasks.start'&&c.params.kind==='generate');assert.ok(submitted,'generation task started');assert.equal(submitted.params.input.brief.format,'html');assert.equal(submitted.params.input.brief.targetPages,1);
+ await a.wait(()=>!!a.window.document.querySelector('.actual-preview'),'actual rendered output preview',60000);
+ assert.equal(a.calls.filter(c=>c.method==='tasks.start'&&c.params.kind==='generate').length,1);
+ const generate=a.calls.find(c=>c.method==='tasks.start'&&c.params.kind==='generate')!;
+ assert.equal(generate.params.input.snapshot.sources.some((s:any)=>s.url==='https://example.com/solar'),true);
+ assert.equal('credential' in generate.params,false,'renderer never supplies credentials');
+ const completed=a.service.jobs.list().find(j=>j.kind==='generate'&&j.status==='succeeded')!;const outputRoot=await a.service.handle('document.root',{documentRef:generate.params.documentRef}) as {root:string};
+ for(const output of (completed.result as any).outputs){const info=await lstat(path.join(outputRoot.root,output.relativePath));assert.ok(info.isFile()&&!info.isSymbolicLink(),'published output must be an ordinary file: '+output.relativePath);}
+ await a.click('导出文件');await a.wait(()=>a.calls.some(c=>c.method==='outputs.save'),'export called');
+ await a.wait(()=>a.window.document.querySelector('.notice')?.textContent?.includes('导出')===true,'actual export completed');
+ const names=await readdir(a.state.exportDirectory);assert.ok(names.length>0);
+ await a.ui.act(async()=>a.emit('host.action',{action:'stage.organize'}));
+ await a.ui.act(async()=>a.emit('host.action',{action:'primary'}));await a.wait(()=>a.calls.some(c=>c.method==='document.save'),'save called');
+ await a.wait(()=>a.window.document.querySelector('.save-state')?.textContent?.includes('已保存')===true,'save acknowledged');
+ assert.match(await readFile(a.state.savedPath,'utf8'),/123\.40/);
+ a.state.openPath=a.state.savedPath;await a.ui.act(async()=>a.emit('host.action',{action:'open'}));
+ await a.wait(()=>a.calls.some(c=>c.method==='document.open'),'native-approved reopen');
+ await a.wait(()=>a.window.document.querySelector('[data-testid=document-editor]')?.textContent?.includes('123.40')===true,'saved synthetic content reopened');
+ assert.equal(JSON.stringify(a.calls).includes('fixture-only-not-a-provider-credential'),false);
+ assert.deepEqual(new Set(a.http),new Set(['/models','/chat/completions','/v1/tools/search','/v1/tools/fetch']));
+ await a.ui.act(async()=>a.emit('host.closeRequested',{requestId:'clean-close'}));
+ await a.wait(()=>a.calls.some(c=>c.method==='host.closeReady'&&c.params.approved===true),'normal clean exit approval');
+});
+
+test('native quit while tasks.start is unresolved denies close until task ownership is known',async t=>{
+ const a=await harness(t);await a.setup();let release!:()=>void;a.state.holdStart=new Promise<void>(resolve=>{release=resolve});
+ await a.click('开始检索');
+ assert.equal(a.calls.filter(c=>c.method==='tasks.start').length,1,'a real task start RPC must be pending before testing quit; methods='+a.calls.map(c=>c.method).join(',')+'; error='+a.window.document.querySelector('.inline-error')?.textContent+'; doc='+!!a.window.document.querySelector('[data-testid=document-editor]'));
+ await a.ui.act(async()=>a.emit('host.closeRequested',{requestId:'pending-start-close'}));
+ try {assert.deepEqual(a.calls.filter(c=>c.method==='host.closeReady').map(c=>c.params),[{requestId:'pending-start-close',approved:false}]);}
+ finally {a.state.holdStart=undefined;await a.ui.act(async()=>release());}
+});
+
+test('discovery cancellation aborts synthetic HTTP and cannot apply a late resource',async t=>{
+ const a=await harness(t);await a.setup();a.state.holdPlan=true;await a.click('开始检索');await a.wait(()=>a.state.planStarted,'planner reached transport');
+ await a.click('取消');await a.wait(()=>a.state.aborted,'production adapter abort signal');
+ await a.wait(()=>a.window.document.querySelector('.job-inline.cancelled')!==null,'cancelled job is terminal in UI');
+ assert.equal(a.window.document.querySelector('.resource-card'),null);
+ assert.equal(a.calls.filter(c=>c.method==='tasks.start').length,1);
+});
+
+
+test('closing a chat with a pending start keeps its task owner visible',async t=>{
+ const a=await harness(t);await a.setup();let release!:()=>void;a.state.holdStart=new Promise<void>(resolve=>{release=resolve});
+ await a.click('新增工作页');await a.click('新对话');await a.set('聊天草稿','Synthetic question');await a.click('发送');
+ assert.equal(a.calls.filter(c=>c.method==='tasks.start').length,1);
+ await a.click('关闭 对话 1');
+ try {assert.ok(a.window.document.querySelector('[aria-label="关闭 对话 1"]'),'pending task must retain its chat tab');}
+ finally {a.state.holdStart=undefined;await a.ui.act(async()=>release());}
+});
+
+
+test('native close owns the operation slot until approval and blocks a concurrent task start',async t=>{
+ const a=await harness(t);await a.setup();let release!:()=>void;a.state.holdStart=new Promise<void>(resolve=>{release=resolve});
+ await a.ui.act(async()=>{a.emit('host.closeRequested',{requestId:'close-owner'});const node=a.button('开始检索');node.closest('form').dispatchEvent(new a.window.Event('submit',{bubbles:true,cancelable:true}));});
+ try {assert.equal(a.calls.filter(c=>c.method==='tasks.start').length,0,'no AI start may cross an active close');}
+ finally {a.state.holdStart=undefined;await a.ui.act(async()=>release());}
+});
+
+
+
+test('chat close uses bound synchronous task ownership before React commits the job ID',async t=>{
+ const a=await harness(t);await a.setup();a.state.holdPlan=true;
+ await a.click('新增工作页');await a.click('新对话');await a.set('聊天草稿','Synthetic bound-start question');
+ await a.ui.act(async()=>{
+  a.button('发送').click();
+  for(let tick=0;tick<30;tick++)await Promise.resolve();
+  assert.equal(a.state.planStarted,true,'provider fetch is active after start binding');
+  a.button('关闭 对话 1').click();
+ });
+ assert.ok(a.window.document.querySelector('[aria-label="关闭 对话 1"]'));
+ assert.ok(a.window.document.querySelector('[aria-labelledby="close-chat-title"]'),'running job requires a cancellation choice');
+});

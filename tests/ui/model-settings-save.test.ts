@@ -95,3 +95,16 @@ test('changing an existing endpoint and discovering its new catalog enables save
   const save = view.requests.find(item => item.method === 'models.save');
   assert.equal(save?.params.draftToken, discovery?.params.draftToken);
 });
+
+
+test('same-turn save clicks create one native save and keep cancellation disabled until it settles', async t => {
+  const mode: {save:'pending';release?:()=>void} = {save:'pending'};
+  const view = await mount(t, mode);
+  await view.click('获取模型列表');
+  await view.ui.act(async () => (view.window.document.querySelector('[role="option"]') as any).click());
+  await view.ui.act(async () => { view.button('保存模型配置').click(); view.button('保存模型配置').click(); });
+  try {
+    assert.equal(view.requests.filter(item => item.method === 'models.save').length, 1);
+    assert.equal(view.button('获取模型列表'), undefined, 'cannot replace a pending native save');
+  } finally { await view.ui.act(async () => mode.release?.()); }
+});
