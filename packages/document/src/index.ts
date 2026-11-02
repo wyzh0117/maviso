@@ -80,6 +80,17 @@ function detect(data:Buffer,input:string):string {
  if(ext==='.html'||ext==='.htm')return 'html';if(ext==='.md'||ext==='.markdown')return 'md';if(ext==='.txt')return 'txt';throw importFailure('import_unsupported_format');
 }
 async function localHTMLReferences(snapshot:DocumentSnapshot,input:string,assets:ExtractedAsset[],issues:ImportIssue[],originalPath:string,signal?:AbortSignal,resourceRoot?:string):Promise<void>{
+ const declared=new Set([...snapshot.originals.map(o=>o.relativePath),...snapshot.sources.flatMap(s=>s.relativePath?[s.relativePath]:[]),...snapshot.media.flatMap(m=>[m.relativePath,m.posterPath].filter((p):p is string=>!!p))]);
+ for(const section of snapshot.sections)for(const block of section.blocks){
+  const document=new DOMParser().parseFromString('<html><body>'+block.html+'</body></html>','text/html');
+  for(const anchor of document.querySelectorAll('a[href]')){
+   const href=anchor.getAttribute('href')??'';
+   if(!href||/^(?:[a-z][a-z0-9+.-]*:|#|\?|\/\/)/i.test(href)||declared.has(href.split(/[?#]/)[0]))continue;
+   const sourceLocator='link:'+href,existing=issues.find(issue=>issue.code==='local_link_not_copied'&&issue.sourceLocator===sourceLocator);
+   if(existing){existing.blockId=block.id;continue;}
+   issues.push({code:'local_link_not_copied',severity:'review',blockId:block.id,sourceLocator,originalPath,message:`本地链接“${href}”的附加文件未复制；它不能随整理稿迁移。请从原位置打开，或另行导入所需附件。`});
+  }
+ }
  const hasLocalReferences=snapshot.originals.some(o=>!!o.relativePath)||snapshot.sources.some(s=>!!s.relativePath)||snapshot.media.some(m=>!!m.relativePath||!!m.posterPath);
  // A selected file grants only that file, not its siblings. Preflight all relative references
  // before even resolving any referenced path; no partial copy precedes consent.

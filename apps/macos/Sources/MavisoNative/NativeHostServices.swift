@@ -254,18 +254,15 @@ import Darwin
             let fileManager=FileManager.default,previews=dataRoot.appendingPathComponent("previews",isDirectory:true);if !fileManager.fileExists(atPath:previews.path){try fileManager.createDirectory(at:previews,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])}
             guard PreviewCleanupJournal.isCanonicalPath(previews),(try? previews.resourceValues(forKeys:[.isDirectoryKey]).isDirectory)==true else{throw HostError.denied("原件预览目录不可用")}
             var previewRef=UUID().uuidString.lowercased(),workerOwned=false,previewGeneration:UUID?
-            defer{
-                if !previewLeases.contains(previewRef){
-                    assets.unregister(documentRef:previewRef)
-                    Task{[weak self] in await self?.cleanupUnregisteredPreview(previewRef,workerGeneration:workerOwned ? previewGeneration:nil)}
-                }
-            }
+            var registeredHere=false,nativeRootCreated=false
+            do{
             var pdfURL:URL
             var officePreviewDeadline:TimeInterval?
             if ext=="pdf"{
-                try previewLeases.register(ref:previewRef,owner:.native)
-                let root=try previewRoot(previewRef);guard !fileManager.fileExists(atPath:root.path) else{throw HostError.denied("原件预览编号冲突")};try fileManager.createDirectory(at:root,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
-                let copy=root.appendingPathComponent("preview.pdf");try BoundedPDFCopy.copy(source:input,destination:copy)
+                try previewLeases.register(ref:previewRef,owner:.native);registeredHere=true
+                let root=try previewRoot(previewRef);guard !fileManager.fileExists(atPath:root.path) else{throw HostError.denied("原件预览编号冲突")};guard Darwin.mkdir(root.path,mode_t(0o700))==0 else{throw NSError(domain:NSPOSIXErrorDomain,code:Int(errno))};nativeRootCreated=true
+                let copy=root.appendingPathComponent("preview.pdf"),copySource=input
+                try await Task.detached(priority:.userInitiated){try BoundedPDFCopy.copy(source:copySource,destination:copy)}.value
                 let info=try copy.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]);guard info.isRegularFile==true,info.isSymbolicLink != true,(info.fileSize ?? 0)>0,(info.fileSize ?? 0)<=128*1024*1024,copy.resolvingSymlinksInPath().standardizedFileURL==copy else{throw HostError.denied("PDF 文件无法安全复制到只读预览")};pdfURL=copy
             }else{
                 let previewDeadline=ProcessInfo.processInfo.systemUptime+120
@@ -278,7 +275,7 @@ import Darwin
                 guard conversionBudget>=1 else{throw HostError.unavailable("Office 原件预览没有足够的剩余处理时限")}
                 guard let result=try await worker.request("document.preview",params:["inputPath":input.path,"format":ext,"timeoutMs":Int(conversionBudget*1000)],timeout:conversionBudget+5) as? [String:Any],let ref=result["previewRef"] as? String,UUID(uuidString:ref) != nil else{throw HostError.invalid("Office 原件预览响应无效")}
                 previewRef=ref.lowercased();workerOwned=true
-                try previewLeases.register(ref:previewRef,owner:.worker(generation))
+                try previewLeases.register(ref:previewRef,owner:.worker(generation));registeredHere=true
                 guard let hash=result["sha256"] as? String,hash.range(of:"^[a-f0-9]{64}$",options:.regularExpression) != nil,result["format"] as? String==ext else{throw HostError.invalid("Office 原件预览完整性信息无效")}
                 pdfURL=try previewRoot(previewRef).appendingPathComponent("preview.pdf")
                 let info=try pdfURL.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]);guard info.isRegularFile==true,info.isSymbolicLink != true,(info.fileSize ?? 0)>=200,(info.fileSize ?? 0)<=128*1024*1024,pdfURL.resolvingSymlinksInPath().standardizedFileURL==pdfURL,try Self.hashIfExists(pdfURL)==hash else{throw HostError.denied("转换后的 PDF 未通过完整性验证")}
@@ -286,6 +283,21 @@ import Darwin
             let renderTimeout=officePreviewDeadline.map{max(0,$0-ProcessInfo.processInfo.systemUptime)} ?? 120
             let pageCount=try await renderPreviewPages(pdf:pdfURL,previewRef:previewRef,timeout:renderTimeout);try assets.register(documentRef:previewRef,root:previewRoot(previewRef))
             return ["previewRef":previewRef,"pageCount":pageCount,"pathLabel":label]
+            }catch{
+                let constructionError=error
+                if registeredHere{
+                    assets.unregister(documentRef:previewRef)
+                    do{
+                        if !workerOwned && !nativeRootCreated{
+                            // Registration alone never authorizes deleting a colliding directory.
+                            try await previewLeases.discard(ref:previewRef,currentWorkerGeneration:nil,timeout:2,discardWorker:{_,_ in},removeOwnedFiles:{_ in},unregisterAssets:{[assets] ref in assets.unregister(documentRef:ref)})
+                        }else{try await discardPreviewLease(previewRef,timeout:2)}
+                    }catch{persistPendingPreviewRef(previewRef);onEvent?("host.error",["message":"失败的原件预览仍有待清理项目；已保留其编号供安全重试。"])}
+                }else if workerOwned && !previewLeases.contains(previewRef){
+                    await cleanupUnregisteredPreview(previewRef,workerGeneration:previewGeneration)
+                }
+                throw constructionError
+            }
         case "files.preview.discard":
             let ref=try string(p,"previewRef");guard previewLeases.contains(ref) else{throw HostError.denied("原件预览会话不存在")}
             try await discardPreviewLease(ref,timeout:5);return ["discarded":true]

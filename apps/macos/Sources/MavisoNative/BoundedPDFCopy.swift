@@ -15,7 +15,7 @@ public enum BoundedPDFCopy {
 
     public static func copy(source:URL,destination:URL)throws{
         guard source.isFileURL,destination.isFileURL else{throw HostError.invalid("原件预览路径无效")}
-        let sourceFD=Darwin.open(source.path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC)
+        let sourceFD=Darwin.open(source.path,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC)
         guard sourceFD>=0 else{throw posixError()}
         var destinationFD:Int32 = -1,complete=false,destinationCreated=false
         defer{

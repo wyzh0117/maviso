@@ -166,6 +166,8 @@ export function Workspace(){
    const params:Record<string,unknown>=kind==='new'?{title:'未命名整理稿'}:kind==='recover'?{documentRef:recoveryRef}:{...(fileRef?{fileRef}:{}),...(requestId?{requestId}:{})};
    const opened=await request<OpenResult>(method,params);if(!opened?.snapshot)return;assertDocument(opened.snapshot);
    if(previewLease.current)await discardCurrentPreview();
+   // The previous editor may have changed while import/conversion was pending.
+   await checkpointCurrentDraft();rememberRecovery();
    const sourceLabel=opened.sourceLabel??opened.pathLabel,extension=sourceLabel.includes('.')?sourceLabel.split('.').at(-1)!.toLowerCase():'';
    const file=opened.fileRef?{ref:opened.fileRef,pathLabel:sourceLabel,extension,sourcePreview:opened.import?.sourcePreview}:undefined;
    setOriginal(file);setHistory(createHistory(opened.snapshot));setSaved({...opened,pathLabel:sourceLabel,version:opened.snapshot.version});setSectionId(opened.snapshot.sections[0]?.id??'');setGeneration(undefined);setPlan(undefined);setGenerationRequest(undefined);setSelectedText('');setBrief(defaultBrief);setStage('organize');setActiveTab('discover');setTabs(ts=>ts.filter(t=>t.kind==='browser'));setNotice('');

@@ -49,4 +49,20 @@ final class BoundedPDFCopyTests:XCTestCase {
         XCTAssertEqual(try Data(contentsOf:destination),existing)
         XCTAssertEqual(try Data(contentsOf:source),Data("new source".utf8))
     }
+
+    func testFIFOIsRejectedWithoutWaitingForAWriter()throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-fifo-preview-"+UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let fifo=root.appendingPathComponent("blocked.pdf"),destination=root.appendingPathComponent("copy.pdf")
+        XCTAssertEqual(Darwin.mkfifo(fifo.path,mode_t(S_IRUSR|S_IWUSR)),0)
+        let path=fifo.path
+        // Bound the old blocking implementation without hanging the test runner.
+        DispatchQueue.global().asyncAfter(deadline:.now()+0.4){let fd=Darwin.open(path,O_WRONLY|O_NONBLOCK|O_CLOEXEC);if fd>=0{_ = Darwin.close(fd)}}
+        let start=ProcessInfo.processInfo.systemUptime
+        XCTAssertThrowsError(try BoundedPDFCopy.copy(source:fifo,destination:destination))
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime-start,0.2,"FIFO validation cannot wait for a writer on the native main actor")
+        XCTAssertFalse(FileManager.default.fileExists(atPath:destination.path))
+    }
+
 }

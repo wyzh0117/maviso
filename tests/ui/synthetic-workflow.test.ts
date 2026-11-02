@@ -16,7 +16,7 @@ async function harness(t:TestContext) {
  await mkdir(path.join(root,'export'));
  const originalFetch=globalThis.fetch, calls:{method:string;params:any}[]=[], http:string[]=[], events=new Map<string,Set<(p:any)=>void>>();
  const emit=(type:string,p:any)=>{for(const fn of events.get(type)??[])fn(p)};
- const state={holdStart:undefined as Promise<void>|undefined,holdPlan:false,planStarted:false,aborted:false,openPath:'',savedPath:path.join(root,'draft.html'),exportDirectory:path.join(root,'export'),lease:undefined as string|undefined};
+ const state={holdOpen:undefined as Promise<void>|undefined,holdStart:undefined as Promise<void>|undefined,holdPlan:false,planStarted:false,aborted:false,openPath:'',savedPath:path.join(root,'draft.html'),exportDirectory:path.join(root,'export'),lease:undefined as string|undefined};
  const reply=(text:string)=>new Response(JSON.stringify({choices:[{message:{content:text},finish_reason:'stop'}],model:'synthetic-model'}));
  globalThis.fetch=(async(url:RequestInfo|URL,init:RequestInit={})=>{
   const endpoint=new URL(String(url));assert.equal(endpoint.origin,'https://api.deepseek.com');const route=endpoint.pathname.replace(/^\/v1(?=\/(?:models|chat\/completions)$)/,'');http.push(route);
@@ -58,7 +58,7 @@ async function harness(t:TestContext) {
    models={connections:[params.connection],defaultId:params.connection.id,credentialStates:{[params.connection.id]:'set'}};return structuredClone(models);
   }
   if(method==='document.save')return service.handle(method,{...params,targetPath:state.savedPath});
-  if(method==='document.open')return service.handle(method,{...params,inputPath:state.openPath,resourceRoot:root});
+  if(method==='document.open'){if(state.holdOpen)await state.holdOpen;return service.handle(method,{...params,inputPath:state.openPath,resourceRoot:root});}
   if(method==='outputs.save')return service.handle(method,{...params,targetDirectory:state.exportDirectory});
   if(method==='tasks.start'){
    if(state.holdStart)await state.holdStart;
@@ -166,4 +166,24 @@ test('chat close uses bound synchronous task ownership before React commits the 
  });
  assert.ok(a.window.document.querySelector('[aria-label="关闭 对话 1"]'));
  assert.ok(a.window.document.querySelector('[aria-labelledby="close-chat-title"]'),'running job requires a cancellation choice');
+});
+
+
+for(const input of ['body','title'] as const)test(`successful document replacement checkpoints late old ${input} input before unmount`,async t=>{
+ const a=await harness(t);await a.setup();await a.ui.act(async()=>{(a.window.document.querySelector('.insert-row button') as any).click()});
+ const oldRef=a.calls.find(c=>c.method==='document.new')!;assert.ok(oldRef);
+ const opened=a.service.jobs.list();void opened;
+ const checkpointBefore=a.calls.filter(c=>c.method==='document.checkpoint').length;
+ a.state.openPath=path.join(a.root,'new.html');await writeFile(a.state.openPath,'<h1>New synthetic file</h1><p>Replacement contents</p>');
+ let release!:()=>void;a.state.holdOpen=new Promise<void>(resolve=>{release=resolve});
+ await a.ui.act(async()=>a.emit('host.action',{action:'open'}));
+ await a.wait(()=>a.calls.filter(c=>c.method==='document.open').length===1,'native open is in flight');
+ const node=a.window.document.querySelector(input==='body'?'.content-block .editable':'[aria-label="文档标题"]') as any;assert.ok(node);
+ if(input==='body'){node.innerHTML='<p>Late old draft text survives</p>';node.dispatchEvent(new a.window.Event('input',{bubbles:true}));}
+ else node.value='Late old draft title survives';
+ Object.defineProperty(a.window.document,'activeElement',{value:{blur:()=>node.dispatchEvent(new a.window.Event('focusout',{bubbles:true}))},configurable:true});
+ await a.ui.act(async()=>{release();await new Promise(resolve=>setTimeout(resolve,30))});
+ await a.wait(()=>a.window.document.querySelector('[data-testid=document-editor]')?.textContent?.includes('Replacement contents')===true,'new document eventually opens');
+ const checkpoints=a.calls.filter(c=>c.method==='document.checkpoint').slice(checkpointBefore);
+ assert.ok(checkpoints.some(c=>JSON.stringify(c.params.snapshot).includes(input==='body'?'Late old draft text survives':'Late old draft title survives')),'final old draft must be durable before replacement');
 });

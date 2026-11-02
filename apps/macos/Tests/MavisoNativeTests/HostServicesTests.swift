@@ -215,4 +215,37 @@ final class HostServicesTests:XCTestCase {
         XCTAssertTrue(try PreviewCleanupJournal(previewsDirectory:previews).load().isEmpty)
         print("ALIAS_DOCX_TRACE afterDiscardPreviewExists=\(FileManager.default.fileExists(atPath:previewRoot.path)) journalRefs=\(try PreviewCleanupJournal(previewsDirectory:previews).load().sorted())")
     }
+
+    @MainActor func testRejectedPDFCopyDoesNotAccumulateUndeliveredPreviewLeases()async throws{
+        let root=FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("maviso-rejected-preview-"+UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        defer{try? FileManager.default.removeItem(at:root)}
+        let input=root.appendingPathComponent("empty.pdf");try Data().write(to:input)
+        let store=SessionMemoryCredentialStore(),app=root.appendingPathComponent("Application",isDirectory:true)
+        let host=try NativeHostServices(applicationRoot:app,resourceRoot:root.appendingPathComponent("missing-resources"),credentialStore:store,credentialStorageDescription:"test memory",credentialSaveAction:"test only")
+        defer{host.worker.stop();store.clear()}
+        let grant=try host.grants.grant(input),previews=app.appendingPathComponent("Documents/previews",isDirectory:true)
+        for _ in 0..<3{
+            do{_=try await host.handle("files.preview",params:["fileRef":grant]);XCTFail("Empty PDF must be rejected")}catch{}
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath:previews.path).isEmpty,"rejected copy must release its private root immediately")
+            let pending=await host.cleanupActivePreviewsForClose(timeout:0);XCTAssertEqual(pending.pendingCount,0,"failed construction never delivered a lease to the UI")
+        }
+        XCTAssertFalse(host.worker.isRunning)
+    }
+
+    @MainActor func testUnavailablePDFRendererReleasesUndeliveredPreviewAndPreservesSource()async throws{
+        let root=FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("maviso-failed-preview-render-"+UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        defer{try? FileManager.default.removeItem(at:root)}
+        let input=root.appendingPathComponent("synthetic.pdf"),bytes=Data("%PDF-1.4\nSynthetic unavailable-renderer input\n%%EOF".utf8);try bytes.write(to:input)
+        let store=SessionMemoryCredentialStore(),app=root.appendingPathComponent("Application",isDirectory:true)
+        let host=try NativeHostServices(applicationRoot:app,resourceRoot:root.appendingPathComponent("missing-resources"),credentialStore:store,credentialStorageDescription:"test memory",credentialSaveAction:"test only")
+        defer{host.worker.stop();store.clear()}
+        let grant=try host.grants.grant(input),previews=app.appendingPathComponent("Documents/previews",isDirectory:true)
+        do{_=try await host.handle("files.preview",params:["fileRef":grant]);XCTFail("Missing renderer must fail")}catch{}
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath:previews.path).isEmpty)
+        let pending=await host.cleanupActivePreviewsForClose(timeout:0);XCTAssertEqual(pending.pendingCount,0)
+        XCTAssertEqual(try Data(contentsOf:input),bytes);XCTAssertFalse(host.worker.isRunning)
+    }
+
 }

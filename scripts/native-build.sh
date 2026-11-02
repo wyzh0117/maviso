@@ -14,12 +14,17 @@ if [[ "$MODE" == --full ]];then
 fi
 CONFIGURATION="${CONFIGURATION:-debug}"
 SWIFT_PREFIX_FLAGS=(-Xswiftc -debug-prefix-map -Xswiftc "$ROOT=/maviso" -Xswiftc -file-prefix-map -Xswiftc "$ROOT=/maviso")
+SWIFT_BUILD_FLAGS=(--package-path apps/macos --configuration "$CONFIGURATION")
+if [[ -n "${MAVISO_NATIVE_SCRATCH_PATH:-}" ]];then
+ [[ "$MAVISO_NATIVE_SCRATCH_PATH" == /* ]] || { echo 'Native scratch path must be absolute.' >&2;exit 65; }
+ SWIFT_BUILD_FLAGS+=(--scratch-path "$MAVISO_NATIVE_SCRATCH_PATH")
+fi
 # Build shipped products with ordinary compiler settings. The acceptance
 # harness is built separately by native-integration-test.sh with -enable-testing.
 for PRODUCT in Maviso MavisoSelfTest MavisoRenderPDF;do
- swift build --package-path apps/macos --configuration "$CONFIGURATION" "${SWIFT_PREFIX_FLAGS[@]}" --product "$PRODUCT"
+ swift build "${SWIFT_BUILD_FLAGS[@]}" "${SWIFT_PREFIX_FLAGS[@]}" --product "$PRODUCT"
 done
-BIN="$(swift build --package-path apps/macos --configuration "$CONFIGURATION" "${SWIFT_PREFIX_FLAGS[@]}" --product Maviso --show-bin-path)"
+BIN="$(swift build "${SWIFT_BUILD_FLAGS[@]}" "${SWIFT_PREFIX_FLAGS[@]}" --product Maviso --show-bin-path)"
 mkdir -p dist
 bash scripts/native-icon.sh apps/macos/Sources/MavisoNative/Resources/originalLogo.png "$ROOT/dist/AppIcon.icns"
 for EXECUTABLE in Maviso MavisoSelfTest; do
