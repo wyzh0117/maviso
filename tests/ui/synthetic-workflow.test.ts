@@ -112,6 +112,7 @@ test('ordinary workspace config → discovery → adopted-source generation → 
  a.state.openPath=a.state.savedPath;await a.ui.act(async()=>a.emit('host.action',{action:'open'}));
  await a.wait(()=>a.calls.some(c=>c.method==='document.open'),'native-approved reopen');
  await a.wait(()=>a.window.document.querySelector('[data-testid=document-editor]')?.textContent?.includes('123.40')===true,'saved synthetic content reopened');
+ await a.wait(()=>a.window.document.querySelector('.save-state.importing')===null,'native reopen operation completed before exit');
  assert.equal(JSON.stringify(a.calls).includes('fixture-only-not-a-provider-credential'),false);
  assert.deepEqual(new Set(a.http),new Set(['/models','/chat/completions','/v1/tools/search','/v1/tools/fetch']));
  await a.ui.act(async()=>a.emit('host.closeRequested',{requestId:'clean-close'}));
