@@ -7,7 +7,7 @@ import {existsSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import AdmZip from 'adm-zip';
-import {validatePlan} from '../../packages/generation/src/index.ts';
+import {renderGeneration as renderGenerationProduct,validatePlan} from '../../packages/generation/src/index.ts';
 import {renderGenerationForTests as renderGeneration,testRendererDelegateCommand} from '../fixtures/generation/rendering.ts';
 import {inspectPPTX,designFor} from '../../packages/generation/src/renderers.ts';
 import {materialize} from '../../packages/generation/src/content.ts';
@@ -27,7 +27,29 @@ test('DOCX has real headings and editable table cells and exact page previews',a
 test('HTML and Markdown use standard semantics, visible provenance and no active model/source markup',async t=>{const dir=await root(t);for(const format of ['html','md'] as const){const request=sampleRequest(format);request.snapshot.sections[0].blocks[0].html+='<script>alert("NO")</script>';const result=await renderGeneration(request,samplePlan(),{documentRoot:dir,outputDir:path.join(dir,format)});const text=await readFile(path.join(dir,result.outputs.find(o=>o.kind===format)!.relativePath),'utf8');assert.match(text,/<table/);assert.ok(text.includes('1,234.50'));assert.ok(text.includes('https://example.org/shipping'));assert.ok(!text.includes('<script'));assert.equal(result.previewPaths.length,2);}});
 test('PDF is a real Office-rendered document with actual previews',async t=>{const dir=await root(t);const result=await renderGeneration(sampleRequest('pdf'),samplePlan(),{documentRoot:dir,outputDir:path.join(dir,'pdf')});const pdf=await readFile(path.join(dir,result.outputs.find(o=>o.kind==='pdf')!.relativePath));assert.equal(pdf.subarray(0,5).toString(),'%PDF-');assert.equal(result.previewPaths.length,2);});
 test('rejects overflow without silently truncating required blocks or publishing partial results',async t=>{const dir=await root(t);const request=sampleRequest();request.snapshot.sections[0].blocks[0].html='<p>'+('必留数字123.40。'.repeat(3000))+'</p>';await assert.rejects(()=>renderGeneration(request,samplePlan(),{documentRoot:dir,outputDir:path.join(dir,'overflow')}),/overflow|fit|溢出/i);assert.ok(!(await readdir(dir)).includes('overflow'));});
-test('missing renderers fail clearly and existing destination stays untouched',async t=>{const dir=await root(t);await assert.rejects(()=>renderGeneration(sampleRequest(),samplePlan(),{documentRoot:dir,outputDir:path.join(dir,'no-renderer'),sofficePath:'/nonexistent/soffice'}),/renderer|LibreOffice/i);await mkdir(path.join(dir,'existing'));await writeFile(path.join(dir,'existing','keep.txt'),'KEEP');await assert.rejects(()=>renderGeneration(sampleRequest(),samplePlan(),{documentRoot:dir,outputDir:path.join(dir,'existing')}),/exist/i);assert.equal(await readFile(path.join(dir,'existing/keep.txt'),'utf8'),'KEEP');});
+test('missing renderers fail clearly and existing destination stays untouched', async t => {
+ const dir = await root(t);
+ const missingTools = path.join(dir, 'missing-tools');
+ const sofficePath = path.join(missingTools, 'soffice');
+ const pdfRendererPath = path.join(missingTools, 'MavisoRenderPDF');
+ const options = { documentRoot: dir, sofficePath, pdfRendererPath };
+
+ assert.equal(existsSync(sofficePath), false);
+ assert.equal(existsSync(pdfRendererPath), false);
+ await assert.rejects(
+  () => renderGenerationProduct(sampleRequest(), samplePlan(), { ...options, outputDir: path.join(dir, 'no-renderer') }),
+  error => error instanceof Error && error.message.includes('renderer unavailable: soffice') && error.message.includes('spawn error ENOENT'),
+ );
+
+ const existing = path.join(dir, 'existing');
+ await mkdir(existing);
+ await writeFile(path.join(existing, 'keep.txt'), 'KEEP');
+ await assert.rejects(
+  () => renderGenerationProduct(sampleRequest(), samplePlan(), { ...options, outputDir: existing }),
+  /exist/i,
+ );
+ assert.equal(await readFile(path.join(existing, 'keep.txt'), 'utf8'), 'KEEP');
+});
 test('cancelled and stale snapshot requests cannot publish results',async t=>{const dir=await root(t);const c=new AbortController();c.abort();await assert.rejects(()=>renderGeneration(sampleRequest(),samplePlan(),{documentRoot:dir,outputDir:path.join(dir,'cancelled'),signal:c.signal}),{name:'AbortError'});const req=sampleRequest();const plan=validatePlan(samplePlan(),req);req.snapshot.version++;await assert.rejects(()=>renderGeneration(req,plan,{documentRoot:dir,outputDir:path.join(dir,'stale')}),/snapshot|version/i);});
 test('missing referenced image and traversal/symlink assets fail without reading beyond documentRoot',async t=>{const dir=await root(t);const req=sampleRequest();req.snapshot.media.push({id:'chosen',kind:'image',title:'Chosen image',relativePath:'assets/missing.png',state:'verified'});req.snapshot.sections[0].blocks[0].mediaId='chosen';const plan=samplePlan();plan.pages[0].mediaIds=['chosen'];await assert.rejects(()=>renderGeneration(req,plan,{documentRoot:dir,outputDir:path.join(dir,'missing')}),/media|image|missing/i);req.snapshot.media.at(-1)!.relativePath='../outside.png';await assert.rejects(()=>renderGeneration(req,plan,{documentRoot:dir,outputDir:path.join(dir,'traversal')}),/path|outside|root/i);await symlink(tmpdir(),path.join(dir,'linked'));req.snapshot.media.at(-1)!.relativePath='linked/forbidden.png';await assert.rejects(()=>renderGeneration(req,plan,{documentRoot:dir,outputDir:path.join(dir,'symlink')}),/path|outside|root|media/i);});
 test('custom native-renderer CLI receives actual PDF and output-directory arguments',async t=>{const dir=await root(t);const helper=path.join(dir,'pdfkit-test-helper');await writeFile(helper,'#!/bin/sh\n[ "$#" -eq 2 ] || exit 9\n[ ! -e "$2" ] || exit 12\n'+testRendererDelegateCommand()+'\n',{mode:0o755});const result=await renderGeneration(sampleRequest(),samplePlan(),{documentRoot:dir,outputDir:'custom-helper',pdfRendererPath:helper});assert.equal(result.previewPaths.length,2);for(const p of result.previewPaths){const png=await readFile(path.join(dir,p));assert.equal(png.subarray(1,4).toString(),'PNG');}});
