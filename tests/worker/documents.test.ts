@@ -1,5 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,writeFile,readFile,mkdir,rm,realpath}from'node:fs/promises';import{tmpdir}from'node:os';import{dirname,join}from'node:path';
+import {createHash}from'node:crypto';
 import {DocumentStore}from'../../workers/tasks/src/documents.ts';
+import {serializeHTML}from'../../packages/document/src/index.ts';
+import type {GenerationResult,DocumentSnapshot}from'../../packages/contracts/src/index.ts';
+import {sampleRequest,samplePlan}from'../fixtures/generation/sample.ts';
 const tools={sofficePath:'soffice',ffmpegPath:'ffmpeg',ffprobePath:'ffprobe'};
 const tempRoot=async(prefix:string)=>realpath(await mkdtemp(join(tmpdir(),prefix)));
 test('private checkpoint survives restart; stale versions cannot regress recovery; originals untouched on failed import',async()=>{const root=await tempRoot('maviso-store-');try{const store=new DocumentStore(root,tools);const opened=await store.create('Draft');const draft=structuredClone(opened.snapshot);draft.version=2;draft.sections[0].blocks.push({id:'b1',kind:'paragraph',html:'<p>Unsaved text</p>'});await store.checkpoint(opened.documentRef,draft);await store.checkpoint(opened.documentRef,opened.snapshot);const second=new DocumentStore(root,tools);const list=await second.recovery();assert.equal(list.length,1);const recovered=await second.recover(opened.documentRef);assert.equal(recovered.snapshot.version,2);assert.match(recovered.snapshot.sections[0].blocks[0].html,/Unsaved text/);const input=join(root,'broken.doc');await writeFile(input,'not a DOC');await assert.rejects(store.open(input));assert.equal(await readFile(input,'utf8'),'not a DOC');}finally{await rm(root,{recursive:true,force:true})}});
@@ -103,4 +107,43 @@ test('directly imported media formats survive HTML save and reopen',async()=>{
   }
   assert.equal(reopened.snapshot.issues.some(issue=>issue.code==='missing_local_media'),false);
  }finally{await rm(root,{recursive:true,force:true})}
+});
+
+test('123.40 and adopted source references survive HTML save, reopen, output export and reopen without a renderer',async t=>{
+ const root=await tempRoot('maviso-12340-roundtrip-');
+ try{
+  const request=sampleRequest('html'),fixture=structuredClone(request.snapshot);
+  fixture.sources=fixture.sources.filter(source=>source.id==='source-a');
+  fixture.media=[];
+  const input=join(root,'fixture.html'),savedPath=join(root,'saved.html'),exportDirectory=join(root,'export');
+  await mkdir(exportDirectory);await writeFile(input,serializeHTML(fixture));
+  const store=new DocumentStore(join(root,'private'),tools),opened=await store.open(input);
+  const assertReference=(snapshot:DocumentSnapshot)=>{
+   const block=snapshot.sections.flatMap(section=>section.blocks).find(item=>item.html.includes('123.40'));
+   assert.ok(block,'the required 123.40 table cell survives');
+   assert.ok(block.sourceId,'the table retains its source association');
+   const source=snapshot.sources.find(item=>item.id===block.sourceId);
+   assert.equal(source?.title,'Synthetic source / 教学样本');
+   assert.equal(source?.url,'https://example.org/shipping');
+   assert.equal(source?.locator,'Table 1');
+  };
+  assertReference(opened.snapshot);
+  const draft=structuredClone(opened.snapshot);draft.version++;
+  const saved=await store.save(opened.documentRef,draft,savedPath,'html');
+  const savedBytes=await readFile(savedPath);
+  assert.equal(createHash('sha256').update(savedBytes).digest('hex'),saved.sha256);
+  const reopened=await store.open(savedPath,root);assertReference(reopened.snapshot);
+
+  const requestId='roundtrip-12340',relativePath='outputs/'+requestId+'/document.html',outputBytes=Buffer.from(serializeHTML(fixture));
+  await mkdir(join(store.entry(opened.documentRef).root,'outputs',requestId),{recursive:true});
+  await writeFile(join(store.entry(opened.documentRef).root,relativePath),outputBytes);
+  const outputHash=createHash('sha256').update(outputBytes).digest('hex');
+  const result:GenerationResult={requestId,inputVersion:draft.version,plan:samplePlan(),outputs:[{relativePath,kind:'html',sha256:outputHash}],previewPaths:[],warnings:[]};
+  await store.recordOutput(opened.documentRef,result);
+  const exported=await store.exportOutputs(opened.documentRef,requestId,exportDirectory);
+  const exportPath=join(exportDirectory,exported.pathLabel,'document.html'),exportBytes=await readFile(exportPath);
+  assert.deepEqual(exportBytes,outputBytes,'output export retains the declared generated HTML bytes');
+  assertReference((await store.open(exportPath,dirname(exportPath))).snapshot);
+  t.diagnostic(JSON.stringify({scope:'DocumentStore and document HTML serializer only; no App, UI, provider, generation planner or external renderer',savedSha256:saved.sha256,outputSha256:outputHash,exportedSha256:createHash('sha256').update(exportBytes).digest('hex'),exportedFiles:exported.files,requiredValue:'123.40',sourceUrl:'https://example.org/shipping',sourceLocator:'Table 1'}));
+ }finally{await rm(root,{recursive:true,force:true});}
 });
