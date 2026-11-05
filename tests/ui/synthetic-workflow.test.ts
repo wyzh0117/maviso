@@ -1,5 +1,6 @@
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {build} from 'esbuild';
 import {parseHTML} from 'linkedom';
 import {mkdtemp,realpath,lstat,mkdir,writeFile,readFile,readdir,rm} from 'node:fs/promises';
@@ -11,25 +12,28 @@ import type {JobRecord} from '../../packages/contracts/src/index.ts';
 
 // Real Workspace + private Worker + ModelAdapter + renderer. Only native user
 // choices/credential storage and HTTP transport are fixtures. No socket opens.
-async function harness(t:TestContext) {
+async function harness(t:TestContext,options:{imageCapable?:boolean}={}) {
  const root=await realpath(await mkdtemp(path.join(tmpdir(),'maviso-synthetic-workflow-')));
  await mkdir(path.join(root,'export'));
  const originalFetch=globalThis.fetch, calls:{method:string;params:any}[]=[], http:string[]=[], events=new Map<string,Set<(p:any)=>void>>();
  const emit=(type:string,p:any)=>{for(const fn of events.get(type)??[])fn(p)};
- const state={holdOpen:undefined as Promise<void>|undefined,holdStart:undefined as Promise<void>|undefined,holdPlan:false,planStarted:false,aborted:false,openPath:'',savedPath:path.join(root,'draft.html'),exportDirectory:path.join(root,'export'),lease:undefined as string|undefined};
+ const state={holdOpen:undefined as Promise<void>|undefined,holdStart:undefined as Promise<void>|undefined,holdPlan:false,planStarted:false,aborted:false,openPath:'',savedPath:path.join(root,'draft.html'),exportDirectory:path.join(root,'export'),lease:undefined as string|undefined,imported:undefined as {media:any[];sources:any[]}|undefined,plannerContent:undefined as any[]|undefined,lastOpen:undefined as any};
  const reply=(text:string)=>new Response(JSON.stringify({choices:[{message:{content:text},finish_reason:'stop'}],model:'synthetic-model'}));
  globalThis.fetch=(async(url:RequestInfo|URL,init:RequestInit={})=>{
   const endpoint=new URL(String(url));assert.equal(endpoint.origin,'https://api.deepseek.com');const route=endpoint.pathname.replace(/^\/v1(?=\/(?:models|chat\/completions)$)/,'');http.push(route);
   const body=init.body?JSON.parse(String(init.body)):{};
-  if(route==='/models')return new Response(JSON.stringify({data:[{id:'synthetic-model',name:'Synthetic model'}]}));
+  if(route==='/models')return new Response(JSON.stringify({data:[{id:'synthetic-model',name:'Synthetic model',...(options.imageCapable?{input_modalities:['text','image']}: {})}]}));
   if(route==='/v1/tools/search')return new Response(JSON.stringify({results:[{title:'Synthetic reference',url:'https://example.com/solar',summary:'Synthetic search summary'}]}));
   if(route==='/v1/tools/fetch')return new Response(JSON.stringify({title:'Synthetic reference',content:'Synthetic fetched public text.'}));
   assert.equal(route,'/chat/completions','all unlisted transport requests are blocked');
   if(state.holdPlan){state.planStarted=true;return new Promise<Response>((_resolve,reject)=>{const signal=init.signal!;const abort=()=>{state.aborted=true;reject(signal.reason)};if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});});}
   if(body.stream)return new Response('data: '+JSON.stringify({choices:[{delta:{content:'Synthetic chat answer'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
   if(String(body.messages?.[0]?.content).includes('Plan a document')) {
-   const data=JSON.parse(body.messages[1].content), blocks=data.sections.flatMap((s:any)=>s.blocks).filter((b:any)=>b.mediaId||b.html.replace(/<[^>]*>/g,'').trim());
-   return reply(JSON.stringify({title:'Synthetic output',pages:[{id:'page-one',title:'Synthetic solar notes',body:[],blockIds:blocks.map((b:any)=>b.id),sourceIds:[...new Set(blocks.flatMap((b:any)=>b.sourceId?[b.sourceId]:[]))],mediaIds:[],layout:'text'}]}));
+   const content=body.messages[1].content as any[],parts=Array.isArray(content)?content:[],payloadText=Array.isArray(content)?parts.find(part=>part.type==='text'&&part.text.startsWith('{'))?.text:content;
+   state.plannerContent=Array.isArray(content)?parts:[{type:'text',text:content}];
+   const data=JSON.parse(payloadText), blocks=data.sections.flatMap((s:any)=>s.blocks).filter((b:any)=>b.mediaId||b.html.replace(/<[^>]*>/g,'').trim()),plan:any={title:'Synthetic output',pages:[{id:'page-one',title:'Synthetic solar notes',body:[],blockIds:blocks.map((b:any)=>b.id),sourceIds:[...new Set(blocks.flatMap((b:any)=>b.sourceId?[b.sourceId]:[]))],mediaIds:[],layout:'text'}]};
+   if(parts.some(part=>part.type==='image_url'))plan.visualDesign={backgroundColor:'#FFFFFF',textColor:'#111111',accentColor:'#2563EB',rationale:'Synthetic fixture colors derived from the selected test image.'};
+   return reply(JSON.stringify(plan));
   }
   return reply('{"queries":["synthetic solar notes"]}');
  }) as typeof fetch;
@@ -58,8 +62,12 @@ async function harness(t:TestContext) {
    models={connections:[params.connection],defaultId:params.connection.id,credentialStates:{[params.connection.id]:'set'}};return structuredClone(models);
   }
   if(method==='document.save')return service.handle(method,{...params,targetPath:state.savedPath});
-  if(method==='document.open'){if(state.holdOpen)await state.holdOpen;return service.handle(method,{...params,inputPath:state.openPath,resourceRoot:root});}
+  if(method==='document.open'){if(state.holdOpen)await state.holdOpen;state.lastOpen=await service.handle(method,{...params,inputPath:state.openPath,resourceRoot:root});return state.lastOpen;}
   if(method==='outputs.save')return service.handle(method,{...params,targetDirectory:state.exportDirectory});
+  if(method==='media.import'){
+   state.imported=await service.handle(method,{...params,inputPaths:[path.resolve('tests/fixtures/generation/poster.png'),path.resolve('tests/fixtures/generation/alternate.png')]}) as {media:any[];sources:any[]};
+   return state.imported;
+  }
   if(method==='tasks.start'){
    if(state.holdStart)await state.holdStart;
    return service.handle(method,{...params,connection:models.connections[0],credential:'fixture-only-not-a-provider-credential'});
@@ -82,7 +90,7 @@ async function harness(t:TestContext) {
 }
 
 test('ordinary workspace config → discovery → adopted-source generation → export/save/reopen uses production modules', {timeout:90000}, async t=>{
- const a=await harness(t);await a.setup();
+ const a=await harness(t,{imageCapable:true});await a.setup();
  assert.equal(a.state.lease,undefined);assert.equal(a.window.document.querySelector('input[type=password]'),null);
  await a.ui.act(async()=>{(a.window.document.querySelector('.insert-row button') as any).click()});
  const editable=a.window.document.querySelector('.content-block .editable')!;editable.innerHTML='<p>Synthetic adopted solar content, cost 123.40.</p>';
@@ -91,28 +99,85 @@ test('ordinary workspace config → discovery → adopted-source generation → 
  await a.click('开始检索');await a.wait(()=>!!a.window.document.querySelector('.resource-card'),'real discovery result reaches the UI');
  assert.equal(a.window.document.querySelectorAll('[data-testid=document-editor] [data-media-id]').length,0,'a result is not automatically adopted');
  await a.click('插入本节');
+ await a.click('导入本地媒体');await a.wait(()=>a.state.imported?.media.length===2,'two tracked synthetic images were imported and decoded by the Worker');
+ const poster=a.state.imported!.media.find(m=>m.title==='poster.png')!,alternate=a.state.imported!.media.find(m=>m.title==='alternate.png')!;
+ const posterSource=a.state.imported!.sources.find(s=>s.id===poster.sourceId)!,alternateSource=a.state.imported!.sources.find(s=>s.id===alternate.sourceId)!;
+ const posterBytes=await readFile(path.resolve('tests/fixtures/generation/poster.png')),alternateBytes=await readFile(path.resolve('tests/fixtures/generation/alternate.png'));
+ const sha256=(bytes:Uint8Array)=>createHash('sha256').update(bytes).digest('hex'),posterHash=sha256(posterBytes),alternateHash=sha256(alternateBytes);
+ assert.equal(poster.state,'verified');
+ assert.equal(poster.verification?.decoded,true);
+ assert.equal(poster.verification?.sha256,posterHash);
+ assert.ok(poster.verification?.toolVersions?.ffmpeg);
+ assert.equal(alternate.state,'verified');
+ assert.equal(alternate.verification?.sha256,alternateHash);
+ assert.equal(posterSource.title,'poster.png');
+ assert.equal(alternateSource.title,'alternate.png');
+ const posterCard=Array.from(a.window.document.querySelectorAll('.library-card')).find(card=>card.querySelector('h3')?.textContent==='poster.png')!;
+ await a.ui.act(async()=>{(posterCard.querySelector('.card-actions button') as any).click()});
  await a.ui.act(async()=>a.emit('host.action',{action:'stage.generate'}));
  await a.set('输出格式','html');await a.set('受众 · 必填','Synthetic colleagues');await a.set('希望记住的一句话 · 必填','Use adopted sources only.');await a.set('目标页数','1');
+ const referenceDetails=Array.from(a.window.document.querySelectorAll('details.block-picker')).find(details=>details.querySelector('summary')?.textContent?.startsWith('选择视觉参考图'))!;
+ await a.ui.act(async()=>{(referenceDetails.querySelector('summary') as any).click()});
+ const posterReference=Array.from(referenceDetails.querySelectorAll('label.checkbox')).find(label=>label.textContent?.includes('poster.png'))?.querySelector('input') as any;
+ const alternateReference=Array.from(referenceDetails.querySelectorAll('label.checkbox')).find(label=>label.textContent?.includes('alternate.png'))?.querySelector('input') as any;
+ assert.ok(posterReference);assert.ok(alternateReference);
+ await a.ui.act(async()=>{posterReference.checked=true;posterReference.dispatchEvent(new a.window.Event('click',{bubbles:true}));});
+ await a.wait(()=>Array.from(a.window.document.querySelectorAll('details.block-picker')).find(item=>item.querySelector('summary')?.textContent?.startsWith('选择视觉参考图'))?.querySelector('summary')?.textContent?.includes('（1）')===true,'only poster.png selected as a visual reference',3000);
  await a.ui.act(async()=>{a.button('生成预览').click();a.button('生成预览').click()});
  const submitted=a.calls.find(c=>c.method==='tasks.start'&&c.params.kind==='generate');assert.ok(submitted,'generation task started');assert.equal(submitted.params.input.brief.format,'html');assert.equal(submitted.params.input.brief.targetPages,1);
+ assert.deepEqual(submitted.params.input.brief.referenceImageIds,[poster.id]);
  await a.wait(()=>!!a.window.document.querySelector('.actual-preview'),'actual rendered output preview',60000);
  assert.equal(a.calls.filter(c=>c.method==='tasks.start'&&c.params.kind==='generate').length,1);
  const generate=a.calls.find(c=>c.method==='tasks.start'&&c.params.kind==='generate')!;
  assert.equal(generate.params.input.snapshot.sources.some((s:any)=>s.url==='https://example.com/solar'),true);
+ const plannerParts=a.state.plannerContent!;
+ const plannerText=plannerParts.filter(part=>part.type==='text').map(part=>part.text).join('\n');
+ const imageParts=plannerParts.filter(part=>part.type==='image_url');
+ assert.equal(imageParts.length,1,'only the explicitly selected image is sent as image data');
+ const imageURL=imageParts[0].image_url.url as string;
+ assert.equal(imageURL,'data:image/png;base64,'+posterBytes.toString('base64'));
+ assert.deepEqual(Buffer.from(imageURL.slice(imageURL.indexOf(',')+1),'base64'),posterBytes);
+ assert.ok(plannerText.includes(poster.id));
+ assert.ok(plannerText.includes(posterHash));
+ assert.ok(!plannerText.includes(alternate.id));
+ assert.ok(!plannerText.includes('alternate.png'));
+ assert.ok(!plannerText.includes(alternateHash));
  assert.equal('credential' in generate.params,false,'renderer never supplies credentials');
  const completed=a.service.jobs.list().find(j=>j.kind==='generate'&&j.status==='succeeded')!;const outputRoot=await a.service.handle('document.root',{documentRef:generate.params.documentRef}) as {root:string};
  for(const output of (completed.result as any).outputs){const info=await lstat(path.join(outputRoot.root,output.relativePath));assert.ok(info.isFile()&&!info.isSymbolicLink(),'published output must be an ordinary file: '+output.relativePath);}
  await a.click('导出文件');await a.wait(()=>a.calls.some(c=>c.method==='outputs.save'),'export called');
  await a.wait(()=>a.window.document.querySelector('.notice')?.textContent?.includes('导出')===true,'actual export completed');
- const names=await readdir(a.state.exportDirectory);assert.ok(names.length>0);
+ const names=await readdir(a.state.exportDirectory);assert.equal(names.length,1);const exportedRoot=path.join(a.state.exportDirectory,names[0]);
+ const exportedHTML=await readFile(path.join(exportedRoot,'document.html'),'utf8');
+ assert.match(exportedHTML,/123\.40/);
+ assert.ok(exportedHTML.includes('Synthetic reference'));
+ assert.ok(exportedHTML.includes('https://example.com/solar'));
+ assert.ok(exportedHTML.includes(`assets/${posterHash}.png`));
+ assert.ok(!exportedHTML.includes(alternateHash));
+ const exportedImage=await readFile(path.join(exportedRoot,'assets',posterHash+'.png'));
+ assert.equal(sha256(exportedImage),posterHash);
+ assert.equal((completed.result as any).outputs.some((output:any)=>output.relativePath.endsWith('/assets/'+posterHash+'.png')),true);
  await a.ui.act(async()=>a.emit('host.action',{action:'stage.organize'}));
  await a.ui.act(async()=>a.emit('host.action',{action:'primary'}));await a.wait(()=>a.calls.some(c=>c.method==='document.save'),'save called');
  await a.wait(()=>a.window.document.querySelector('.save-state')?.textContent?.includes('已保存')===true,'save acknowledged');
- assert.match(await readFile(a.state.savedPath,'utf8'),/123\.40/);
+ const savedHTML=await readFile(a.state.savedPath,'utf8');
+ assert.match(savedHTML,/123\.40/);
+ assert.ok(savedHTML.includes(`assets/${posterHash}.png`));
+ assert.ok(savedHTML.includes('poster.png'));
  a.state.openPath=a.state.savedPath;await a.ui.act(async()=>a.emit('host.action',{action:'open'}));
  await a.wait(()=>a.calls.some(c=>c.method==='document.open'),'native-approved reopen');
  await a.wait(()=>a.window.document.querySelector('[data-testid=document-editor]')?.textContent?.includes('123.40')===true,'saved synthetic content reopened');
  await a.wait(()=>a.window.document.querySelector('.save-state.importing')===null,'native reopen operation completed before exit');
+ const reopenedImage=a.state.lastOpen.snapshot.media.find((m:any)=>m.kind==='image'&&m.title==='poster.png');
+ assert.ok(reopenedImage);
+ assert.equal(reopenedImage.state,'verified');
+ assert.equal(reopenedImage.verification?.sha256,posterHash);
+ const reopenedSource=a.state.lastOpen.snapshot.sources.find((s:any)=>s.id===reopenedImage.sourceId);
+ assert.ok(reopenedSource);
+ assert.equal(reopenedSource.title,'poster.png');
+ const reopenedRoot=await a.service.handle('document.root',{documentRef:a.state.lastOpen.documentRef}) as {root:string};
+ const reopenedBytes=await readFile(path.join(reopenedRoot.root,reopenedImage.relativePath));
+ assert.equal(sha256(reopenedBytes),posterHash);
  assert.equal(JSON.stringify(a.calls).includes('fixture-only-not-a-provider-credential'),false);
  assert.deepEqual(new Set(a.http),new Set(['/models','/chat/completions','/v1/tools/search','/v1/tools/fetch']));
  await a.ui.act(async()=>a.emit('host.closeRequested',{requestId:'clean-close'}));
