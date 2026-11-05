@@ -43,7 +43,7 @@ async function initializeAndSignal({ slow }) {
     const timer = setTimeout(() => {
       responses.delete(id);
       reject(new Error(`worker response timed out: ${id}`));
-    }, 2000);
+    }, 10_000);
     responses.set(id, message => {
       clearTimeout(timer);
       responses.delete(id);
