@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,writeFile,readFile,mkdir,rm,realpath}from'node:fs/promises';import{tmpdir}from'node:os';import{join}from'node:path';
+import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,writeFile,readFile,mkdir,rm,realpath}from'node:fs/promises';import{tmpdir}from'node:os';import{dirname,join}from'node:path';
 import {DocumentStore}from'../../workers/tasks/src/documents.ts';
 const tools={sofficePath:'soffice',ffmpegPath:'ffmpeg',ffprobePath:'ffprobe'};
 const tempRoot=async(prefix:string)=>realpath(await mkdtemp(join(tmpdir(),prefix)));
@@ -51,4 +51,56 @@ test('clean documents do not prompt; saving A clears only A while B and unsaved 
   assert.match((await restarted.recover(b.documentRef)).snapshot.sections[0].blocks[0].html,/unsaved B/);
   assert.match((await restarted.recover(c.documentRef)).snapshot.sections[0].blocks[0].html,/unsaved C/);
  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('directly imported media formats survive HTML save and reopen',async()=>{
+ const root=await tempRoot('maviso-media-roundtrip-');
+ try{
+  const bitmap=Buffer.alloc(58);
+  bitmap.write('BM',0,'ascii');
+  bitmap.writeUInt32LE(58,2);
+  bitmap.writeUInt32LE(54,10);
+  bitmap.writeUInt32LE(40,14);
+  bitmap.writeInt32LE(1,18);
+  bitmap.writeInt32LE(1,22);
+  bitmap.writeUInt16LE(1,26);
+  bitmap.writeUInt16LE(24,28);
+  bitmap.writeUInt32LE(4,34);
+  bitmap.set([0,0,255,0],54);
+  const samples=[
+   {ext:'bmp',bytes:bitmap},
+   {ext:'mov',bytes:Buffer.from('synthetic video')},
+   {ext:'m4v',bytes:Buffer.from('synthetic video')},
+   {ext:'mkv',bytes:Buffer.from('synthetic video')},
+   {ext:'opus',bytes:Buffer.from('synthetic audio')}
+  ];
+  const inputPaths=samples.map(({ext})=>join(root,'sample.'+ext));
+  const output=join(root,'export','draft.html');
+  for(let i=0;i<samples.length;i++)await writeFile(inputPaths[i],samples[i].bytes);
+  await mkdir(dirname(output),{recursive:true});
+
+  const store=new DocumentStore(join(root,'private'),tools);
+  const opened=await store.create('Media round trip');
+  const imported=await store.importMedia(opened.documentRef,inputPaths);
+  const draft=structuredClone(opened.snapshot);
+  const image=imported.media[0];
+  draft.version++;
+  draft.sources.push(...imported.sources);
+  draft.media.push(...imported.media);
+  draft.sections[0].blocks.push({
+   id:'bmp-block',kind:'image',html:'<p>Imported bitmap</p>',mediaId:image.id,sourceId:image.sourceId
+  });
+
+  await store.save(opened.documentRef,draft,output,'html');
+  const reopened=await store.open(output,dirname(output));
+  const reopenedRoot=store.entry(reopened.documentRef).root;
+  for(const sample of samples){
+   const retained=reopened.snapshot.media.find(item=>item.title==='sample.'+sample.ext);
+   assert.ok(retained?.relativePath,
+    'reopened HTML must retain the imported '+sample.ext+' path');
+   assert.equal(retained.relativePath.endsWith('.'+sample.ext),true);
+   assert.deepEqual(await readFile(join(reopenedRoot,retained.relativePath)),sample.bytes);
+  }
+  assert.equal(reopened.snapshot.issues.some(issue=>issue.code==='missing_local_media'),false);
+ }finally{await rm(root,{recursive:true,force:true})}
 });

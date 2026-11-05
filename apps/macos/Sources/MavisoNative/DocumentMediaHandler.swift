@@ -23,6 +23,11 @@ public struct MediaByteRange:Equatable {
     let registry:DocumentAssetRegistry
     private var active:[ObjectIdentifier:Task<Void,Never>]=[:]
     init(registry:DocumentAssetRegistry){self.registry=registry}
+    static func contentType(forExtension ext:String)->String {
+        if let mime=UTType(filenameExtension:ext)?.preferredMIMEType{return mime}
+        if ext.lowercased()=="mkv"{return "video/matroska"}
+        return "application/octet-stream"
+    }
     func webView(_ webView:WKWebView,start urlSchemeTask:WKURLSchemeTask){
         let id=ObjectIdentifier(urlSchemeTask)
         active[id]=Task{@MainActor [weak self] in
@@ -36,7 +41,7 @@ public struct MediaByteRange:Equatable {
                     urlSchemeTask.didReceive(HTTPURLResponse(url:url,statusCode:416,httpVersion:"HTTP/1.1",headerFields:["Content-Range":"bytes */\(size)"])!);urlSchemeTask.didFinish();return
                 }
                 let handle=try FileHandle(forReadingFrom:file);defer{try? handle.close()};try handle.seek(toOffset:range.start)
-                let mime=UTType(filenameExtension:file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                let mime=Self.contentType(forExtension:file.pathExtension)
                 var headers=["Content-Type":mime,"Content-Length":String(range.count),"Accept-Ranges":"bytes","Access-Control-Allow-Origin":"maviso://app","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox","Cache-Control":"no-store"]
                 if range.partial{headers["Content-Range"]="bytes \(range.start)-\(range.end)/\(size)"}
                 urlSchemeTask.didReceive(HTTPURLResponse(url:url,statusCode:range.partial ? 206:200,httpVersion:"HTTP/1.1",headerFields:headers)!)

@@ -117,7 +117,7 @@ async function localHTMLReferences(snapshot:DocumentSnapshot,input:string,assets
  }
  for(const media of snapshot.media){
   for(const field of ['relativePath','posterPath'] as const){const relative=media[field];if(!relative)continue;
-   try{const copied=await copy(relative,'assets',32_000_000);const ext=path.extname(copied.relativePath);if((media.kind==='image'||field==='posterPath')&&!imageFormat(copied.data))throw new Error('resource is not a supported image signature');if(!['.png','.jpg','.jpeg','.gif','.webp','.mp4','.webm','.mp3','.m4a','.wav','.ogg'].includes(ext))throw new Error('resource type is not supported for inline display');media[field]=copied.relativePath;if(media.state!=='failed'&&media.state!=='cancelled')media.state='unverified';}
+   try{const copied=await copy(relative,'assets',32_000_000);const ext=path.extname(copied.relativePath);if((media.kind==='image'||field==='posterPath')&&!imageFormat(copied.data))throw new Error('resource is not a supported image signature');if(!['.png','.jpg','.jpeg','.gif','.webp','.bmp','.mp4','.mov','.m4v','.webm','.mkv','.mp3','.m4a','.wav','.ogg','.opus'].includes(ext))throw new Error('resource type is not supported for inline display');media[field]=copied.relativePath;if(media.state!=='failed'&&media.state!=='cancelled')media.state='unverified';}
    catch(error){checkCancelled(signal);issues.push({code:'missing_local_media',severity:'review',message:`本地资源未复制：${relative}（${error instanceof Error?error.message:String(error)}）`,originalPath});missing.add(relative);delete media[field];if(media.state!=='failed'&&media.state!=='cancelled')media.state='unverified';}
   }
  }

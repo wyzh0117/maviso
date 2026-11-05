@@ -49,7 +49,7 @@ public final class FileGrantRegistry {
 public final class DocumentAssetRegistry {
     private let dataRoot:URL
     private var roots:[String:URL]=[:]
-    public static let extensions:Set<String>=["png","jpg","jpeg","gif","webp","avif","heic","mp4","m4v","mov","mp3","m4a","aac","wav","ogg","webm"]
+    public static let extensions:Set<String>=["png","jpg","jpeg","gif","webp","bmp","avif","heic","mp4","m4v","mov","webm","mkv","mp3","m4a","aac","wav","ogg","opus"]
     public init(dataRoot:URL){self.dataRoot=dataRoot.resolvingSymlinksInPath().standardizedFileURL}
     public func register(documentRef:String,root:URL)throws{
         let actual=root.resolvingSymlinksInPath().standardizedFileURL

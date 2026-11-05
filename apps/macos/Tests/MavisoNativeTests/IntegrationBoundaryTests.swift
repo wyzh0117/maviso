@@ -35,6 +35,39 @@ final class IntegrationBoundaryTests:XCTestCase {
         XCTAssertThrowsError(try resolver.register(documentRef:"doc-1",root:base))
         XCTAssertThrowsError(try resolver.register(documentRef:"other-doc",root:root))
     }
+    @MainActor
+    func testDirectImportMediaExtensionsResolveWithMediaMIME() throws {
+        let base=try temporaryRoot()
+        let root=base.appendingPathComponent("doc-1")
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer{try? FileManager.default.removeItem(at:base)}
+
+        let media:[(extension:String,mimePrefix:String)]=[
+            ("png","image/"),("jpg","image/"),("jpeg","image/"),("gif","image/"),
+            ("webp","image/"),("bmp","image/"),("mp4","video/"),("mov","video/"),
+            ("m4v","video/"),("webm","video/"),("mkv","video/"),("mp3","audio/"),
+            ("m4a","audio/"),("wav","audio/"),("ogg","audio/"),("opus","audio/")
+        ]
+        for (ext,_) in media {
+            try Data([1,2,3]).write(to:root.appendingPathComponent("sample."+ext))
+        }
+        let resolver=DocumentAssetRegistry(dataRoot:base)
+        try resolver.register(documentRef:"doc-1",root:root)
+        for (ext,mimePrefix) in media {
+            let file=root.appendingPathComponent("sample."+ext)
+            let url=URL(string:"maviso-file://doc-1/sample."+ext)!
+            XCTAssertNoThrow(
+                try resolver.resolve(url),
+                "direct-import format .\(ext) must resolve in the native media scheme"
+            )
+            let contentType=DocumentMediaHandler.contentType(forExtension:ext)
+            XCTAssertTrue(
+                contentType.hasPrefix(mimePrefix),
+                "direct-import format .\(ext) needs a safe \(mimePrefix) MIME mapping"
+            )
+            XCTAssertEqual(try? resolver.resolve(url),file)
+        }
+    }
     func testOnlyUUIDPreviewRefsMayRegisterTheirExactPrivatePagesRoot() throws {
         let base=try temporaryRoot();defer{try? FileManager.default.removeItem(at:base)}
         let ref=UUID().uuidString.lowercased(),root=base.appendingPathComponent("previews",isDirectory:true).appendingPathComponent(ref,isDirectory:true),pages=root.appendingPathComponent("pages",isDirectory:true)
