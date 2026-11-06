@@ -141,6 +141,7 @@ public enum MavisoUpdateHelperRunner {
                 if ProcessInfo.processInfo.systemUptime-started>waitLimit{throw MavisoUpdateError.install("应用未能正常退出，原应用保持不变")}
                 Thread.sleep(forTimeInterval:0.2)
             }
+            if let isolatedRoot{try requireIsolatedRootAbsent(isolatedRoot)}
             try MavisoUpdatePackage.validateExtractedCandidate(candidate,for:verified,expectedIdentity:candidateIdentity)
             guard noOtherMavisoProcess(at:currentBundleURL,except:parentPID) else{throw MavisoUpdateError.install("仍有此应用的其它窗口在运行；原应用保持不变")}
             try MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"installing",version:verified.manifest.version,build:verified.manifest.build),to:control.root)
@@ -225,6 +226,7 @@ public enum MavisoUpdateHelperRunner {
         do {
             try MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"rollbackReady",version:info.version,build:info.build),to:control.root)
             try waitForParent(parentPID,controlRoot:control.root,limit:waitLimit)
+            if let isolatedRoot{try requireIsolatedRootAbsent(isolatedRoot)}
             guard noOtherMavisoProcess(at:currentBundleURL,except:parentPID) else{throw MavisoUpdateError.install("仍有此应用的其它窗口在运行；原应用保持不变")}
             try MavisoUpdatePackage.requireTargetIdentity(info.currentIdentity,at:currentBundleURL)
             let currentBackupIdentity=try MavisoUpdatePackage.bundleFileIdentity(at:info.bundleURL)
@@ -301,10 +303,17 @@ public enum MavisoUpdateHelperRunner {
         if process.isRunning{process.terminate();throw MavisoUpdateError.install("LaunchServices 启动请求超时")}
         guard process.terminationStatus==0 else{throw MavisoUpdateError.install("macOS LaunchServices 无法打开应用")}
     }
-    private static func validateIsolatedRoot(_ root:URL)throws->URL {
+    static func validateIsolatedRoot(_ root:URL)throws->URL {
         let canonical=root.standardizedFileURL,base=FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL
-        var info=stat();guard canonical.isFileURL,canonical.deletingLastPathComponent()==base,canonical.lastPathComponent.hasPrefix("Maviso-Isolated-Acceptance-"),
-            lstat(canonical.path,&info)==0,info.st_mode & mode_t(S_IFMT)==mode_t(S_IFDIR),info.st_uid==getuid(),info.st_mode & 0o077==0 else{throw MavisoUpdateError.invalid("隔离测试目录不受信")}
+        guard root.isFileURL,canonical.path==root.path,canonical.deletingLastPathComponent()==base,canonical.lastPathComponent.hasPrefix("Maviso-Isolated-Acceptance-"),UUID(uuidString:String(canonical.lastPathComponent.dropFirst("Maviso-Isolated-Acceptance-".count))) != nil else{throw MavisoUpdateError.invalid("隔离测试目录不受信")}
+        var info=stat()
+        if lstat(canonical.path,&info)==0 {
+            guard info.st_mode & mode_t(S_IFMT)==mode_t(S_IFDIR),info.st_uid==getuid(),info.st_mode & 0o077==0 else{throw MavisoUpdateError.invalid("隔离测试目录不受信")}
+        } else if errno != ENOENT {throw MavisoUpdateError.invalid("隔离测试目录无法验证")}
         return canonical
+    }
+    static func requireIsolatedRootAbsent(_ root:URL)throws {
+        let canonical=try validateIsolatedRoot(root);var info=stat()
+        guard lstat(canonical.path,&info) != 0,errno==ENOENT else{throw MavisoUpdateError.invalid("隔离会话未能清理；原应用保持不变")}
     }
 }

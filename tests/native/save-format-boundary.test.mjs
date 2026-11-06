@@ -6,7 +6,7 @@ test('native Save As validates the selected extension again before worker dispat
  const host=readFileSync('apps/macos/Sources/MavisoNative/NativeHostServices.swift','utf8');
  const policy=readFileSync('apps/macos/Sources/MavisoNative/NativeSaveTargetPolicy.swift','utf8');
  assert.match(host,/NativeSaveTargetPolicy\.accepts\(format:format,fileExtension:chosen\.pathExtension\)/);
- assert.match(host,/guard let target,NativeSaveTargetPolicy\.accepts\(format:format,fileExtension:target\.url\.pathExtension\)/);
+ assert.match(host,/guard (?:let|var) target,NativeSaveTargetPolicy\.accepts\(format:format,fileExtension:target\.url\.pathExtension\)/);
  assert.match(policy,/case "html":return \["html","htm"\]/);
  assert.match(policy,/case "md":return \["md","markdown"\]/);
  assert.match(policy,/case "txt":return ext=="txt"/);
