@@ -63,6 +63,9 @@ test('provider errors expose safe status not reflected credentials or response b
   const f = queue([new Response(JSON.stringify({ error: { message: 'Bearer synthetic-secret private content' } }), { status: 401 })]);
   await assert.rejects(new ModelAdapter(config, 'synthetic-secret', f).complete(prompt), (e: any) => e.code === 'authentication' && e.status === 401 && !JSON.stringify(e).includes('synthetic-secret') && !String(e).includes('private content'));
   assert.equal(f.calls.length, 1);
+  const balance = queue([new Response(JSON.stringify({ error: { message: 'Bearer synthetic-secret private content' } }), { status: 402 })]);
+  await assert.rejects(new ModelAdapter(config, 'synthetic-secret', balance).complete(prompt), (e: any) => e.code === 'insufficient_balance' && e.status === 402 && !JSON.stringify(e).includes('synthetic-secret') && !String(e).includes('private content'));
+  assert.equal(balance.calls.length, 1);
 });
 test('JSON completion accepts JSON data and rejects truncated or empty content', async () => {
   const f = queue([success('{"title":"Synthetic"}'), success('{"title":'), success('')]); const a = new ModelAdapter(config, 'synthetic-secret', f);
