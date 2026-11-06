@@ -1,6 +1,6 @@
 # Runtime source addendum
 
-This is an additive release-source package for the Maviso runtime fingerprint `fabadb05d40613b7f6bcca872ffe4124b6146a35ed56971d24ffdcda394b00c0` used by the provisional offline candidate. It does not modify or rebuild the app/runtime. Publish `maviso-runtime-source-addendum.tar.gz` and the separate `libreoffice-26.8.1.1.tar.xz` alongside the private binary release, with their checksums. A private delivery does not silently remove third-party source obligations.
+This is an additive release-source package for the Maviso runtime fingerprint `d4a615c1796da59eae0c7fb363b516053b807f9177029b92b206137e5871e7f6` used by the notice-corrected provisional offline candidate. It does not modify or rebuild the app/runtime. Publish `maviso-runtime-source-addendum.tar.gz` and the separate `libreoffice-26.8.1.1.tar.xz` alongside the private binary release, with their checksums. A private delivery does not silently remove third-party source obligations.
 
 ## Exact yt-dlp inventory and license boundary
 
