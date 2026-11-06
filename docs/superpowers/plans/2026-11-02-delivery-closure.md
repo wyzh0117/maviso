@@ -59,3 +59,26 @@ Files: version metadata/build script, sanitized Git acceptance/release docs and 
 - [x] Return the ready/not-ready gate to the coordinator. Do not execute remote delivery operations yet.
 
 Execution evidence and remaining publication gates are recorded in `docs/acceptance/2026-11-02-development-closure.md`; completion of these preparation tasks does not authorize bypassing the coordinated Release gate.
+
+## Current three-phase handoff (2026-11-06)
+
+This continuation preserves the completed preparation checklist above. Current candidate identity, exact offline counts and the old CUA status live in the [local handoff record](../../../../../Codex接手-a-ma-20261105-11121204/a-ma-本地Codex接手.md) §18.
+
+### Phase 1 — Offline baseline and platform closure
+
+- The selected synthetic, source, build and relocated CLI checks are recorded; keep their historical failures and limits intact. This round's additional offline regressions and explicit exclusions are recorded in the local handoff §18.
+- The original CUA request remains unknown until the platform or original CUA host correlates it and returns terminal request/elicitation state, whether native work was dispatched and its terminal/cancel acknowledgement, and confirmation that no queued late work remains.
+- Until that evidence exists, continue only documentation and static review independent of the target App. Do not bind, launch, attach to, or operate either Maviso target in the shared desktop CUA session.
+
+### Phase 2 — Isolated no-provider candidate UI
+
+- Entry condition: Phase 1 platform closure is recorded and the exact candidate identity is refreshed in the local handoff.
+- Then use the existing [no-provider acceptance checklist](../../../../../.maviso-acceptance-evidence/20261106-codex-resume/package/NO-PROVIDER-ACCEPTANCE-CHECKLIST.md) with a fresh isolated scope and synthetic documents/images only. Record actual window identity, native picker/import, saved-byte and HTML round-trip results, and normal cleanup.
+- No provider calls or credential entry belong in this phase. Synthetic module tests or CLI success do not replace the candidate's actual UI evidence.
+
+### Phase 3 — Real provider and release review
+
+- The only current provider proposal is a two-request text preflight: one model-list request and one short synthetic text completion, with a two-request cap and proposed US$2 cap. It is not authorized; the actual candidate model selection, Base URL, final route, ledger enforcement, secure credential path and user approval are all prerequisites. See [the project decision record](../../../../../Maviso_开发文档_v1.0_20261027.md) §18.0.
+- The separate image/research/structured-generation/error-and-cancel workflow in `FormalLiveGate` can make up to 16 requests and includes additional service routes. Its model, route, fees and budget have not been separately verified or approved. Do not fold it into the text preflight proposal.
+- Start either workflow only with a fresh, specifically authorized credential path, confirmed request budget and durable attempt accounting. Historical remaining-budget estimates are not new authorization. Stop further dispatch on 401/402 and reserve unknown calls.
+- Keep actual provider behavior, formal signing/notarization, runtime source provenance, license/notice review and final package acceptance as separate gates. Do not claim a completed release from a provisional package or selected offline tests.
