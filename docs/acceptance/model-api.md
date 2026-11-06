@@ -73,3 +73,29 @@ The parent holds sanitized baseline/production/recheck JSON, SSE fixture, logs, 
 ### Later concurrent-development checkpoint (07:37 UTC)
 
 Model tests remained **26/26** and the literal-key scan remained clean. The expanded whole-repository suite was **71/81**, with two in-progress document cases (conversion cancellation and malformed vertical-merge preservation) and eight in-progress generation/export cases failing. Whole-repository typecheck was not green: the workspace component/theme were not yet present and generation renderer API typings still needed correction. No model-package type error was reported. The main task must rerun the entire suite after integration; the earlier 36/36 checkpoint is not a current whole-app completion claim.
+
+## 2026-11-06 direct production adapter probe — first run (20:51 CST)
+
+The user authorized up to 100 requests for this round. This first run observed three HTTP 200 responses between 20:51:06 and 20:51:09 CST. A separate continuation is recorded below.
+
+- `GET /models` returned `deepseek-flash` (pass).
+- A real streaming `POST /chat/completions` produced three deltas. Their concatenation matched the completed response; trimming leading and trailing whitespace from the completed response yielded exactly `123.40` (pass).
+- Production `planGeneration` received real JSON but rejected it as `invalid_plan` (fail). The remaining three independent checks were not run after this stop condition.
+
+The run ledger is [`ledger.jsonl`](../../../../.maviso-acceptance-evidence/20261106-deepseek-provider/runs/2026-11-06T12-50-43.795Z-1013d285/ledger.jsonl). This is direct adapter evidence, not full application, native UI, packaged App, or whole-suite acceptance. Record the continuation and cumulative ledger separately; do not replace the older checkpoints above.
+
+### 2026-11-06 independent `--remaining` continuation (20:55:41 CST)
+
+The separate three-check continuation passed all three checks in three requests; `retryRefusals=0`:
+
+- A synthetic 320×180 PNG (691 bytes) was identified as blue in response to a neutral question.
+- Official DeepSeek Search returned one public HTTPS result.
+- Fetch returned 9,405 characters from the fixed public visual document.
+
+Evidence: [`ledger.jsonl`](../../../../.maviso-acceptance-evidence/20261106-deepseek-provider/runs/2026-11-06T12-55-41.076Z-d16ce401/ledger.jsonl). At this checkpoint the first two runs totaled six requests and five passing checks; the later structured diagnosis is recorded below.
+
+### 2026-11-06 independent structured diagnosis (20:58:39 CST)
+
+One additional HTTP 200 was recorded in [`ledger.jsonl`](../../../../.maviso-acceptance-evidence/20261106-deepseek-provider/runs/2026-11-06T12-58-39.649Z-e9ff8b9e/ledger.jsonl). Production planning accepted a two-page plan with `finishReason=stop`; both required adopted-block references, `block-p` and `block-t`, were present. The ledger records `replyContainsExactAmount=false`: the production contract references the original table through adopted block IDs, so this verifies reference retention in the plan only, not an amount in a rendered deliverable.
+
+The same production path first returned `invalid_plan` and later succeeded. The original first response was not retained, so its specific cause cannot be recovered and this is not described as a stable pass. The round totaled 7/100 requests, seven HTTP 200 responses, zero automatic retries, and passing evidence for all six target scenarios; one of seven business attempts remains recorded as the initial `invalid_plan` failure. This does not verify the rendered artifact, native App/UI, Keychain, or end-to-end application workflow.
