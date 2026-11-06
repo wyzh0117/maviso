@@ -189,4 +189,81 @@ final class IsolatedAcceptanceLaunchTests:XCTestCase {
         XCTAssertEqual(add.method,"host.recoveryDismissedRefs.add")
         XCTAssertEqual(remove.method,"host.recoveryDismissedRefs.remove")
     }
+
+    func testDocumentAcceptanceLaunchIsExplicitAndCannotMixWithOtherAcceptanceModes()throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent("Maviso-Isolated-Acceptance-\(UUID())",isDirectory:true)
+        let mode=try MavisoLaunchMode.parse(arguments:["Maviso","--maviso-isolated-document-acceptance-root",root.path,"--maviso-update-health-root=/tmp/maviso-health"])
+        guard case .isolatedDocumentAcceptance(let parsedRoot)=mode else{return XCTFail("Expected explicit document acceptance mode")}
+        XCTAssertEqual(parsedRoot,root)
+        for args in [
+            ["Maviso","--maviso-isolated-document-acceptance-root",root.path,"--maviso-isolated-acceptance-autoclose"],
+            ["Maviso","--maviso-isolated-document-acceptance-root",root.path,"--maviso-isolated-document-acceptance-root",root.path],
+            ["Maviso","--maviso-isolated-document-acceptance-root","relative"],
+            ["Maviso","--maviso-isolated-document-acceptance-root",root.path,"--maviso-isolated-document-acceptance-unknown"],
+            ["Maviso","--maviso-isolated-document-acceptance-root",root.path,"--unrelated-flag"]
+        ]{XCTAssertThrowsError(try MavisoLaunchMode.parse(arguments:args))}
+        XCTAssertThrowsError(try MavisoLaunchMode.parse(arguments:["Maviso","--maviso-isolated-document-acceptance-unknown"]))
+    }
+
+    func testDocumentAcceptanceSeedsPrivateHTMLAndPNGAndRejectsEscapingPaths()throws{
+        let temp=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-document-acceptance-tests-\(UUID())",isDirectory:true)
+        try FileManager.default.createDirectory(at:temp,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        defer{try? FileManager.default.removeItem(at:temp)}
+        let root=temp.appendingPathComponent("Maviso-Isolated-Acceptance-\(UUID())",isDirectory:true)
+        let session=try IsolatedAcceptanceSession.create(at:root,temporaryDirectory:temp,acceptsSyntheticDocuments:true)
+        defer{if !session.didClean{_=session.cleanup(workerStopped:true)}}
+        XCTAssertTrue(session.acceptsSyntheticDocuments)
+        XCTAssertTrue(session.acceptsDocumentInput(session.syntheticHTML,outputFiles:[]))
+        XCTAssertTrue(session.acceptsImageInput(session.syntheticImage))
+        let aliasHTML=URL(fileURLWithPath:try XCTUnwrap(systemAlias(of:session.syntheticHTML.path)))
+        let aliasPNG=URL(fileURLWithPath:try XCTUnwrap(systemAlias(of:session.syntheticImage.path)))
+        XCTAssertEqual(session.canonicalDocumentInput(aliasHTML,outputFiles:[]),session.syntheticHTML)
+        XCTAssertEqual(session.canonicalImageInput(aliasPNG),session.syntheticImage)
+        let aliasTarget=URL(fileURLWithPath:try XCTUnwrap(systemAlias(of:session.outputRoot.appendingPathComponent("alias.html").path)))
+        XCTAssertEqual(session.canonicalOutputTarget(aliasTarget,outputFiles:[]),session.outputRoot.appendingPathComponent("alias.html"))
+        let linkedDirectory=temp.appendingPathComponent("linked-synthetic",isDirectory:true)
+        try FileManager.default.createSymbolicLink(at:linkedDirectory,withDestinationURL:session.syntheticDocumentsRoot)
+        XCTAssertNil(session.canonicalDocumentInput(linkedDirectory.appendingPathComponent(session.syntheticHTML.lastPathComponent),outputFiles:[]),"an arbitrary symlinked parent must not be accepted as a system path alias")
+        XCTAssertEqual(session.syntheticDocumentsRoot.resolvingSymlinksInPath().standardizedFileURL.path,session.syntheticDocumentsRoot.path)
+        XCTAssertEqual(try session.syntheticDocumentsRoot.resourceValues(forKeys:[.isDirectoryKey]).isDirectory,true)
+        let seedItems=try FileManager.default.contentsOfDirectory(at:session.syntheticDocumentsRoot,includingPropertiesForKeys:[.isSymbolicLinkKey,.isRegularFileKey],options:[])
+        XCTAssertEqual(Set(seedItems.map(\.lastPathComponent)),Set([session.syntheticHTML.lastPathComponent,session.syntheticImage.lastPathComponent]))
+        XCTAssertTrue(session.resourcesAreSafe(in:session.syntheticDocumentsRoot))
+        XCTAssertTrue(session.resourcesAreSafe(in:session.outputRoot))
+        XCTAssertEqual(try Data(contentsOf:session.syntheticImage).prefix(8),Data([137,80,78,71,13,10,26,10]))
+        XCTAssertFalse(session.acceptsDocumentInput(session.syntheticImage,outputFiles:[]))
+        XCTAssertFalse(session.acceptsImageInput(session.syntheticHTML))
+        XCTAssertTrue(session.acceptsOutputTarget(session.outputRoot.appendingPathComponent("saved.html"),outputFiles:[]))
+        XCTAssertFalse(session.acceptsOutputTarget(temp.appendingPathComponent("outside.html"),outputFiles:[]))
+        let saved=session.outputRoot.appendingPathComponent("saved.html")
+        try Data("<html></html>".utf8).write(to:saved)
+        XCTAssertTrue(session.acceptsDocumentInput(saved,outputFiles:[saved.path]))
+        XCTAssertFalse(session.acceptsDocumentInput(saved,outputFiles:[]))
+        XCTAssertFalse(session.resourcesAreSafe(in:session.outputRoot),"a regular file that this host did not save must not become an Output resource")
+        let htmlResource="sources/\(String(repeating:"b",count:64)).html",imageResource="assets/\(String(repeating:"a",count:64)).png"
+        let allowed=try session.outputResourceFiles(from:["originals":[["relativePath":htmlResource]],"sources":[["relativePath":htmlResource]],"media":[["relativePath":imageResource]]])
+        try FileManager.default.createDirectory(at:session.outputRoot.appendingPathComponent("assets"),withIntermediateDirectories:false)
+        try FileManager.default.createDirectory(at:session.outputRoot.appendingPathComponent("sources"),withIntermediateDirectories:false)
+        try Data(contentsOf:session.syntheticImage).write(to:session.outputRoot.appendingPathComponent(imageResource))
+        try Data("<html></html>".utf8).write(to:session.outputRoot.appendingPathComponent(htmlResource))
+        XCTAssertFalse(session.resourcesAreSafe(in:session.outputRoot,allowedOutputFiles:allowed),"the saved HTML must also be registered by this host")
+        XCTAssertTrue(session.resourcesAreSafe(in:session.outputRoot,allowedOutputFiles:allowed.union([saved.path])))
+        XCTAssertThrowsError(try session.outputResourceFiles(from:["media":[["relativePath":"assets/../private.png"]]]))
+        XCTAssertThrowsError(try session.outputResourceFiles(from:["media":[["relativePath":"assets/\(String(repeating:"c",count:64)).txt"]]]))
+        let linked=session.outputRoot.appendingPathComponent("linked.html")
+        try FileManager.default.createSymbolicLink(at:linked,withDestinationURL:session.syntheticHTML)
+        XCTAssertFalse(session.acceptsDocumentInput(linked,outputFiles:[linked.path]))
+        XCTAssertFalse(session.acceptsOutputTarget(linked,outputFiles:[linked.path]))
+        XCTAssertFalse(session.resourcesAreSafe(in:session.outputRoot,allowedOutputFiles:allowed.union([saved.path,linked.path])))
+        try Data("tampered".utf8).write(to:session.syntheticImage)
+        XCTAssertFalse(session.resourcesAreSafe(in:session.syntheticDocumentsRoot),"the fixed synthetic seed image must not silently change")
+    }
+
+    private func systemAlias(of path:String)->String?{
+        for (privatePrefix,shortPrefix) in [("/private/tmp/","/tmp/"),("/private/var/","/var/")]{
+            if path.hasPrefix(privatePrefix){return shortPrefix+path.dropFirst(privatePrefix.count)}
+            if path.hasPrefix(shortPrefix){return privatePrefix+path.dropFirst(shortPrefix.count)}
+        }
+        return nil
+    }
 }

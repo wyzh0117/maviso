@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {safeJobError} from '../../workers/tasks/src/jobs.ts';
+import {validatePlan} from '../../packages/generation/src/planning.ts';
+import {samplePlan,sampleRequest} from '../fixtures/generation/sample.ts';
 
 const editable='DOC、DOCX、HTML、Markdown 和 TXT';
 const cases=[
@@ -21,4 +23,16 @@ test('safe worker errors retain explicit Maviso import diagnoses without exposin
   assert.doesNotMatch(safe.message,/raw parser|private|input\.docx/);
   assert.match(safe.message,new RegExp(editable));
  }
+});
+
+test('invalid generation plans produce a readable error without leaking plan details',()=>{
+ const plan=samplePlan();(plan as any).privateDetail='/private/response.json SECRET_SENTINEL';
+ let failure:unknown;try{validatePlan(plan,sampleRequest());}catch(error){failure=error;}
+ assert.ok(failure instanceof Error);
+ const safe=safeJobError(failure);
+ assert.equal(safe.code,'invalid_plan');
+ assert.equal(safe.retryable,true,'a user may explicitly retry; the worker must not retry the request automatically');
+ assert.match(safe.message,/页面规划不符合要求/);
+ assert.match(safe.message,/未生成成品/);
+ assert.doesNotMatch(safe.message,/private|response\.json|SECRET_SENTINEL/i);
 });

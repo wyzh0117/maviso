@@ -73,6 +73,12 @@ test('office IPC socket path is fixed to the private cwd and converter gate prec
  const wrapper=await readFile(path.join(root,'runtime/soffice.mjs'),'utf8');assert.match(wrapper,/OSL_SOCKET_PATH:'\.'/);assert.match(wrapper,/cwd:job/);
  const pack=await readFile(path.join(root,'scripts/package-runtime.sh'),'utf8');assert(pack.indexOf('--converter-only')>0);assert(pack.indexOf('--converter-only')<pack.indexOf('bash scripts/runtime-ffmpeg.sh'));
 });
+test('headless Office resolves CJK from fixed system fonts with a private job cache',async()=>{
+ const wrapper=await readFile(path.join(root,'runtime/soffice.mjs'),'utf8');
+ assert.match(wrapper,/<dir>\/System\/Library\/Fonts<\/dir>/);assert.match(wrapper,/<dir>\/System\/Library\/Fonts\/Supplemental<\/dir>/);
+ assert.match(wrapper,/<cachedir prefix="xdg">fontconfig<\/cachedir>/);assert.match(wrapper,/FONTCONFIG_FILE:fontconfig\.config/);assert.match(wrapper,/FONTCONFIG_PATH:fontconfig\.configDir/);assert.match(wrapper,/XDG_CACHE_HOME:fontconfig\.cacheHome/);
+ assert.match(wrapper,/mkdtemp\(path\.join\(canonicalJob,'\.maviso-fontconfig-'\)\)/);assert.match(wrapper,/HOME:job/);assert.match(wrapper,/stat\.uid!==process\.getuid\?\./);assert.match(wrapper,/stat\.mode&0o077/);assert.match(wrapper,/realpath\(directory\)!==directory/);assert.match(wrapper,/await assertPrivateDirectory\(cacheDir\)/);
+});
 test('only job-local Unix bind is admitted; IP and outbound permissions remain absent',async()=>{
  const policy=await readFile(path.join(root,'runtime/soffice.sb'),'utf8');
  assert(policy.includes('(allow network-bind (local unix-socket (subpath (param "JOB"))))'));

@@ -8,6 +8,7 @@ import test from 'node:test';
 
 const projectRoot = path.resolve(import.meta.dirname, '../..');
 const smokeScript = path.join(projectRoot, 'scripts/native-isolated-launch-smoke.sh');
+const shellQuote = value => `'${value.replaceAll("'", "'\\''")}'`;
 
 test('isolated app smoke places its session directly under Foundation temporaryDirectory', { skip: process.platform !== 'darwin' }, async () => {
   const fixtureRoot = await mkdtemp(path.join(tmpdir(), 'maviso-isolated-smoke-script-'));
@@ -18,6 +19,10 @@ test('isolated app smoke places its session directly under Foundation temporaryD
   const executable = path.join(appRoot, 'Contents/MacOS/Maviso');
   const resources = path.join(appRoot, 'Contents/Resources');
   const binDirectory = path.join(fixtureRoot, 'bin');
+  const processPidFile = path.join(fixtureRoot, 'fixture-process.pid');
+  const processRunningFile = path.join(fixtureRoot, 'fixture-process.running');
+  const processQueryLog = path.join(fixtureRoot, 'fixture-ps-queries.log');
+  const processQueryError = path.join(fixtureRoot, 'fixture-ps-error.log');
 
   try {
     await mkdir(path.dirname(scriptCopy), { recursive: true });
@@ -34,11 +39,42 @@ test('isolated app smoke places its session directly under Foundation temporaryD
     await writeFile(path.join(appRoot, 'Contents/Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>app.maviso.Maviso.IsolatedAcceptance.v3.lifecycleSlowWorker</string></dict></plist>\n`);
     await writeFile(path.join(binDirectory, 'codesign'), '#!/bin/sh\nexit 0\n');
     await chmod(path.join(binDirectory, 'codesign'), 0o755);
+    await writeFile(path.join(binDirectory, 'ps'), `#!/bin/bash
+set -euo pipefail
+pid_file=${shellQuote(processPidFile)}
+running_file=${shellQuote(processRunningFile)}
+query_log=${shellQuote(processQueryLog)}
+error_log=${shellQuote(processQueryError)}
+state=running
+if [[ "$#" -ne 4 || "$1" != -o || "$2" != stat= || "$3" != -p || ! "$4" =~ ^[1-9][0-9]*$ ]]; then
+  printf '%s|rejected\\n' "$*" >> "$query_log"
+  printf 'unexpected ps arguments\\n' >> "$error_log"
+  printf 'S\\n'
+  exit 0
+fi
+if [[ -r "$pid_file" ]]; then
+  read -r expected_pid < "$pid_file"
+  if [[ "$4" != "$expected_pid" ]]; then
+    printf '%s|rejected\\n' "$*" >> "$query_log"
+    printf 'ps target was not the fixture child\\n' >> "$error_log"
+    printf 'S\\n'
+    exit 0
+  fi
+  if [[ ! -e "$running_file" ]]; then state=exited; fi
+fi
+printf '%s|%s\\n' "$*" "$state" >> "$query_log"
+if [[ "$state" == running ]]; then printf 'S\\n'; fi
+`);
+    await chmod(path.join(binDirectory, 'ps'), 0o755);
 
-    const expectedTemporaryDirectory = JSON.stringify(systemTemporaryDirectory);
     await writeFile(executable, `#!/bin/bash
 set -euo pipefail
-expected_temp=${expectedTemporaryDirectory}
+expected_temp=${shellQuote(systemTemporaryDirectory)}
+pid_file=${shellQuote(processPidFile)}
+running_file=${shellQuote(processRunningFile)}
+trap 'rm -f "$running_file"' EXIT
+printf '%s\\n' "$$" > "$pid_file"
+: > "$running_file"
 root=''
 mode=''
 while (($#)); do
@@ -79,12 +115,26 @@ printf 'MAVISO_ISOLATED_CLEANUP_COMPLETE\\n'
     await chmod(executable, 0o755);
 
     for (const mode of ['autoclose', 'last-window-close-slow-worker']) {
+      await rm(processPidFile, { force: true });
+      await rm(processRunningFile, { force: true });
+      await rm(processQueryLog, { force: true });
+      await rm(processQueryError, { force: true });
       const result = spawnSync('/bin/bash', [scriptCopy, mode], {
         cwd: scriptRoot,
         encoding: 'utf8',
         env: { ...process.env, PATH: `${binDirectory}:${process.env.PATH}` },
         timeout: 15_000,
       });
+      const queryStates = (await readFile(processQueryLog, 'utf8')).trim().split('\n').map(line => {
+        const match = line.match(/^-o stat= -p ([1-9][0-9]*)\|(running|exited)$/);
+        assert.ok(match, `unexpected fake ps invocation: ${line}`);
+        return { pid: match[1], state: match[2] };
+      });
+      const fixturePid = (await readFile(processPidFile, 'utf8')).trim();
+      assert.ok(queryStates.length > 0, 'the smoke script must poll its launched fixture child');
+      assert.ok(queryStates.every(({ pid }) => pid === fixturePid), 'the smoke script may inspect only its test-owned child');
+      assert.ok(queryStates.some(({ state }) => state === 'exited'), 'the fake process-state fixture must observe child completion');
+      assert.equal(await readFile(processQueryError, 'utf8').catch(() => ''), '', 'the process query fixture rejects unknown targets and arguments');
       const evidenceRoot = path.join(scriptRoot, 'dist/native-acceptance/isolated-app-launch-20261029-v3-lifecycle-slow-worker/smoke-evidence');
       const resultText = await readFile(path.join(evidenceRoot, `app-launch-${mode}-result.txt`), 'utf8');
       const logText = await readFile(path.join(evidenceRoot, `app-launch-${mode}.log`), 'utf8');

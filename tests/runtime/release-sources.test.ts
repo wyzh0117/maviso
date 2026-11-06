@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import path
 const root=path.resolve(import.meta.dirname,'../..');
 test('source addendum pins actual macOS copyleft versions and upstream build source without changing runtime',async()=>{
  const m=JSON.parse(await readFile(path.join(root,'release/runtime-sources.json'),'utf8'));
- assert.equal(m.runtimeSourceFingerprint,'fabadb05d40613b7f6bcca872ffe4124b6146a35ed56971d24ffdcda394b00c0');
+ assert.equal(m.runtimeSourceFingerprint,'c29f21c18a13d1044e7ff5f0ae8e9b6c2bc36f326ce5468c138b58191da92c3b');
  const byId=new Map(m.artifacts.map((a:any)=>[a.id,a]));
  for(const [id,version] of [['mutagen','1.48.1'],['certifi','2026.10.23'],['pyinstaller','6.22.0'],['cpython','3.14.7']])assert.equal((byId.get(id) as any).version,version);
  for(const a of m.artifacts){assert.match(a.filename,/^[A-Za-z0-9][A-Za-z0-9._-]+$/);assert.match(a.sha256,/^[a-f0-9]{64}$/);assert(a.bytes>0);assert.equal(new URL(a.url).protocol,'https:');}

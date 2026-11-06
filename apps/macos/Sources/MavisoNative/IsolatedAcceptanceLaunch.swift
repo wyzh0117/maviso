@@ -4,10 +4,23 @@ import Darwin
 public enum MavisoLaunchMode:Equatable {
     case production
     case isolatedAcceptance(root:URL,autoClose:Bool,closeLastWindow:Bool,slowWorkerShutdown:Bool)
+    case isolatedDocumentAcceptance(root:URL)
 
     public static func parse(arguments:[String])throws->MavisoLaunchMode{
         let values=Array(arguments.dropFirst())
         let rootFlag="--maviso-isolated-acceptance-root",closeFlag="--maviso-isolated-acceptance-autoclose",lastWindowFlag="--maviso-isolated-acceptance-close-last-window",slowWorkerFlag="--maviso-isolated-acceptance-slow-worker-shutdown"
+        let documentRootFlag="--maviso-isolated-document-acceptance-root"
+        let documentRoots=values.indices.filter{values[$0]==documentRootFlag}
+        guard documentRoots.count<=1,documentRoots.isEmpty || !values.contains(where:{$0.hasPrefix("--maviso-isolated-acceptance-") || ($0.hasPrefix("--maviso-isolated-document-acceptance-") && $0 != documentRootFlag)}) else{throw HostError.invalid("文档验收启动参数重复或冲突")}
+        if let index=documentRoots.first{
+            guard index+1<values.count else{throw HostError.invalid("文档验收启动缺少私有临时目录")}
+            let raw=values[index+1],path=URL(fileURLWithPath:raw,isDirectory:true)
+            guard raw.hasPrefix("/"),!raw.contains("\0"),path.standardizedFileURL.path==raw else{throw HostError.invalid("文档验收目录必须是规范的绝对路径")}
+            let extras=values.enumerated().filter{$0.offset != index && $0.offset != index+1}.map(\.element)
+            guard extras.count<=1,extras.allSatisfy({$0.hasPrefix("--maviso-update-health-root=") && $0.dropFirst("--maviso-update-health-root=".count).hasPrefix("/")}) else{throw HostError.invalid("文档验收只接受隔离目录和更新健康标记参数")}
+            return .isolatedDocumentAcceptance(root:path)
+        }
+        guard !values.contains(where:{$0.hasPrefix("--maviso-isolated-document-acceptance-")}) else{throw HostError.invalid("不支持此文档隔离验收启动参数")}
         guard !values.contains(where:{value in value.hasPrefix("--maviso-isolated-acceptance-") && value != rootFlag && value != closeFlag && value != lastWindowFlag && value != slowWorkerFlag}) else{throw HostError.invalid("不支持此隔离验收启动参数")}
         let roots=values.indices.filter{values[$0]==rootFlag},closes=values.indices.filter{values[$0]==closeFlag},lastWindowCloses=values.indices.filter{values[$0]==lastWindowFlag},slowWorkers=values.indices.filter{values[$0]==slowWorkerFlag}
         guard roots.count<=1,closes.count<=1,lastWindowCloses.count<=1,slowWorkers.count<=1,closes.isEmpty || lastWindowCloses.isEmpty,slowWorkers.isEmpty || (closes.isEmpty && lastWindowCloses.count==1) else{throw HostError.invalid("隔离验收启动参数重复或冲突")}
@@ -108,23 +121,32 @@ public final class MemoryModelCredentialStore:ModelCredentialStore {
 }
 
 public final class IsolatedAcceptanceSession {
+    private static let syntheticHTMLData=Data("<!doctype html><html><head><meta charset=\"utf-8\"><title>Maviso 隔离文档验收</title></head><body><h1>本地文档验收</h1><p>这是本次隔离验收生成的合成文档。</p><img src=\"synthetic-image.png\" alt=\"合成图片\"></body></html>".utf8)
+    private static let syntheticImageData=Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAG0lEQVR4nGOQq7jz/9M+r/8wmgGZA6IZCKoAALZHK1EtLf3rAAAAAElFTkSuQmCC")!
     private let token:String
     private let fileManager=FileManager.default
     public let root:URL,applicationRoot:URL,home:URL,temporaryDirectory:URL,workerHome:URL,workerTemporaryDirectory:URL
+    public let acceptsSyntheticDocuments:Bool
+    public let syntheticDocumentsRoot:URL,outputRoot:URL,syntheticHTML:URL,syntheticImage:URL
     private let slowWorkerShutdown:Bool
     private let temporaryParent:URL
     public let credentials=MemoryModelCredentialStore()
     private let ownerMarker:URL,readyMarker:URL
     public private(set) var didClean=false
 
-    private init(root:URL,temporaryParent:URL,token:String,slowWorkerShutdown:Bool){
+    private init(root:URL,temporaryParent:URL,token:String,slowWorkerShutdown:Bool,acceptsSyntheticDocuments:Bool){
         self.root=root;self.temporaryParent=temporaryParent;self.token=token
         self.slowWorkerShutdown=slowWorkerShutdown
+        self.acceptsSyntheticDocuments=acceptsSyntheticDocuments
         applicationRoot=root.appendingPathComponent("ApplicationData",isDirectory:true)
         home=root.appendingPathComponent("Home",isDirectory:true)
         temporaryDirectory=root.appendingPathComponent("Temporary",isDirectory:true)
         workerHome=root.appendingPathComponent("WorkerHome",isDirectory:true)
         workerTemporaryDirectory=root.appendingPathComponent("WorkerTemporary",isDirectory:true)
+        syntheticDocumentsRoot=root.appendingPathComponent("SyntheticDocuments",isDirectory:true)
+        outputRoot=root.appendingPathComponent("Output",isDirectory:true)
+        syntheticHTML=syntheticDocumentsRoot.appendingPathComponent("synthetic-document.html")
+        syntheticImage=syntheticDocumentsRoot.appendingPathComponent("synthetic-image.png")
         ownerMarker=root.appendingPathComponent(".maviso-isolated-owner")
         readyMarker=root.appendingPathComponent(".maviso-isolated-ready")
     }
@@ -132,8 +154,15 @@ public final class IsolatedAcceptanceSession {
     public static func create(at requestedRoot:URL,slowWorkerShutdown:Bool=false)throws->IsolatedAcceptanceSession{
         try create(at:requestedRoot,temporaryDirectory:URL(fileURLWithPath:NSTemporaryDirectory(),isDirectory:true),slowWorkerShutdown:slowWorkerShutdown)
     }
+    public static func createForDocumentAcceptance(at requestedRoot:URL)throws->IsolatedAcceptanceSession{
+        try create(at:requestedRoot,temporaryDirectory:URL(fileURLWithPath:NSTemporaryDirectory(),isDirectory:true),acceptsSyntheticDocuments:true)
+    }
 
     static func create(at requestedRoot:URL,temporaryDirectory:URL,slowWorkerShutdown:Bool=false)throws->IsolatedAcceptanceSession{
+        try create(at:requestedRoot,temporaryDirectory:temporaryDirectory,slowWorkerShutdown:slowWorkerShutdown,acceptsSyntheticDocuments:false)
+    }
+
+    static func create(at requestedRoot:URL,temporaryDirectory:URL,slowWorkerShutdown:Bool=false,acceptsSyntheticDocuments:Bool)throws->IsolatedAcceptanceSession{
         let fm=FileManager.default,rawRoot=requestedRoot.standardizedFileURL
         let canonicalTemp=temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL
         let parent=rawRoot.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
@@ -143,11 +172,15 @@ public final class IsolatedAcceptanceSession {
         let prefix="Maviso-Isolated-Acceptance-",name=rawRoot.lastPathComponent
         guard name.hasPrefix(prefix),UUID(uuidString:String(name.dropFirst(prefix.count))) != nil else{throw HostError.denied("隔离验收目录名必须含有专用前缀和随机标识")}
         guard !fm.fileExists(atPath:rawRoot.path),(try? fm.destinationOfSymbolicLink(atPath:rawRoot.path))==nil else{throw HostError.denied("隔离验收拒绝已存在的目录或符号链接")}
-        let session=IsolatedAcceptanceSession(root:canonicalRoot,temporaryParent:canonicalTemp,token:UUID().uuidString.lowercased(),slowWorkerShutdown:slowWorkerShutdown)
+        let session=IsolatedAcceptanceSession(root:canonicalRoot,temporaryParent:canonicalTemp,token:UUID().uuidString.lowercased(),slowWorkerShutdown:slowWorkerShutdown,acceptsSyntheticDocuments:acceptsSyntheticDocuments)
         try fm.createDirectory(at:canonicalRoot,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
         do{
             for directory in [session.applicationRoot,session.home,session.temporaryDirectory,session.workerHome,session.workerTemporaryDirectory]{
                 try fm.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+            }
+            if acceptsSyntheticDocuments{
+                for directory in [session.syntheticDocumentsRoot,session.outputRoot]{try fm.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])}
+                for (url,data) in [(session.syntheticHTML,Self.syntheticHTMLData),(session.syntheticImage,Self.syntheticImageData)]{try data.write(to:url,options:.atomic);try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)}
             }
             try Data(session.token.utf8).write(to:session.ownerMarker,options:.atomic)
             try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:session.ownerMarker.path)
@@ -161,6 +194,94 @@ public final class IsolatedAcceptanceSession {
         return value
     }
     public var processEnvironment:[String:String]{["HOME":home.path,"CFFIXED_USER_HOME":home.path,"TMPDIR":temporaryDirectory.path]}
+    public func acceptsDocumentInput(_ url:URL,outputFiles:Set<String>)->Bool{
+        canonicalDocumentInput(url,outputFiles:outputFiles) != nil
+    }
+    public func canonicalDocumentInput(_ url:URL,outputFiles:Set<String>)->URL?{
+        guard acceptsSyntheticDocuments,let canonical=Self.canonicalRegularFile(url) else{return nil}
+        if canonical.path==syntheticHTML.path{return canonical}
+        return canonical.deletingLastPathComponent().path==outputRoot.path && canonical.pathExtension.lowercased()=="html" && outputFiles.contains(canonical.path) ? canonical:nil
+    }
+    public func canonicalImageInput(_ url:URL)->URL?{
+        guard acceptsSyntheticDocuments,let canonical=Self.canonicalRegularFile(url),canonical.path==syntheticImage.path else{return nil}
+        return canonical
+    }
+    public func acceptsImageInput(_ url:URL)->Bool{canonicalImageInput(url) != nil}
+    public func acceptsOutputTarget(_ url:URL,outputFiles:Set<String>)->Bool{
+        canonicalOutputTarget(url,outputFiles:outputFiles) != nil
+    }
+    public func canonicalOutputTarget(_ url:URL,outputFiles:Set<String>)->URL?{
+        guard acceptsSyntheticDocuments,url.isFileURL,url.pathExtension.lowercased()=="html",
+              Self.systemAliasPath(url.path,canonical:url.standardizedFileURL.path),
+              Self.systemAliasPath(url.deletingLastPathComponent().path,canonical:outputRoot.path),
+              outputRoot.resolvingSymlinksInPath().standardizedFileURL.path==outputRoot.path else{return nil}
+        let canonical=outputRoot.appendingPathComponent(url.lastPathComponent)
+        var info=stat()
+        if lstat(url.path,&info)==0{
+            guard info.st_mode & mode_t(S_IFMT)==mode_t(S_IFREG),outputFiles.contains(canonical.path),Self.canonicalRegularFile(url)?.path==canonical.path else{return nil}
+        }else{
+            guard errno==ENOENT else{return nil}
+        }
+        return canonical
+    }
+    public func outputResourceFiles(from snapshot:[String:Any])throws->Set<String>{
+        guard acceptsSyntheticDocuments else{throw HostError.denied("文档隔离验收资源授权不可用")}
+        var paths=Set<String>()
+        func include(_ value:Any?)throws{
+            guard let value,!(value is NSNull) else{return}
+            guard let relative=value as? String,!relative.contains("\\"),!relative.contains("\0") else{throw HostError.denied("隔离验收资源路径无效")}
+            let parts=relative.split(separator:"/",omittingEmptySubsequences:false)
+            guard parts.count==2,parts[1].range(of:#"^[a-f0-9]{64}\.(html|png)$"#,options:.regularExpression) != nil,
+                  (parts[0]=="sources" && parts[1].hasSuffix(".html") || parts[0]=="assets" && parts[1].hasSuffix(".png")) else{throw HostError.denied("隔离验收只允许本次合成 HTML 与 PNG 资源")}
+            paths.insert(outputRoot.appendingPathComponent(relative).path)
+        }
+        for key in ["originals","sources"]{
+            if let items=snapshot[key] as? [[String:Any]]{for item in items{try include(item["relativePath"])}}
+            else if let value=snapshot[key],!(value is NSNull){throw HostError.denied("隔离验收资源清单无效")}
+        }
+        if let items=snapshot["media"] as? [[String:Any]]{for item in items{try include(item["relativePath"]);try include(item["posterPath"])}}
+        else if let value=snapshot["media"],!(value is NSNull){throw HostError.denied("隔离验收媒体清单无效")}
+        return paths
+    }
+    public func resourcesAreSafe(in directory:URL,allowedOutputFiles:Set<String>=[])->Bool{
+        guard acceptsSyntheticDocuments,[syntheticDocumentsRoot.path,outputRoot.path].contains(directory.path),
+              directory.resolvingSymlinksInPath().standardizedFileURL.path==directory.path,
+              (try? directory.resourceValues(forKeys:[.isDirectoryKey]).isDirectory)==true else{return false}
+        if directory.path==syntheticDocumentsRoot.path{
+            guard let items=try? FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:[.isSymbolicLinkKey,.isRegularFileKey],options:[]),Set(items.map(\.lastPathComponent))==Set([syntheticHTML.lastPathComponent,syntheticImage.lastPathComponent]) else{return false}
+            guard (try? Data(contentsOf:syntheticHTML))==Self.syntheticHTMLData,(try? Data(contentsOf:syntheticImage))==Self.syntheticImageData else{return false}
+        }
+        var pending=[directory],visited=0
+        while let current=pending.popLast(){
+            guard let items=try? FileManager.default.contentsOfDirectory(at:current,includingPropertiesForKeys:[.isDirectoryKey,.isSymbolicLinkKey,.isRegularFileKey],options:[]) else{return false}
+            for item in items{
+                let expected=current.appendingPathComponent(item.lastPathComponent).standardizedFileURL.path
+                visited+=1;guard visited<=10_000,item.resolvingSymlinksInPath().standardizedFileURL.path==expected,
+                    let values=try? item.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey,.isRegularFileKey]),values.isSymbolicLink != true else{return false}
+                if values.isDirectory==true{
+                    guard directory.path==syntheticDocumentsRoot.path || allowedOutputFiles.contains(where:{$0.hasPrefix(expected+"/")}) else{return false}
+                    pending.append(item)
+                }else if values.isRegularFile==true{
+                    guard directory.path==syntheticDocumentsRoot.path || allowedOutputFiles.contains(expected) else{return false}
+                }else{return false}
+            }
+        }
+        return true
+    }
+    private static func canonicalRegularFile(_ url:URL)->URL?{
+        let canonicalPath=url.standardizedFileURL.path
+        guard url.isFileURL,systemAliasPath(url.path,canonical:canonicalPath),url.resolvingSymlinksInPath().standardizedFileURL.path==canonicalPath else{return nil}
+        var info=stat();guard lstat(url.path,&info)==0,info.st_mode & mode_t(S_IFMT)==mode_t(S_IFREG) else{return nil}
+        return URL(fileURLWithPath:canonicalPath)
+    }
+    private static func systemAliasPath(_ path:String,canonical:String)->Bool{
+        if path==canonical{return true}
+        for (privatePrefix,shortPrefix) in [("/private/tmp/","/tmp/"),("/private/var/","/var/")]{
+            if canonical.hasPrefix(privatePrefix),path==shortPrefix+canonical.dropFirst(privatePrefix.count){return true}
+            if canonical.hasPrefix(shortPrefix),path==privatePrefix+canonical.dropFirst(shortPrefix.count){return true}
+        }
+        return false
+    }
     public var ownerMarkerExists:Bool{
         guard let attributes=try? fileManager.attributesOfItem(atPath:ownerMarker.path),attributes[.type] as? FileAttributeType == .typeRegular,
               let data=try? Data(contentsOf:ownerMarker),let text=String(data:data,encoding:.utf8) else{return false}

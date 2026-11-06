@@ -1,0 +1,38 @@
+import {readFile,writeFile,lstat,open} from 'node:fs/promises';
+import {constants} from 'node:fs';
+import {createHash,createPrivateKey,createPublicKey,sign} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {basename,dirname,join,relative,resolve} from 'node:path';
+import {homedir} from 'node:os';
+
+const [archiveArg,appArg,outputArg]=process.argv.slice(2);
+if(!archiveArg||!appArg||!outputArg)throw new Error('Usage: node scripts/sign-update.mjs <app-zip> <Maviso.app> <output-manifest.json>');
+const archive=resolve(archiveArg),app=resolve(appArg),output=resolve(outputArg);
+if(basename(output)!=='Maviso-update.json'||dirname(output)!==dirname(archive))throw new Error('The signed manifest must be named Maviso-update.json beside its archive.');
+const privatePath=join(homedir(),'Library','Application Support','Maviso Release Signing','update-ed25519-private.pem');
+const privateDirectory=await lstat(dirname(privatePath));
+const privateStat=await lstat(privatePath);
+if(!privateDirectory.isDirectory()||privateDirectory.isSymbolicLink()||privateDirectory.uid!==process.getuid?.()||(privateDirectory.mode&0o077)!==0||!privateStat.isFile()||privateStat.isSymbolicLink()||privateStat.uid!==process.getuid?.()||process.platform==='darwin'&&(privateStat.mode&0o077)!==0)throw new Error('Update signing key must be in a private user directory and be a regular user-private file with mode 0600.');
+const privateKey=createPrivateKey(await readFile(privatePath));
+const publicKey=createPublicKey(privateKey).export({format:'der',type:'spki'}).subarray(-32);
+const keyID=createHash('sha256').update(publicKey).digest('hex').slice(0,16);
+const trust=await readFile(new URL('../apps/macos/Sources/MavisoNative/UpdateTrust.swift',import.meta.url),'utf8');
+if(!trust.includes(`keyID="${keyID}"`)||!trust.includes(`publicKeyBase64="${publicKey.toString('base64')}"`))throw new Error('Signing key does not match the client trust anchor.');
+const info=JSON.parse(execFileSync('/usr/bin/plutil',['-convert','json','-o','-',join(app,'Contents','Info.plist')],{encoding:'utf8'}));
+if(info.CFBundleIdentifier!=='app.maviso.Maviso'||info.CFBundleExecutable!=='Maviso'||!/^\d+\.\d+\.\d+$/.test(info.CFBundleShortVersionString)||!/^[1-9]\d*$/.test(info.CFBundleVersion))throw new Error('Only a versioned Maviso product app can be signed for update.');
+execFileSync('/usr/bin/codesign',['--verify','--deep','--strict',app],{stdio:'ignore'});
+const repo=resolve(import.meta.dirname,'..'),archiveRelative=relative(repo,archive);
+if(archiveRelative.startsWith('../')||!archiveRelative.startsWith('dist/'))throw new Error('Update ZIP must be a named staged artifact under dist/.');
+const preflight=JSON.parse(execFileSync(process.execPath,[join(repo,'scripts/local-release-attestation.mjs'),'--inspect-archive',archiveRelative],{encoding:'utf8',stdio:['ignore','pipe','pipe']}));
+if(preflight.archivePreflight!==true||preflight.strictSignature!==true||preflight.bundleIdentifier!==info.CFBundleIdentifier||preflight.executable!==info.CFBundleExecutable||preflight.version!==info.CFBundleShortVersionString||String(preflight.build)!==String(info.CFBundleVersion)||preflight.proofOnly===true)throw new Error('Update ZIP safety inspection or app identity does not match the signed bundle.');
+const archiveHandle=await open(archive,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
+const archiveStat=await archiveHandle.stat();
+if(!archiveStat.isFile()||archiveStat.size<1||archiveStat.size>2_000_000_000)throw new Error('Update archive must be a regular file no larger than 2 GB.');
+const hash=createHash('sha256');try{for await(const chunk of archiveHandle.createReadStream({autoClose:false}))hash.update(chunk)}finally{await archiveHandle.close()}
+const sha256=hash.digest('hex');
+if(preflight.archiveSha256!==sha256)throw new Error('Update ZIP changed after the safety preflight.');
+const fields={schemaVersion:1,keyID,bundleIdentifier:info.CFBundleIdentifier,version:info.CFBundleShortVersionString,build:info.CFBundleVersion,executable:info.CFBundleExecutable,assetName:basename(archive),archiveSHA256:sha256};
+const payload=`MAVISO-UPDATE\n1\n${fields.keyID}\n${fields.bundleIdentifier}\n${fields.version}\n${fields.build}\n${fields.executable}\n${fields.assetName}\n${fields.archiveSHA256}\n`;
+const manifest={...fields,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')};
+await writeFile(output,JSON.stringify(manifest,null,2)+'\n',{flag:'wx',mode:0o644});
+process.stdout.write(`Signed update manifest: ${output}\nArchive SHA-256: ${sha256}\nKey ID: ${keyID}\n`);

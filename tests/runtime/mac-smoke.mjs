@@ -1,16 +1,16 @@
 // All document execution, including synthetic macro controls, stays in the production sandbox.
 import assert from 'node:assert/strict';import path from 'node:path';import {pathToFileURL} from 'node:url';
-import {mkdtemp,mkdir,writeFile,readFile,copyFile,rm,stat,realpath,readdir} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,copyFile,rm,stat,realpath} from 'node:fs/promises';
 import { describeProcessResult } from './process-result.ts';
-import { compactSandboxDenials, safeCrashFields } from './diagnostics.ts';
 import { proveSyntheticMacroActivation } from './macro-control.ts';
-import {spawnSync} from 'node:child_process';import net from 'node:net';import {tmpdir,homedir} from 'node:os';
+import {spawnSync} from 'node:child_process';import net from 'node:net';import {tmpdir,homedir} from 'node:os';import {randomUUID} from 'node:crypto';
 if(process.platform!=='darwin'||process.arch!=='arm64')throw new Error('Mac runtime smoke requires real macOS arm64');
 const runtime=await realpath(process.argv[2]),repo=path.resolve(import.meta.dirname,'../..');
 if(process.argv[3]&&process.argv[3]!=='--converter-only')throw new Error('Unknown smoke mode');
 const converterOnly=process.argv[3]==='--converter-only';
-const started=Date.now();
-const base=await realpath(await mkdtemp(path.join(tmpdir(),'maviso-runtime-smoke-')));const evidence={architecture:process.arch,platform:process.platform,checks:{}};
+const productionInputFingerprint=(await readFile(path.join(runtime,'evidence/packaging-source.sha256'),'utf8')).trim();
+if(!/^[a-f0-9]{64}$/.test(productionInputFingerprint))throw new Error('Runtime production-input fingerprint is invalid');
+const base=await realpath(await mkdtemp(path.join(tmpdir(),'maviso-runtime-smoke-')));const evidence={architecture:process.arch,platform:process.platform,productionInputFingerprint,checks:{}};
 const server=net.createServer(s=>s.end());await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const port=server.address().port;
 function run(bin,args,options={}){const r=spawnSync(bin,args,{encoding:'utf8',timeout:100_000,maxBuffer:4_000_000,env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:base,TMPDIR:base,LANG:'en_US.UTF-8'},...options});if(r.error||r.status!==0){evidence.failedProcess={executable:path.basename(bin),...describeProcessResult(r)};throw new Error(`${path.basename(bin)} failed: ${JSON.stringify(evidence.failedProcess)}`);}return r.stdout;}
 async function job(kind='import'){const d=await mkdtemp(path.join(base,`.maviso-${kind}-`));for(const sub of ['profile/user','converted','preview'])await mkdir(path.join(d,sub),{recursive:true,mode:0o700});return d;}
@@ -36,16 +36,21 @@ try{
  const unixRestricted=JSON.parse(sandbox(d,unixProbe,['denied'],probeOffice));assert(unixRestricted.jobUnixBindAllowed&&!unixRestricted.outsideUnixBindAllowed&&!unixRestricted.tcpBindAllowed);
  evidence.checks.unixBind={positive:unixPositive,restricted:unixRestricted};
  // Real Keychain API positive/negative control; a missing bootstrap name is not evidence.
- const keychainProbe=path.join(probeOffice,'maviso-keychain-probe'),service=`com.maviso.runtime-smoke.${path.basename(base)}`;
+ const keychainProbe=path.join(probeOffice,'maviso-keychain-probe'),service=`com.maviso.runtime-smoke.${randomUUID()}`;
  run('/usr/bin/xcrun',['clang','-O2',path.join(import.meta.dirname,'keychain-probe.c'),'-framework','Security','-framework','CoreFoundation','-o',keychainProbe]);
  const keychainOptions={timeout:10000,env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:homedir(),TMPDIR:d,LANG:'en_US.UTF-8'}};
+ let keychainCreated=false;
  try{
-  const created=JSON.parse(run(keychainProbe,['create',service],keychainOptions));assert.equal(created.status,0);
+  const created=JSON.parse(run(keychainProbe,['create',service],keychainOptions));assert.equal(created.status,0);keychainCreated=true;
   const positive=JSON.parse(run(keychainProbe,['read',service],keychainOptions));assert.equal(positive.status,0);assert(positive.syntheticValueMatches);
   const blocked=JSON.parse(sandbox(d,keychainProbe,['read',service],probeOffice,keychainOptions));assert.notEqual(blocked.status,0);assert(!blocked.syntheticValueMatches);
   evidence.checks.syntheticKeychain={positive,blocked};
  }finally{
-  const deleted=JSON.parse(run(keychainProbe,['delete',service],keychainOptions));assert([0,-25300].includes(deleted.status));evidence.checks.syntheticKeychainCleanup=deleted.status;
+  if(keychainCreated){
+   const deleted=JSON.parse(run(keychainProbe,['delete',service],keychainOptions));assert.equal(deleted.status,0);
+   const absent=JSON.parse(run(keychainProbe,['read',service],keychainOptions));assert.equal(absent.status,-25300);assert.equal(absent.syntheticValueMatches,false);
+   evidence.checks.syntheticKeychainCleanup={deleteStatus:deleted.status,absentReadStatus:absent.status};
+  }
  }
  await copyFile(path.join(repo,'tests/fixtures/documents/complex.doc'),path.join(d,'input.doc'));
  const version=run(path.join(runtime,'bin/soffice'),[...flags(d),'--version'],{cwd:d});assert.match(version,/LibreOffice 26\.8\.1/);evidence.checks.libreofficeVersion=version.trim();
@@ -89,19 +94,7 @@ try{
  evidence.status=converterOnly?'converter-passed':'passed';
 }catch(error){
  evidence.status='failed';evidence.error=String(error.stack||error);
- // Separate process messages from denial floods; wrapper pid is not the office child pid.
- const readLog=predicate=>spawnSync('/usr/bin/log',['show','--last','2m','--style','compact','--predicate',predicate],{encoding:'utf8',timeout:10000,maxBuffer:4_000_000,env:{PATH:'/usr/bin:/bin',HOME:base,TMPDIR:base,LANG:'C'}});
- const converterLog=readLog('process == "soffice"');
- const denials=readLog('eventMessage CONTAINS "soffice(" OR eventMessage CONTAINS "maviso-runtime-probe"');
- await writeFile(path.join(runtime,'evidence/sandbox-failure.log'),JSON.stringify(describeProcessResult(converterLog),null,2)+'\n'+compactSandboxDenials(denials.stdout??''));
- evidence.crashes=[];
- await new Promise(resolve=>setTimeout(resolve,1500));
- const crashDir=path.join(homedir(),'Library/Logs/DiagnosticReports');
- for(const name of await readdir(crashDir).catch(()=>[])){
-  if(!name.startsWith('soffice-')||!name.endsWith('.ips'))continue;
-  const file=path.join(crashDir,name);if((await stat(file)).mtimeMs<started)continue;
-  try{const text=await readFile(file,'utf8');evidence.crashes.push(safeCrashFields(JSON.parse(text.slice(text.indexOf('\n')+1))));}catch(error){evidence.crashes.push({parseError:String(error.message)});}
- }
+ evidence.failureDiagnostics='restricted: no system log query or user DiagnosticReports scan was performed';
  throw error;
 }
 finally{await writeFile(path.join(runtime,'evidence',converterOnly?'converter-smoke.json':'mac-smoke.json'),JSON.stringify(evidence,null,2)+'\n');server.close();await rm(base,{recursive:true,force:true});}

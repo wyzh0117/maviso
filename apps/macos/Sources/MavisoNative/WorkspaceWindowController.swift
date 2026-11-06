@@ -28,17 +28,23 @@ struct NativeThemeBootstrap {
 }
 
 public final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+    static func permitsBrowserRequest(_ method:String,documentAcceptance:Bool)->Bool{
+        !documentAcceptance || !["browser.navigate","browser.back","browser.forward","browser.reload","browser.quoteSelection"].contains(method)
+    }
     public let workspace:WKWebView
     public var browser:BrowserHost { browsers[activeTabID]! }
     private var browsers:[String:BrowserHost]=[:]
     private var activeTabID="proof"
     private let productMode:Bool
+    private let documentAcceptance:Bool
     private let services:NativeHostServices?
     private let serviceError:String?
     private let mediaHandler:DocumentMediaHandler?
     private let themePreferences:any ThemePreferenceStore
     public var onAcceptanceReady:(()->Void)?
+    public var onUpdateHealthReady:(()->Void)?
     private var acceptanceReadyDelivered=false
+    private var updateHealthDelivered=false
     private var inFlight=Set<String>()
     private let closeCoordinator=NativeCloseCoordinator()
     private var closureAuthorized=false
@@ -63,7 +69,7 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
             else if let acceptanceSession{service=try NativeHostServices(acceptanceSession:acceptanceSession,resourceRoot:serviceResources ?? Bundle.main.resourceURL!)}
             else{service=try NativeHostServices(applicationRoot:applicationRoot,resourceRoot:serviceResources)}
         }catch{failure=error.localizedDescription}}
-        services=service;serviceError=failure;self.themePreferences=themePreferences
+        services=service;serviceError=failure;documentAcceptance=acceptanceSession?.acceptsSyntheticDocuments==true;self.themePreferences=themePreferences
         mediaHandler=service.map{DocumentMediaHandler(registry:$0.assets)}
         let config=WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -72,7 +78,7 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         if let mediaHandler{config.setURLSchemeHandler(mediaHandler,forURLScheme:"maviso-file")}
         config.preferences.javaScriptCanOpenWindowsAutomatically=false
         workspace=WKWebView(frame:.zero,configuration:config)
-        browsers["proof"]=BrowserHost(configuration:browserConfiguration)
+        browsers["proof"]=BrowserHost(configuration:browserConfiguration,allowsNetworkNavigation:acceptanceSession?.acceptsSyntheticDocuments != true)
         let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1440,height:900),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         super.init(window:window)
         window.title="满视 Maviso"
@@ -158,6 +164,7 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
                 do{let initialized=try await services.initialize();result["recovery"]=initialized["recovery"] ?? [];result["taskLauncher"]=services.allowsTaskLaunch;acceptanceWorkerReady=true}
                 catch{result["serviceError"]=error.localizedDescription;result["recovery"]=[];if onAcceptanceReady != nil{fputs("MAVISO_ISOLATED_WORKER_START_FAILED\n",stderr);fflush(stderr)}}
             }
+            if acceptanceWorkerReady && !updateHealthDelivered,let onUpdateHealthReady{updateHealthDelivered=true;onUpdateHealthReady()}
             if acceptanceWorkerReady && !acceptanceReadyDelivered,let onAcceptanceReady{acceptanceReadyDelivered=true;onAcceptanceReady()}
             return result
         case "host.recoveryDismissedRefs.add":
@@ -196,12 +203,15 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
             guard let x=request.params["x"] as? Double,let y=request.params["y"] as? Double,let width=request.params["width"] as? Double,let height=request.params["height"] as? Double,let visible=request.params["visible"] as? Bool else {throw HostError.invalid("Invalid browser frame")}
             browserRect=try BrowserRect(x:x,y:y,width:width,height:height);browserVisible=visible;applyBrowserRect();return ["applied":true]
         case "browser.navigate":
+            guard Self.permitsBrowserRequest(request.method,documentAcceptance:documentAcceptance) else{throw HostError.denied("文档隔离验收已关闭网页导航和网络访问")}
             guard let text=request.params["url"] as? String,let url=URL(string:text) else{throw HostError.invalid("Invalid URL")}
             try tab(tabID(request.params),create:true).navigate(url);return ["loading":true]
         case "browser.back","browser.forward","browser.reload":
+            guard Self.permitsBrowserRequest(request.method,documentAcceptance:documentAcceptance) else{throw HostError.denied("文档隔离验收已关闭网页导航和网络访问")}
             let target=try tab(tabID(request.params));target.clearSelection()
             if request.method=="browser.back"{target.webView.goBack()}else if request.method=="browser.forward"{target.webView.goForward()}else{try target.reload()};return [:] as [String:Any]
         case "browser.quoteSelection":
+            guard Self.permitsBrowserRequest(request.method,documentAcceptance:documentAcceptance) else{throw HostError.denied("文档隔离验收已关闭网页导航和网络访问")}
             guard try tabID(request.params)==activeTabID else{throw HostError.denied("只能引用当前网页选区")};return try browser.quoteSelection()
         default:
             guard let services else{throw HostError.unavailable(serviceError ?? "架构验证包未包含完整文档与任务服务，请使用完整应用包")}
@@ -214,7 +224,7 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
     private func tab(_ id:String,create:Bool=false)throws->BrowserHost{
         if let browser=browsers[id]{return browser}
         guard create,browsers.count<33 else{throw HostError.invalid("网页标签不存在，或已达到 32 个标签上限")}
-        let browser=BrowserHost();browsers[id]=browser;configureBrowser(browser,id:id)
+        let browser=BrowserHost(allowsNetworkNavigation:!documentAcceptance);browsers[id]=browser;configureBrowser(browser,id:id)
         browser.webView.isHidden=true;root.addSubview(browser.webView,positioned:.below,relativeTo:quoteButton);return browser
     }
     private func configureBrowser(_ browser:BrowserHost,id:String){

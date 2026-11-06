@@ -26,6 +26,17 @@ final class BrowserNavigationTests:XCTestCase{
         XCTAssertFalse(state.fail(NSError(domain:NSURLErrorDomain,code:NSURLErrorCancelled,userInfo:[NSURLErrorFailingURLErrorKey:old]),committed:old))
         XCTAssertEqual(state.displayURL(committed:old),attempt);XCTAssertNil(state.retryURL)
     }
+    func testDocumentAcceptanceBlocksNetworkBrowserActions()async throws{
+        try await MainActor.run{
+            for method in ["browser.navigate","browser.back","browser.forward","browser.reload","browser.quoteSelection"]{
+                XCTAssertFalse(WorkspaceWindowController.permitsBrowserRequest(method,documentAcceptance:true))
+                XCTAssertTrue(WorkspaceWindowController.permitsBrowserRequest(method,documentAcceptance:false))
+            }
+            let browser=BrowserHost(allowsNetworkNavigation:false)
+            XCTAssertThrowsError(try browser.navigate(URL(string:"https://example.invalid")!))
+            XCTAssertEqual(browser.blockedNavigationCount,1)
+        }
+    }
     func testTabReactivationRepublishesFailedDisplayURLNotCommittedURL()async throws{
         try await MainActor.run{
             let host=BrowserHost();var events:[[String:Any]]=[]

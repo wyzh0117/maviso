@@ -25,6 +25,26 @@ final class HostServicesTests:XCTestCase {
         XCTAssertTrue(session.cleanup(workerStopped:true))
     }
 
+    @MainActor func testDocumentAcceptanceKeepsTaskModelAndOtherFileOperationsClosed()async throws{
+        let parent=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-document-host-\(UUID())",isDirectory:true)
+        try FileManager.default.createDirectory(at:parent,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        defer{try? FileManager.default.removeItem(at:parent)}
+        let root=parent.appendingPathComponent("Maviso-Isolated-Acceptance-\(UUID())",isDirectory:true)
+        let session=try IsolatedAcceptanceSession.create(at:root,temporaryDirectory:parent,acceptsSyntheticDocuments:true)
+        let host=try NativeHostServices(acceptanceSession:session,resourceRoot:root.appendingPathComponent("Resources"))
+        XCTAssertFalse(host.usesPersistentCredentials)
+        XCTAssertFalse(host.allowsTaskLaunch)
+        XCTAssertTrue(host.allowsDocumentAccess)
+        for method in ["document.open","document.save","document.checkpoint","media.import"]{XCTAssertTrue(NativeHostServices.permitsIsolatedAcceptanceMethod(method,documents:true))}
+        for method in ["models.discoverDraft","models.save","models.credential","tasks.start","tasks.get","tasks.cancel","document.new","document.recover","files.chooseDirectory","files.open","files.openResource","files.preview","outputs.save"]{
+            XCTAssertFalse(NativeHostServices.permitsIsolatedAcceptanceMethod(method,documents:true),"\(method) must remain unavailable")
+            do{_=try await host.handle(method,params:[:]);XCTFail("\(method) must be denied before worker initialization")}catch{}
+        }
+        XCTAssertTrue(NativeHostServices.permitsIsolatedAcceptanceMethod("models.list",documents:true))
+        XCTAssertFalse(host.worker.isRunning)
+        XCTAssertTrue(session.cleanup(workerStopped:true))
+    }
+
     @MainActor func testMissingRuntimeFailsClosedAndUnapprovedPathsCannotBecomeGrants()async throws{
         let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer{try? FileManager.default.removeItem(at:root)}

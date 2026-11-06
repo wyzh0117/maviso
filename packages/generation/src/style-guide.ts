@@ -29,10 +29,10 @@ export function styleGuide(request:GenerationRequest,plan:GenerationPlan,pages:P
 - 应用 Light / Dark 不改变这些成品参数。
 
 ## 字体
-- 中文／西文：${d.font}。替代：Noto Sans CJK SC、PingFang SC、Arial（替换须重新渲染核对，西文字体可能不覆盖中文）。
+- 中文／西文：${d.font}。替代字体须先确认已安装并覆盖中文，替换后重新渲染核对。
 - 标题 ${d.titleSize} pt / bold；正文 ${d.bodySize} pt / regular；块内标题 ${d.bodySize+2} pt / bold；表格 ${d.tableSize} pt；图注 ${d.captionSize} pt；来源 ${d.footerSize} pt。
 - 文本行距 1.35 倍，正文框内边距 0；表格单元格内边距 0.07 英寸。
-- ZIP 实际字体：${inspection.fontFaces.join('、')}。文本运行实际字号：${inspection.fontSizes.join('、')} pt。
+- ZIP 实际字体：${inspection.fontFaces.join('、')}；东亚文字运行实际字体：${inspection.eastAsianFontFaces.join('、')}。文本运行实际字号：${inspection.fontSizes.join('、')} pt。
 - 字体未嵌入；接收电脑需要安装相同字体，缺字／替换仍需实际 PowerPoint 验证。
 
 ## 网格与间距

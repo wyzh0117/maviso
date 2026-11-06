@@ -10,8 +10,10 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     public private(set) var blockedNavigationCount=0
     private var navigationState=BrowserNavigationState()
     private var generation=0
+    private let allowsNetworkNavigation:Bool
     private var urlObservation:NSKeyValueObservation?
-    public init(configuration: WKWebViewConfiguration = WKWebViewConfiguration()) {
+    public init(configuration: WKWebViewConfiguration = WKWebViewConfiguration(),allowsNetworkNavigation:Bool=true) {
+        self.allowsNetworkNavigation=allowsNetworkNavigation
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically=false
         webView=WKWebView(frame:.zero,configuration:configuration)
@@ -24,7 +26,7 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         webView.setAccessibilityLabel("独立网页浏览器，无本机权限")
     }
     public func navigate(_ url:URL) throws {
-        guard BridgePolicy.permitsBrowserURL(url) else { blockedNavigationCount += 1; throw HostError.denied("仅允许 HTTP 或 HTTPS 网页；本地和应用地址已阻止") }
+        guard allowsNetworkNavigation,BridgePolicy.permitsBrowserURL(url) else { blockedNavigationCount += 1; throw HostError.denied("此验收模式已关闭网页导航和网络访问") }
         navigationState.request(url);clearSelection(); webView.load(URLRequest(url:url))
     }
     public func reload() throws {
@@ -54,7 +56,7 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         selection=safe;onSelection?(safe)
     }
     public func webView(_ webView:WKWebView,decidePolicyFor navigationAction:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void) {
-        guard let url=navigationAction.request.url,BridgePolicy.permitsBrowserURL(url) else {
+        guard allowsNetworkNavigation,let url=navigationAction.request.url,BridgePolicy.permitsBrowserURL(url) else {
             blockedNavigationCount += 1
             onEvent?("browser.blocked",["message":"网页请求了未获授权的地址类型"])
             decisionHandler(.cancel);return

@@ -14,8 +14,11 @@ import Darwin
     private let credentialStorageDescription:String,credentialSaveAction:String
     private let acceptancePolicy:[String:Any]?
     private let isolatedAcceptance:Bool,utilityEnvironment:[String:String]?
+    private let documentAcceptanceSession:IsolatedAcceptanceSession?
+    private var acceptedOutputFiles=Set<String>()
+    private var acceptedOutputResources=Set<String>()
     public var allowsTaskLaunch:Bool{!isolatedAcceptance}
-    public var allowsDocumentAccess:Bool{!isolatedAcceptance}
+    public var allowsDocumentAccess:Bool{!isolatedAcceptance || documentAcceptanceSession != nil}
     private let previewLeases=PreviewLeaseRegistry()
     private let previewCleanupJournal:PreviewCleanupJournal
     private var acceptanceWorkerLaunched=false,acceptanceWorkerStopped=false
@@ -27,6 +30,9 @@ import Darwin
     private var activeModelDrafts:[String:String]=[:]
     private var cancelledModelDrafts:[String:Date]=[:]
     private var panelBusy=false
+    static func permitsIsolatedAcceptanceMethod(_ method:String,documents:Bool)->Bool{
+        documents ? ["models.list","document.open","document.save","document.checkpoint","media.import"].contains(method):method=="models.list"
+    }
     public var runtimeAvailable:Bool{
         FileManager.default.isExecutableFile(atPath:resources.appendingPathComponent("Runtime/node/bin/node").path) && FileManager.default.fileExists(atPath:resources.appendingPathComponent("Worker/worker.cjs").path)
     }
@@ -39,10 +45,10 @@ import Darwin
         try self.init(applicationRoot:applicationRoot,resourceRoot:resourceRoot,internalCredentialStore:credentialStore,credentialStorageDescription:credentialStorageDescription,credentialSaveAction:credentialSaveAction,acceptancePolicy:acceptancePolicy,workerEnvironment:workerEnvironment,utilityEnvironment:workerEnvironment,isolatedAcceptance:false)
     }
     public convenience init(acceptanceSession:IsolatedAcceptanceSession,resourceRoot:URL)throws{
-        try self.init(applicationRoot:acceptanceSession.applicationRoot,resourceRoot:resourceRoot,internalCredentialStore:acceptanceSession.credentials,credentialStorageDescription:"本次隔离验收内存",credentialSaveAction:"不可用于验收模式",acceptancePolicy:["maximumModelRequests":0,"allowedModelOrigin":"https://api.deepseek.com"],workerEnvironment:acceptanceSession.workerEnvironment,utilityEnvironment:acceptanceSession.workerEnvironment,isolatedAcceptance:true)
+        try self.init(applicationRoot:acceptanceSession.applicationRoot,resourceRoot:resourceRoot,internalCredentialStore:acceptanceSession.credentials,credentialStorageDescription:"本次隔离验收内存",credentialSaveAction:"不可用于验收模式",acceptancePolicy:["maximumModelRequests":0,"allowedModelOrigin":"https://api.deepseek.com"],workerEnvironment:acceptanceSession.workerEnvironment,utilityEnvironment:acceptanceSession.workerEnvironment,isolatedAcceptance:true,documentAcceptanceSession:acceptanceSession.acceptsSyntheticDocuments ? acceptanceSession:nil)
     }
-    private init(applicationRoot:URL?,resourceRoot:URL?,internalCredentialStore:any ModelCredentialStore,credentialStorageDescription:String,credentialSaveAction:String,acceptancePolicy:[String:Any]?,workerEnvironment:[String:String]?,utilityEnvironment:[String:String]?,isolatedAcceptance:Bool)throws{
-        self.acceptancePolicy=acceptancePolicy;self.isolatedAcceptance=isolatedAcceptance;self.utilityEnvironment=utilityEnvironment;vault=internalCredentialStore;self.credentialStorageDescription=credentialStorageDescription;self.credentialSaveAction=credentialSaveAction;worker=WorkerConnection(childEnvironment:workerEnvironment)
+    private init(applicationRoot:URL?,resourceRoot:URL?,internalCredentialStore:any ModelCredentialStore,credentialStorageDescription:String,credentialSaveAction:String,acceptancePolicy:[String:Any]?,workerEnvironment:[String:String]?,utilityEnvironment:[String:String]?,isolatedAcceptance:Bool,documentAcceptanceSession:IsolatedAcceptanceSession?=nil)throws{
+        self.acceptancePolicy=acceptancePolicy;self.isolatedAcceptance=isolatedAcceptance;self.documentAcceptanceSession=documentAcceptanceSession;self.utilityEnvironment=utilityEnvironment;vault=internalCredentialStore;self.credentialStorageDescription=credentialStorageDescription;self.credentialSaveAction=credentialSaveAction;worker=WorkerConnection(childEnvironment:workerEnvironment)
         let root=try applicationRoot ?? FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true).appendingPathComponent("Maviso",isDirectory:true)
         dataRoot=root.appendingPathComponent("Documents",isDirectory:true);resources=resourceRoot ?? Bundle.main.resourceURL!
         previewCleanupJournal=PreviewCleanupJournal(previewsDirectory:dataRoot.appendingPathComponent("previews",isDirectory:true))
@@ -184,7 +190,9 @@ import Darwin
         return await worker.stopGracefully(timeout:timeout)
     }
     public func handle(_ method:String,params p:[String:Any])async throws->Any{
-        if isolatedAcceptance && method != "models.list"{throw HostError.denied("隔离验收模式只允许本地读取模型列表；文档、文件、网络和任务操作均已关闭")}
+        if isolatedAcceptance {
+            guard Self.permitsIsolatedAcceptanceMethod(method,documents:documentAcceptanceSession != nil) else{throw HostError.denied(documentAcceptanceSession == nil ? "隔离验收模式只允许本地读取模型列表；文档、文件、网络和任务操作均已关闭":"文档隔离验收仅允许合成 HTML、合成图片和本次输出；网络、任务及其他文件操作均已关闭")}
+        }
         let panelMethods:Set<String>=["document.open","document.save","files.chooseDirectory","files.open","files.openResource","files.preview","files.preview.discard","media.import","outputs.save","models.discoverDraft","models.save","models.credential"]
         let interactive=panelMethods.contains(method)
         if interactive{guard !panelBusy else{throw HostError.unavailable("请先完成或取消当前原生窗口")};panelBusy=true}
@@ -192,16 +200,30 @@ import Darwin
         switch method {
         case "document.new":return try await register(call("document.new",["title":p["title"] as? String ?? "未命名整理稿"]))
         case "document.open":
-            let input:URL
-            if let ref=p["fileRef"] as? String{input=try grants.resolve(ref)}else{guard let choice=await NativeDialogs.chooseFiles(window:window)?.first else{return NSNull()};input=choice}
+            var input:URL
+            if let ref=p["fileRef"] as? String{input=try grants.resolve(ref)}else{guard let choice=await NativeDialogs.chooseFiles(window:window,initialDirectory:documentAcceptanceSession?.syntheticDocumentsRoot)?.first else{return NSNull()};input=choice}
+            if let documentAcceptanceSession{
+                guard let canonical=documentAcceptanceSession.canonicalDocumentInput(input,outputFiles:acceptedOutputFiles) else{throw HostError.denied("只能打开本次隔离目录中的合成 HTML 或已保存的 HTML")}
+                input=canonical
+            }
             let token=try grants.grant(input);var arguments:[String:Any]=["inputPath":input.path];if let requestID=p["requestId"] as? String,let normalized=UUID(uuidString:requestID){arguments["requestId"]=normalized.uuidString.lowercased()};let opened:Any
-            do{opened=try await call("document.open",arguments)}catch let failure as WorkerFailure where failure.code=="resource_grant_required"{
-                guard let directory=await NativeDialogs.chooseFiles(window:window,directory:true,message:"此 HTML / Markdown 引用了相对路径的图片或来源文件。请选择包含这些资源的文件夹以明确授权；取消将不导入此文档。")?.first else{return NSNull()}
-                _=try grants.grant(directory);arguments["resourceRoot"]=directory.path;opened=try await call("document.open",arguments)
+            if let documentAcceptanceSession{
+                let resourceRoot=input.path==documentAcceptanceSession.syntheticHTML.path ? documentAcceptanceSession.syntheticDocumentsRoot:documentAcceptanceSession.outputRoot
+                guard documentAcceptanceSession.resourcesAreSafe(in:resourceRoot,allowedOutputFiles:acceptedOutputFiles.union(acceptedOutputResources)) else{throw HostError.denied("隔离验收资源目录包含非合成文件或符号链接")}
+                arguments["resourceRoot"]=resourceRoot.path
+                opened=try await call("document.open",arguments)
+            }else{
+                do{opened=try await call("document.open",arguments)}catch let failure as WorkerFailure where failure.code=="resource_grant_required"{
+                    guard let directory=await NativeDialogs.chooseFiles(window:window,directory:true,message:"此 HTML / Markdown 引用了相对路径的图片或来源文件。请选择包含这些资源的文件夹以明确授权；取消将不导入此文档。")?.first else{return NSNull()}
+                    _=try grants.grant(directory);arguments["resourceRoot"]=directory.path;opened=try await call("document.open",arguments)
+                }
             }
             var result=try await register(opened);result["fileRef"]=token
             result["sourceLabel"]=FileGrantRegistry.label(input)
-            if let ref=result["documentRef"] as? String,["html","htm","md","markdown","txt"].contains(input.pathExtension.lowercased()){saveTargets[ref]=(input,result["sha256"] as? String)}
+            if let ref=result["documentRef"] as? String {
+                if documentAcceptanceSession != nil {if input.path != documentAcceptanceSession?.syntheticHTML.path{saveTargets[ref]=(input,result["sha256"] as? String)}}
+                else if ["html","htm","md","markdown","txt"].contains(input.pathExtension.lowercased()){saveTargets[ref]=(input,result["sha256"] as? String)}
+            }
             return result
         case "document.recover":return try await register(call(method,["documentRef":try string(p,"documentRef")]))
         case "document.checkpoint":guard let snapshot=p["snapshot"] as? [String:Any] else{throw HostError.invalid("缺少文档快照")};return try await call(method,["documentRef":try string(p,"documentRef"),"snapshot":snapshot])
@@ -212,16 +234,23 @@ import Darwin
         case "document.save":
             let ref=try string(p,"documentRef"),format=try string(p,"format")
             guard ["html","md","txt"].contains(format),let snapshot=p["snapshot"] as? [String:Any] else{throw HostError.invalid("仅支持保存标准 HTML、Markdown 或 TXT")}
+            if documentAcceptanceSession != nil,format != "html"{throw HostError.denied("文档隔离验收只保存 HTML")}
             if let value=p["allowTextLoss"],!(value is Bool){throw HostError.invalid("纯文本损失确认参数无效")}
             let allowTextLoss=p["allowTextLoss"] as? Bool ?? false
             var target=saveTargets[ref]
             if p["saveAs"] as? Bool==true || target==nil || !NativeSaveTargetPolicy.accepts(format:format,fileExtension:target!.url.pathExtension){
                 let raw=snapshot["title"] as? String ?? "未命名整理稿",name=String(raw.filter{!"/\\:\0".contains($0)}.prefix(100))
-                guard let chosen=await NativeDialogs.save(window:window,name:name.isEmpty ? "整理稿":name,fileExtension:format) else{return NSNull()}
+                guard let chosen=await NativeDialogs.save(window:window,name:name.isEmpty ? "整理稿":name,fileExtension:format,initialDirectory:documentAcceptanceSession?.outputRoot,canCreateDirectories:documentAcceptanceSession == nil) else{return NSNull()}
                 guard NativeSaveTargetPolicy.accepts(format:format,fileExtension:chosen.pathExtension) else{throw HostError.denied("所选文件扩展名与保存格式不一致；原文件未更改。")}
                 target=(chosen,try Self.hashIfExists(chosen))
             }
-            guard let target,NativeSaveTargetPolicy.accepts(format:format,fileExtension:target.url.pathExtension) else{throw HostError.denied("保存格式与文件扩展名不一致；原文件未更改。")}
+            guard var target,NativeSaveTargetPolicy.accepts(format:format,fileExtension:target.url.pathExtension) else{throw HostError.denied("保存格式与文件扩展名不一致；原文件未更改。")}
+            var outputResources=Set<String>()
+            if let documentAcceptanceSession{
+                guard let canonical=documentAcceptanceSession.canonicalOutputTarget(target.url,outputFiles:acceptedOutputFiles),documentAcceptanceSession.resourcesAreSafe(in:documentAcceptanceSession.outputRoot,allowedOutputFiles:acceptedOutputFiles.union(acceptedOutputResources)) else{throw HostError.denied("只能保存到本次隔离目录中由当前验收会话生成的路径")}
+                target=(canonical,target.hash)
+                outputResources=try documentAcceptanceSession.outputResourceFiles(from:snapshot)
+            }
             var arguments:[String:Any]=["documentRef":ref,"snapshot":snapshot,"format":format,"targetPath":target.url.path,"allowTextLoss":allowTextLoss]
             // Page-provided expectedHash cannot waive native last-read conflict protection.
             if let hash=target.hash{arguments["expectedHash"]=hash}
@@ -229,7 +258,12 @@ import Darwin
             // asks for a plain-text loss confirmation; the retry must not reopen Save.
             saveTargets[ref]=target
             guard var result=try await call(method,arguments) as? [String:Any] else{throw HostError.invalid("保存响应无效")}
-            saveTargets[ref]=(target.url,result["sha256"] as? String);result["fileRef"]=try grants.grant(target.url);return result
+            saveTargets[ref]=(target.url,result["sha256"] as? String)
+            if let documentAcceptanceSession{
+                acceptedOutputFiles.insert(target.url.path);acceptedOutputResources.formUnion(outputResources)
+                guard documentAcceptanceSession.resourcesAreSafe(in:documentAcceptanceSession.outputRoot,allowedOutputFiles:acceptedOutputFiles.union(acceptedOutputResources)) else{throw HostError.denied("保存结果包含未登记的隔离资源")}
+            }
+            result["fileRef"]=try grants.grant(target.url);return result
         case "files.chooseDirectory":guard let directory=await NativeDialogs.chooseFiles(window:window,directory:true)?.first else{return NSNull()};return ["directoryRef":try grants.grant(directory),"pathLabel":FileGrantRegistry.label(directory)]
         case "files.list":return try grants.list(string(p,"directoryRef"))
         case "files.open":
@@ -307,8 +341,13 @@ import Darwin
             let ref=try string(p,"previewRef");guard previewLeases.contains(ref) else{throw HostError.denied("原件预览会话不存在")}
             try await discardPreviewLease(ref,timeout:5);return ["discarded":true]
         case "media.import":
-            let ref=try string(p,"documentRef");guard let files=await NativeDialogs.chooseFiles(window:window,multiple:true) else{return NSNull()}
-            for file in files{_=try grants.grant(file)};return try await call(method,["documentRef":ref,"inputPaths":files.map(\.path)])
+            let ref=try string(p,"documentRef");guard let files=await NativeDialogs.chooseFiles(window:window,multiple:true,initialDirectory:documentAcceptanceSession?.syntheticDocumentsRoot) else{return NSNull()}
+            let approvedFiles:[URL]
+            if let documentAcceptanceSession{
+                guard files.count==1,let canonical=documentAcceptanceSession.canonicalImageInput(files[0]),documentAcceptanceSession.resourcesAreSafe(in:documentAcceptanceSession.syntheticDocumentsRoot) else{throw HostError.denied("只允许导入本次隔离目录中的合成 PNG 图片")}
+                approvedFiles=[canonical]
+            }else{approvedFiles=files}
+            for file in approvedFiles{_=try grants.grant(file)};return try await call(method,["documentRef":ref,"inputPaths":approvedFiles.map(\.path)])
         case "outputs.save":
             let ref=try string(p,"documentRef"),id=try string(p,"requestId")
             guard let directory=await NativeDialogs.chooseFiles(window:window,directory:true,message:"选择生成结果的保存文件夹。只会复制本次已记录且通过校验的输出。")?.first else{return NSNull()}

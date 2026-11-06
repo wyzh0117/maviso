@@ -1,0 +1,105 @@
+import CryptoKit
+import Darwin
+import Foundation
+import XCTest
+@testable import MavisoNative
+
+final class UpdatePackageTests:XCTestCase {
+    func testSignedSnapshotInstallsAndRollsBackWithoutTouchingUserData()throws {
+        let root=try makeRoot(),install=root.appendingPathComponent("Install",isDirectory:true),downloads=root.appendingPathComponent("Downloads",isDirectory:true),current=install.appendingPathComponent("Maviso.app",isDirectory:true),source=root.appendingPathComponent("Source",isDirectory:true).appendingPathComponent("Maviso.app",isDirectory:true)
+        try makeDirectory(install);try makeDirectory(downloads);try makeApp(current,version:"0.1.1",build:"1");try makeApp(source,version:"0.1.2",build:"2")
+        let userData=install.appendingPathComponent("SyntheticUserData.json"),sentinel=Data("{\"kept\":true}\n".utf8)
+        try sentinel.write(to:userData)
+        let archive=downloads.appendingPathComponent("Maviso-update-0.1.2.zip")
+        try run("/usr/bin/ditto",["-c","-k","--sequesterRsrc","--keepParent","--rsrc",source.path,archive.path])
+        let originalArchive=try Data(contentsOf:archive),signed=try signedManifest(archive:archive,version:"0.1.2",build:"2")
+        let manifest=downloads.appendingPathComponent("Maviso-update.json")
+        try JSONEncoder().encode(signed.manifest).write(to:manifest)
+        let verified=try MavisoUpdatePackage.verify(manifestURL:manifest,currentBundleURL:current,keys:signed.keys)
+        XCTAssertNotEqual(verified.archiveURL,archive)
+        let stagePermissions=try FileManager.default.attributesOfItem(atPath:verified.stagingRoot.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(stagePermissions?.intValue,0o700)
+        // The verified owner-only snapshot, not the Downloads path, is the extraction input.
+        try Data("replaced after verification".utf8).write(to:archive,options:.atomic)
+        let candidate=try MavisoUpdatePackage.extractAndValidate(verified)
+        let oldIdentity=try MavisoUpdatePackage.bundleFileIdentity(at:current),newIdentity=try MavisoUpdatePackage.bundleFileIdentity(at:candidate)
+        try MavisoAtomicBundleSwap.exchange(current,with:candidate,expectedCurrent:oldIdentity,expectedCurrentParent:MavisoFileIdentity(device:verified.targetIdentity.parentDevice,inode:verified.targetIdentity.parentInode),expectedStaged:newIdentity)
+        var installed=try appVersion(current);XCTAssertEqual(installed.0,"0.1.2");XCTAssertEqual(installed.1,"2")
+        try MavisoUpdatePackage.savePreviousBundle(candidate,currentBundleURL:current)
+        let previous=try MavisoUpdatePackage.rollbackInfo(currentBundleURL:current)
+        XCTAssertEqual(previous.version,"0.1.1");XCTAssertEqual(previous.build,"1")
+        try MavisoAtomicBundleSwap.exchange(current,with:previous.bundleURL,expectedCurrent:try MavisoUpdatePackage.bundleFileIdentity(at:current),expectedCurrentParent:MavisoFileIdentity(device:previous.currentIdentity.parentDevice,inode:previous.currentIdentity.parentInode),expectedStaged:previous.bundleIdentity)
+        installed=try appVersion(current);XCTAssertEqual(installed.0,"0.1.1");XCTAssertEqual(installed.1,"1")
+        XCTAssertEqual(try Data(contentsOf:userData),sentinel)
+        XCTAssertEqual(try Data(contentsOf:verified.archiveURL),originalArchive)
+    }
+
+    func testRejectsTamperedArchiveSignatureAndNonMonotonicBuild()throws {
+        let root=try makeRoot(),install=root.appendingPathComponent("Install",isDirectory:true),downloads=root.appendingPathComponent("Downloads",isDirectory:true),current=install.appendingPathComponent("Maviso.app",isDirectory:true),source=root.appendingPathComponent("Source",isDirectory:true).appendingPathComponent("Maviso.app",isDirectory:true)
+        try makeDirectory(install);try makeDirectory(downloads);try makeApp(current,version:"0.1.1",build:"1");try makeApp(source,version:"0.1.2",build:"2")
+        let archive=downloads.appendingPathComponent("Maviso-update.zip")
+        try run("/usr/bin/ditto",["-c","-k","--sequesterRsrc","--keepParent","--rsrc",source.path,archive.path])
+        let original=try Data(contentsOf:archive),signed=try signedManifest(archive:archive,version:"0.1.2",build:"2"),manifest=downloads.appendingPathComponent("Maviso-update.json")
+        try JSONEncoder().encode(signed.manifest).write(to:manifest)
+        try Data("corrupt bytes".utf8).write(to:archive,options:.atomic)
+        XCTAssertThrowsError(try MavisoUpdatePackage.verify(manifestURL:manifest,currentBundleURL:current,keys:signed.keys))
+        try original.write(to:archive,options:.atomic)
+        var invalid=signed.manifest
+        invalid=MavisoUpdateManifest(schemaVersion:invalid.schemaVersion,keyID:invalid.keyID,bundleIdentifier:invalid.bundleIdentifier,version:invalid.version,build:invalid.build,executable:invalid.executable,assetName:invalid.assetName,archiveSHA256:String(repeating:"0",count:64),signature:invalid.signature)
+        try JSONEncoder().encode(invalid).write(to:manifest,options:.atomic)
+        XCTAssertThrowsError(try MavisoUpdatePackage.verify(manifestURL:manifest,currentBundleURL:current,keys:signed.keys))
+        let sameBuild=try signedManifest(archive:archive,version:"0.1.2",build:"1")
+        try JSONEncoder().encode(sameBuild.manifest).write(to:manifest,options:.atomic)
+        XCTAssertThrowsError(try MavisoUpdatePackage.verify(manifestURL:manifest,currentBundleURL:current,keys:sameBuild.keys))
+        let unchanged=try appVersion(current);XCTAssertEqual(unchanged.0,"0.1.1");XCTAssertEqual(unchanged.1,"1")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath:install.path),["Maviso.app"])
+    }
+
+    func testUpdateLockSerializesAndHealthReceiptUsesFixedOwnerOnlyPath()throws {
+        let root=try makeRoot(),app=root.appendingPathComponent("Maviso.app",isDirectory:true)
+        try makeApp(app,version:"0.1.1",build:"1")
+        let lock=try MavisoUpdateLock.acquire(currentBundleURL:app)
+        XCTAssertThrowsError(try MavisoUpdateLock.acquire(currentBundleURL:app))
+        XCTAssertTrue(FileManager.default.fileExists(atPath:root.appendingPathComponent(".MavisoUpdate.lock").path))
+        withExtendedLifetime(lock){}
+        let control=try MavisoUpdateControl.create();defer{MavisoUpdateControl.remove(control.root)}
+        XCTAssertFalse(MavisoUpdateControl.healthReady(root:control.root))
+        XCTAssertTrue(MavisoUpdateControl.confirmStartup(root:control.root))
+        XCTAssertTrue(MavisoUpdateControl.healthReady(root:control.root))
+        try MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"ready"),to:control.root)
+        XCTAssertEqual(MavisoUpdateStatusFile.read(from:control.root)?.state,"ready")
+    }
+
+    private func makeRoot()throws->URL {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent("Maviso-Update-Test-\(UUID().uuidString)",isDirectory:true)
+        try makeDirectory(root);addTeardownBlock{try? FileManager.default.removeItem(at:root)};return root
+    }
+    private func makeDirectory(_ url:URL)throws{try FileManager.default.createDirectory(at:url,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])}
+    private func makeApp(_ url:URL,version:String,build:String)throws {
+        let executable=url.appendingPathComponent("Contents/MacOS/Maviso"),info=url.appendingPathComponent("Contents/Info.plist")
+        try makeDirectory(executable.deletingLastPathComponent())
+        let values:[String:Any]=["CFBundleIdentifier":"app.maviso.Maviso","CFBundleExecutable":"Maviso","CFBundleShortVersionString":version,"CFBundleVersion":build,"CFBundlePackageType":"APPL"]
+        try PropertyListSerialization.data(fromPropertyList:values,format:.xml,options:0).write(to:info)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to:executable)
+        try FileManager.default.setAttributes([.posixPermissions:0o755],ofItemAtPath:executable.path)
+        try run("/usr/bin/codesign",["--force","--sign","-",url.path])
+    }
+    private func appVersion(_ url:URL)throws->(String,String) {
+        let data=try Data(contentsOf:url.appendingPathComponent("Contents/Info.plist"))
+        let info=try XCTUnwrap(PropertyListSerialization.propertyList(from:data,format:nil) as? [String:Any])
+        return(try XCTUnwrap(info["CFBundleShortVersionString"] as? String),try XCTUnwrap(info["CFBundleVersion"] as? String))
+    }
+    private func signedManifest(archive:URL,version:String,build:String)throws->(manifest:MavisoUpdateManifest,keys:[String:Data]) {
+        let seed=Data(SHA256.hash(data:Data("Maviso update test fixture only".utf8)))
+        let privateKey=try Curve25519.Signing.PrivateKey(rawRepresentation:seed),publicKey=privateKey.publicKey.rawRepresentation
+        let keyID=SHA256.hash(data:publicKey).map{String(format:"%02x",$0)}.joined().prefix(16).description
+        let unsigned=MavisoUpdateManifest(schemaVersion:1,keyID:keyID,bundleIdentifier:"app.maviso.Maviso",version:version,build:build,executable:"Maviso",assetName:archive.lastPathComponent,archiveSHA256:try MavisoUpdatePackage.sha256(of:archive),signature:"")
+        let signature=try privateKey.signature(for:unsigned.signedPayload).base64EncodedString()
+        let signed=MavisoUpdateManifest(schemaVersion:unsigned.schemaVersion,keyID:unsigned.keyID,bundleIdentifier:unsigned.bundleIdentifier,version:unsigned.version,build:unsigned.build,executable:unsigned.executable,assetName:unsigned.assetName,archiveSHA256:unsigned.archiveSHA256,signature:signature)
+        return(signed,[keyID:publicKey])
+    }
+    private func run(_ executable:String,_ arguments:[String])throws {
+        let process=Process();process.executableURL=URL(fileURLWithPath:executable);process.arguments=arguments;process.standardOutput=FileHandle.nullDevice;process.standardError=FileHandle.nullDevice
+        try process.run();process.waitUntilExit();XCTAssertEqual(process.terminationStatus,0,"\(URL(fileURLWithPath:executable).lastPathComponent) failed")
+    }
+}
