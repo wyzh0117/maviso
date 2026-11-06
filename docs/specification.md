@@ -1,5 +1,7 @@
 # 满视 Maviso 开发文档 v1.0
 
+> **最新执行口径（2026-11-07）：以末尾 §22 的最新状态为准。** 本轮已推进实现、回归及隔离升级；未完成项目以 §22 最新记录为准。旧时点矩阵／门禁／暂停发布文字保留历史，不等于最新结论。
+
 > 文档日期：2026-10-27（北京时间）。用途：供开发者或开发 Agent 从零实现满视 Maviso；汇总本轮对话中已经确定的要求，并给出可执行的首选方案。
 >
 > 本次交付是开发规格与实施计划，不代表生产软件已经实现。现有 HTML 是交互参考，其中的联网检索、视频下载、复杂 DOCX 解析、AI 请求和 Office 生成仍需真实开发。
@@ -1026,3 +1028,122 @@ Xcode 免费；为了使用 Liquid Glass 在本机开发与测试，不需要先
 ---
 
 **文档版本记录：**v1.0，2026-10-27。汇总满视 Maviso 的产品收敛、复杂文档处理、资料与视频获取、生成要求、模型设置、Linear 双模式配色、Raycast 材质参考与 macOS 原生 Liquid Glass 开发准备。本文件没有把草图中的模拟功能认定为已经完成的生产功能。
+
+
+## 22. 本次更新最后开发任务：三阶段、最新验收矩阵与交付条件
+
+> **历史快照说明：** 下文 2026-11-06 的 HEAD、工作树和更新器状态为当日记录；以本节末尾的 2026-11-07 更新为当前状态。
+
+
+本次只回写文档，不开发、不运行测试／App、不调用真实服务、不提交、不 push、不创建 tag 或 Release。下一轮是本次更新的最终收尾任务：在同一次开发任务内持续完成下列三阶段及实际交付，不再把每个验收子项拆成新的用户任务。无法控制的外部前提须如实报告，不能保证一次必然完成，也不能把“离线包已生成”当作完成。
+
+> **历史快照：截至 2026-11-06。** 下列 HEAD、工作树、build 与 updater 观察仅记录当日状态；当前进展见后文 2026-11-07 更新。
+
+当前源码入口：`仓库根目录`，分支 `codex/a-product-baseline-20261105`；本次只读核对 HEAD 为 `7f2ab63407f56d20a0feb923b60b28939c8e3983`，修改前工作树干净。下一轮开工须重新核对，不能覆盖并发或未提交工作。
+
+2026-11-06 DeepSeek 证据已核对 `REPORT.md` 和三份脱敏 `ledger.jsonl`：7 次 dispatch、7 个 HTTP 200、0 次自动重试；官方模型目录、流式精确文本、合成图片、官方 Search、Fetch、生产结构化规划六类场景各有通过证据。首轮规划业务失败 `invalid_plan` 保留，原始回复未保存，具体原因不可追溯；独立结构化诊断成功不抹去失败。计划保留 `block-p`／`block-t` 引用但没有直接重复 `123.40`，未验证本轮真实计划经生产渲染器生成的最终成品，更未验证当前候选 App 的原生端到端。历史或离线 renderer 成功不能代替这个闭环。
+
+证据位置：证据 ID `DEEPSEEK-PROVIDER-2026-11-06`（文件 `REPORT.md` 及 `runs/` 下三份脱敏账本），以及工作树 `docs/acceptance/model-api.md`。7/100 是该轮请求范围的记录，不是账户余额，也不重置旧轮 unknown 预留；下一轮先核对可沿用的范围、账本和费用边界，不能自动把剩余 93 次解释为任意调用授权。
+
+当前 notice 内部候选仍为 0.1.1 build 1，包 SHA256 `ba8586504e9459d114f97293d75337893c3d95801452a678a68589fad98a2b55`，主程序 SHA256 `8310f0dde91e0b58ec48ba7f1743e0f030d8d0fe6e4fcfbcc2abdec8d22157a0`；详见接手记录 §18。它绑定较早产品输入 `ccb7b712…` 和后续 notice 变更，不是 HEAD 自动重编的证明。最终如生产输入改变，必须重建、重绑源码／Runtime fingerprint／工件摘要并验收；仅文档／测试变化也须写明与二进制的差别。
+
+完整套件尚未重新跑通：历史 436 项中 388 通过、36 失败、12 skipped。后续定向子集及历史失败 crosswalk 不能改写成全套通过；旧全量命令曾触及带 `ps` 的自有进程夹具，排除参数还曾放错位置。下一轮须先审查测试副作用、修正测试选择／执行边界，再运行与最终产品相关的完整安全回归；未经批准的进程查询／App／网络／Keychain 不能隐藏在测试中。无法跑的项目明确列明原因与产品影响，不以静默 skip 或减少发现数补绿。
+
+### 尽早进行原生检查与电脑操作记录的处理
+
+CUA 就是让模型操作电脑的工具。上一次电脑操作请求被中止，但记录没有明确的结束结果。这是测试工具记录不完整，不等于 Maviso App 故障；目前也没有证据证明那次请求至今仍在队列里。旧文档要求“必须找平台人员开内部证明才可继续”的文字属于当时的保守执行约束，不再作为已核实的产品强制要求。
+
+下一轮先通过正常可用接口检查结束／取消记录、待确认提示及当前现场，判断能否用全新自有实例、私有合成数据和精确窗口身份安全隔离复测；能证明安全隔离时记录依据后做一次最小复测。不要盲目重发旧调用，不重复结果不明的输入，也不能绕过明确的用户／系统拒绝。只有确实不能排除未知动作影响本次现场时，暂停相应桌面动作，并继续其他独立工作；不要把所有开发永久挂在找不到的内部状态上。
+
+若确需用户操作，给一个步骤：请回到那次电脑操作的提示，若仍有“取消／结束”按钮就点一次，并正常关闭那次专用测试窗口，然后回复“已结束”。没有可见提示时不要要求用户找 request ID 或理解底层队列；报告具体工具缺口和可安全实施的替代检查条件，不把假设写成已确认仍在排队。不得关闭归属不明的用户应用。
+
+**原生检查尽早开始：** 开工先核对工作树、当前可用 App 路径／版本／二进制摘要和实例归属，紧接着检查电脑操作工具状态；安全隔离条件具备后优先启动一次最小原生窗口／工作区检查，尽早发现窗口绑定、启动参数、文件面板和权限问题，不等离线开发、所有打包都做完。先用身份可证的现有候选作有限检查，最终改变的包仍需重验。若现有包不能安全隔离，先修正受支持的启动配置或准备隔离候选；不关闭保护，不触碰真实用户数据。发生阻塞立即报告“哪个动作、哪个 App、实际错误、已执行到哪里、最小用户步骤”，同时继续不依赖它的实现、渲染、来源和文档工作。
+
+### 最后三阶段
+
+### 阶段一：剩余实现与成品验证
+
+- 先落实上述开工最小原生检查，再与其并行收敛剩余实现，不能用离线工作无限推迟实机。核对全部 A01–A26 和当前代码差异，不重做已有可靠证据，也不把缺口留给下一次任务。
+- 走通真实生产规划到最终成品：使用已验证 origin／模型及安全凭据，在明确请求／费用范围内获得合格计划，解析所引用的真实合成内容，调用生产 renderer／导出链路生成 PPTX、PDF、style-guide 及既有承诺的 DOCX、HTML／Markdown。验证文件能打开、关键内容可编辑、数字 `123.40`、表格、引用和指定图片确实到达输出；检查代表页可读、无静默删料、截断、溢出或错引。仅 block ID、JSON schema、HTTP 200 或文件存在都不算成品通过。
+- 对 `invalid_plan` 的当前错误路径给出可复现的安全校验与可读提示，拒绝坏计划、取消和迟到结果不能生成伪成品或覆盖新版本。保留历史原因未知，不补造首轮回复，不靠无限或隐藏重试通过。
+- 收敛模型保存／安全输入、能力状态、资料发现／采纳、网页选区／Side Chat、复杂文档保留、媒体完整性、编辑并发、取消／恢复、导出和保存重开中的实际缺口。原生输入／持久凭据必须由当前候选实际验证，不能借独立 host fixture 当作产品通过。
+- 审查回归执行边界，处理 36 项失败与其后 crosswalk，修复仍有产品影响的问题并保留发现／通过／失败／skip 数量；解决完整回归的合法执行方式。同步准备可复现构建、匹配源码材料和 Maviso 自己的更新方案。
+- **完成条件：** 当前实现的核心生成产物可实际使用，早期原生检查已有结果；每个剩余失败有处理结论，未完成项只限明确的外部前提或下阶段真实闭环，不再以单一 adapter 探测／静态包代替本阶段。证据包含源码／模型／请求账本、输入及输出摘要、代表页、错误和取消结果。
+
+### 阶段二：当前候选原生闭环与回归
+
+- 对最终准备交付的候选记录源码提交、生产输入 fingerprint、Runtime 来源、版本／build、App／ZIP／主程序摘要和签名方式。实现改动后重建并重新核对；历史 r3、旧 helper 或较早同版本包不能继承新候选的通过结论。
+- 通过正常产品入口完成安装／启动、工作区和目录浏览、原生文件与媒体选择／导入、模型选择与安全配置保存读回、能力不支持提示、真实规划／研究／生成、资料显式采纳、导出、HTML／素材移动保存重开和清缓存重开。检查 `123.40`、图片／视频引用、PPTX／DOCX／PDF／style-guide、Light／Dark、窄窗口、取消、外部修改和退出恢复。
+- 生产候选若支持受审查的合成 transport，可用它覆盖适用的无 Key 子项；不支持就准确保留未验收并用获准真实服务完成必要子项，不能把独立宿主结果套入。无 provider 本地功能不得强迫联网或输入 Key。
+- 完成全量相关安全回归、必要的原生回归及代码独立复核，明确 Office／编解码的实际范围。失败、unknown、未运行逐项留下，不能用演示、CLI 或截图数量代替真实用户流程。
+- **完成条件：** A01–A26 都有对应当前候选的结果、证据层和限制；核心使用流程无未处理阻塞。自有窗口正常关闭、Worker／原 Popen 回收、专用临时数据／凭据清理有证据；不影响用户文档、其他 App 或未授权钥匙串条目。
+
+### 阶段三：GitHub 同步、tag、release、客户端更新与交付
+
+- 用户已把 GitHub 同步、tag、Release 和客户端实际更新纳入下一轮交付范围。历史“永不 push／等待协调 gate”的旧暂停语句不是要求再拆一次发布任务；本轮文档维护仍禁止这些动作。下一轮在完成证据和必要集中确认后持续完成交付，不擅自公开仓库、强推、移动已有 tag 或删除分支。
+- 按下文已核对的 Maviso 仓库与发布架构确认远端最新分支／tag／Release、安装版本和目标版本，提交审阅后的源码／文档并安全同步 main／约定发布分支。版本、build、tag、源码提交、实际 App 和发布工件保持一致；重新读取并验证远端结果，不以本地 commit 当作已同步 GitHub。
+- 完成匹配 Runtime／Node／LibreOffice 等再分发组件的来源、notices、对应源码／构建材料审阅和固定摘要；37 项 pin 校验并不自动等于法律／上游身份全部完成。确定签名／公证渠道并验证实际下载包的安装行为，不能用 ad-hoc strict 签名通过冒充已公证正式分发。
+- 使用真实验收证据和正确发布资产创建不覆盖旧版本的新 tag／Release，校验发布页资产、下载摘要、版本和来源材料。核查并实现用户所需的 Maviso 客户端更新方案，完成旧版到新版的实际更新、数据／配置保留、失败保留旧版和回退验证；只有下载链接而没有客户端实测不算完成。
+- **完成条件：** 远端源码提交、tag、Release URL／资产及 SHA256、可安装的目标 App、客户机旧→新更新和回退记录、许可证／源码材料、验收矩阵、已知限制与用户说明全部对应。仍有账号、费用或外部服务阻塞则精确说明，不宣称发行完成或保证一次必然完成。
+
+### 必须完成与可接受限制／集中确认／回写
+
+**必须完成的问题：** 当前真实计划到成品、当前候选原生导入／媒体选择／模型保存／导出／保存重开／退出、回归与越界夹具处理、源码／工件一致性、分发材料／签名渠道、GitHub／tag／Release、客户端实际更新与回退、全量权威文档回写。不能以演示、adapter、历史候选或“已打包”代替。
+
+**可明确接受但不能隐藏的限制：** 首轮旧回复未留存导致 invalid_plan 根因不可追溯；任意 DOCX／所有 Office 版本／所有编解码器／任意视频站点／跨模型像素完全一致不作统一保证。前提是当前承诺的核心路径实测可用，未支持项有可读提示、原件／链接退路和验收记录；缺图片导入、核心成品渲染、保存重开或客户端更新不是可用这些限制豁免的缺口。
+
+必要确认在开工核对后一次集中列出：可继续使用的安全测试凭据和请求／费用硬顶；Apple 签名／公证账号与新增费用；GitHub 写入／所需 CI 权限和新增费用；确需改变更新渠道或应用内安装权限的用户选择。已获授权、可逆、范围内的实现／检查不要逐步反复问；仓库公开化、强推／移动已有 tag、删除分支／用户数据、系统安全设置变更仍不是默认授权。真实凭据不从旧泄露值、环境、历史文件或聊天读取／复用，优先正常安全输入或已有无回显 TTY；原生持久 Keychain 使用须有明确范围，测试仅用专用条目并验证清理。401／402 停止，unknown 计入保留，不自动重复可能已扣费请求。
+
+下一轮不要停在计划、离线子集通过或“等用户回来再单开验收任务”。在同一次任务持续三阶段；有真正外部阻塞时给准确动作、目标、已完成结果和一个最小用户步骤，同时完成其他独立工作。受阻不能虚构通过或保证一定一次完成。每次状态改变同步现有接手文档、总体规格／矩阵、三阶段计划、决策／回写要求、验收清单和 release notes；保留原始失败与历史计数，以明确日期和证据路径区分当前状态。最后对所有修改文件独立读回，记录源码／发布操作和证据匹配，不能只更新聊天总结。本文维护任务到文档核验结束为止，不开始下一轮开发。
+
+### 发布与客户端更新的实际依据
+
+本机只读确认 `origin` 指向 `github.com/wyzh0117/maviso.git`；本地无 tag，缓存 `origin/main=64d381…`、`origin/native-proof=edf8bd4…`。本轮未联网查询 GitHub，不能据缓存断言远端没有 tag／Release、仍停在旧提交或当前可见性。下一轮发布前重新读取真实远端并保留既有可见性，默认不改历史记录所述的 private 状态。
+
+实际 `.github/workflows/release.yml` 由 main 上 `release/publish.json` 变更触发，不是推 tag 就会自动完整发布。它校验 `acceptanceRunId`／源码提交／归档摘要，下载成功验收的精确 artifact，先原子创建新 tag ref，再另行创建 Release 并上传资产；整个发布不是一个事务，现有 tag 不覆盖。tag 成功但 Release／资产失败时，先只读核对远端部分状态和 tag 对应提交，再经授权恢复缺失的 Release／资产；不盲目重跑创建 tag，不移动／覆盖旧 tag，也不以另造版本掩盖失败。当前本地候选不能伪装成该 CI 产物或填造 run ID。下一轮需完成可用的受信发布路径：用获准 CI 获得所需证据，或审查后支持等价、来源绑定的本地验收资产路径，保留验证强度，不绕过 verifier。新增 CI 费用与所需账号权限集中确认；本轮不触发 workflow。
+
+当前 `package.json=0.1.1`，打包脚本把 `CFBundleVersion` 写为 `1`；未发现 App 源码、Package.swift 或 Info 生成逻辑接入 Sparkle、SUFeedURL、appcast 或客户端检查更新。**Maviso 没有被证明已有 Noltri 的更新器。** 下一轮先核对安装版／远端版，落实 Maviso 自己的更新流程和单调版本／build。客户端更新属于必须交付项：下一轮核查并实现用户所需的版本检查、受信下载及安装更新方案，并做实际更新验收。不能因为当前没有更新器，就默认改成只给下载链接或手动覆盖安装而视为完成。若需要应用内自动更新，须在同轮实现并审计来源／签名校验、完整下载、原子替换和失败恢复；现有旧版没有入口时，设计受信的引导升级，再验证带更新能力的客户端升级到下一测试版。若缺更新签名密钥、Developer ID／公证账号、私有Release访问渠道、安装权限或新增费用条件，逐项说明缺什么、必要授权和可执行方案，明确交用户决定是否接受替代方式，不静默缩减范围。不得把GitHub长期token打包进客户端，也不以关闭系统保护解决更新。
+
+发布资产至少包括最终 App 的安装包／ZIP、SHA256SUMS、源码提交与构建／验收清单、脱敏验收摘要、release notes、notices 和所需对应源码／addendum、安装／更新／回退说明；若实现 updater，另含匹配版本的更新元数据与签名。不要上传原始日志、凭据、私密路径、用户文件或临时缓存。验证上传后下载所得包与已验收包相同。回退要保留旧包、记录兼容数据／配置备份，验证新版本启动失败、下载截断或签名不符时不破坏旧版；不删除用户资料或旧 Keychain 数据。
+
+正常外部分发默认目标是受认可的 Developer ID 签名、公证并验证下载后的实际安装。若账号／证书不可用，必须集中明确用户接受的内部交付渠道和安装限制；不能将 ad-hoc 内部候选当作已满足正式分发。Apple 账号、证书／私钥和公证凭据只能通过正常安全工具使用，不进聊天／仓库／命令行／日志；新增会员或服务费用需明确确认。不承诺所有 Office 版本、任意复杂 DOCX 无损或所有视频站点／编解码器。
+
+### 最新 A01–A26／发行验收矩阵（取代旧时点的状态判断）
+
+| 必需项 | 已有证据／本轮边界 | 下一轮完成条件与证据 |
+|---|---|---|
+| A01–A03 本地文档、目录和布局 | 有离线回归；新候选原生流程未验 | 无模型仍能导入编辑；目录完整；拖宽／折叠／窄窗可操作，实际窗口记录 |
+| A04–A05 复杂 DOCX | 有 fixture／Office 子项；不等于任意无损 | 表格、图片、合并／嵌套、脚注等逐项核对；不支持对象定位并保留原件，实际样例输出 |
+| A06–A08 选区、网页与多页聊天 | 有边界回归，最终前台未验 | 多行选区引用准确，Esc／滚动／导航无旧引用，各页状态保留 |
+| A09 显式采纳 | DeepSeek Search／Fetch adapter 已通过 | 当前 App 未采纳材料排除；已采纳材料来源、引用与生成可追踪 |
+| A10–A13 媒体状态及共享引用 | 有合成／CLI，真实 UI 和下载范围未验 | 轨道／长度／损坏／取消实测；未知完整性不升级，移除一处不删其他引用或原件 |
+| A14–A15 模型能力与密钥目的地 | 7 请求覆盖六类 adapter；不是设置／Keychain UI | 当前候选安全输入、模型选择和保存读回；图片不支持独立提示；改 Base URL 不复用旧密钥，无日志／导出泄漏 |
+| A16–A17 主题与成品色板 | 有主题／renderer 子项 | 当前 App 的 Light／Dark 草稿保留；暗色预览不改变成品色板 |
+| A18–A19 冲突、并发、取消 | 有合成回归；当前真实生成未验 | 不静默删必留内容；输入版本固定，迟到／取消结果不覆盖新稿；invalid_plan 安全失败 |
+| A20–A22 成品与素材移动 | 本轮真实计划尚未渲染；旧离线输出有限 | 当前规划→生产渲染→PPTX／DOCX／PDF／style-guide；数字123.40／图表引用可见，嵌入／链接策略明确；HTML／MD携素材移动可读 |
+| A23–A25 外部修改、降级、恢复 | 有回归／策略；最终入口未验 | 实际外部编辑冲突不覆盖；降低透明度可操作；清缓存后重开不依赖私有项目状态 |
+| A26 跨模型续页 | 旧示例不等于永久一致 | 用成品／代表页／风格说明验证可复用规则并记录偏差；新模型或付费服务仅在授权范围内，否则明确未覆盖，不伪造跨模型一致 |
+| R01 源码／工件／回归 | 当前 HEAD 与旧二进制不是自动同一构建 | 最终提交、编译输入、版本、包摘要、测试发现／pass／fail／skip 一一对应；越界夹具已合法处理 |
+| R02 来源／许可／签名 | notice候选有静态包和37 pin；ad-hoc未公证 | 匹配分发组件的源码／notices／构建材料；最终选定渠道的签名、公证、下载安装验证 |
+| R03 GitHub／tag／Release | 只核对本地 origin 和缓存 refs，未联网查现状 | 安全同步、唯一新tag、Release及资产链接／摘要实际核实；不改仓库可见性，不覆盖旧版本 |
+| R04 客户端更新／回退 | 截至 11/6 原版未接入；11/7 私有下载验签安装路径及临时 0.1.1 副本 helper 更新／App 回退、旧版单独重开已验；真实用户资料／普通 installer menu 未验 | 实现用户所需的客户端更新并实测旧→新、数据保留、失败保留旧版和回退；条件不足须列缺项和方案交用户决定，不能默认仅手动覆盖就算完成 |
+| R05 回写与可使用交付 | 当前仅文档维护 | 所有结果回写权威文件，提供用户操作说明、最终资产、已知限制、剩余外部条件；正常用户能实际完成主流程 |
+
+历史任务0–7是实现工作项，统一归入上述三阶段，不另算开发阶段。原17.2的场景要求继续有效；17.4／18.0／19.1中旧时点状态与门禁解释以本节最新事实和处理规则为准。
+
+
+### 当前阶段状态补记（2026-11-06）
+
+> **历史快照：截至 2026-11-06。** 本节保留当日状态；当前进展见下方 2026-11-07 更新。
+
+- **阶段一（生成／成品）：** 生产 renderer 的离线合成 smoke 已生成 PPTX、PDF、style-guide、DOCX、HTML、Markdown；CJK、`123.40`、表格、引用、图片及 Heiti SC 检查通过。它明确是 synthetic plan。本阶段没有新增真实 provider 请求；历史 DeepSeek 7 次诊断调用仍保留，首轮 `invalid_plan` 原因未知，原始计划未保存，真实 plan→最终工具链成品仍未证明。 合成 run（证据 ID `RENDER-C29-SYNTH`；文件 `SUMMARY.json`）
+- **阶段二（当前候选／回归）：** 首个 0.1.2/build 2 候选 ZIP `c9b852ac…`、main `ada2baa9…`、Runtime `ca8dad31…` 的 isolated native run 中，A01 的 synthetic HTML 被选中并点 Open，但 App isolation guard 拒绝；媒体导入和 save/reopen 未运行。Swift selected regression 109/109（integration harness 仅编译，未执行）；Node 441 项的 432 pass/0 fail/9 platform skips 是 wrapper 更新前的历史正向记录。当前源码树首次全量 Node 实跑为 448 项、437 pass、2 fail、9 skip、exit 1：一个执行环境 PATH 未含 `rg`，fake app lifecycle 与清理本身通过，但 smoke script 内部调用 `rg` 时 clean PATH 未包含 `rg`；另一个是测试静态 regex 只接受 `guard let`，源码现用 `guard var` 做隔离保存目标规范化。修正后的 targeted checks 3/3 通过，full rerun 正在进行；这些是测试/执行环境修复，原 exit1 保留。旧 `ca8dad31…` Runtime full smoke 以 status 78 因私有 fontconfig 目录检查失败；源码 wrapper 已改用 job 内新建 0700 fontconfig/cache root，新 stage fingerprint `c29f21c1…` 的 Runtime verify 与完整 mac-smoke 已通过（11 项，Keychain exact cleanup `-25300`）。旧 `ca8dad31…` 失败收据仍保留。 候选 UI 结果（证据 ID `NATIVE-CANDIDATE-1-FAILED`；文件 `RESULT.json`） · Swift 结果（证据 ID `SECURE-REGRESSION-R1-SWIFT-109-HISTORICAL`；文件 `swift-final.log`） · Node 历史结果（证据 ID `SECURE-REGRESSION-R1-NODE-441-HISTORICAL`；文件 `full-node-fixed-result.txt`） · 当前 exit 1 日志（证据 ID `SECURE-REGRESSION-R1-NODE-FIRST-FAIL`；文件 `node-final.stdout.log`） · 命令（证据 ID `SECURE-REGRESSION-R1-NODE-FIRST-FAIL`；文件 `node-final.command.txt`） · exit（证据 ID `SECURE-REGRESSION-R1-NODE-FIRST-FAIL`；文件 `node-final.exit`） · 失败详情（证据 ID `SECURE-REGRESSION-R1-NODE-FIRST-FAIL`；文件 `node-final.result.txt`） · 修正 focused 3/3（证据 ID `SECURE-REGRESSION-R1-NODE-FOCUSED-3`；文件 `node-focused-r2.stdout.log`） · 旧 Runtime smoke 失败（证据 ID `RUNTIME-CA8DAD31-FAILED`；文件 `mac-smoke.json`） · c29 Runtime smoke（证据 ID `RUNTIME-C29-SMOKE`；文件 `mac-smoke-passed-c29f21.json`） · 已绑定 c29 的 runner（证据 ID `RENDER-C29-RUNNER`；文件 `runner-one-shot-generation.mjs`）
+- **阶段三（交付）：** 尚无最终 App、客户端成功升级／数据保留／失败恢复／回退的实测包；未创建 tag、GitHub Release 或发布资产。逐项 A01–A26 状态及限制见阶段 checkpoint（证据 ID `LOCAL-CLOSURE-2026-11-06`；文件 `CHECKPOINT.md`）; one-shot runner 已绑定 c29 并完成零请求安全自检及新离线 renderer smoke，原 CLI 命令保持不变；仍无真实计划/replay。
+
+<!-- 2026-11-07-current-stage-refresh -->
+### Latest status update (2026-11-07)
+
+- **Stage 1 — generation:** c29 Runtime passed its 11-check macOS smoke, and the existing one-shot runner was rebound to that verified stage without changing the CLI mode. The production renderer passed the offline synthetic-plan checks for PPTX/PDF/style-guide/DOCX/HTML/Markdown, CJK, `123.40`, table, citation and image; there is still no saved real provider plan or new live request. Runtime receipt（证据 ID `RUNTIME-C29-SMOKE`；文件 `mac-smoke-passed-c29f21.json`） · synthetic render summary（证据 ID `RENDER-C29-SYNTH`；文件 `SUMMARY.json`）.
+- **Stage 2 — current candidate/regression:** the second 0.1.2/build 2 candidate uses Runtime c29. Native HTML open, PNG picker import, standard HTML save and same-folder reopen with matching relative assets/sources, Dark-mode content retention, normal exit and cleanup were observed. The AX folder control timed out, so the user selected the exact Output file in the same panel; the post-open snapshot verified the saved result. This is bounded evidence, not a fully automated acceptance. The first candidate’s HTML-import refusal remains historical. Latest full Node suite: 448 tests, 439 pass, 0 fail, 9 platform skips, exit 0; source-status notes the two docs-only link edits after its path-only snapshot. Candidate result（证据 ID `NATIVE-CANDIDATE-2`；文件 `RESULT.json`） · saved files（证据 ID `NATIVE-CANDIDATE-2`；文件 `SAVED-FILES.json`） · preflight（证据 ID `NATIVE-CANDIDATE-2`；文件 `PREFLIGHT.json`） · Node result（证据 ID `SECURE-REGRESSION-R1-NODE-FINAL`；文件 `node-final-r2.result.txt`） · skip list（证据 ID `SECURE-REGRESSION-R1-NODE-FINAL`；文件 `node-final-r2.skips.txt`）.
+- **Regression and update status (source HEAD `1148b600`):** the full Node suite passed 448 tests, 439 pass/0 fail/9 platform skips (evidence ID `SECURE-REGRESSION-R1-NODE`, file `node-final-r2.result.txt`); the full Swift suite passed 110/110 `MavisoNativeTests` (ID `SECURE-REGRESSION-R1-SWIFT`, file `swift-final-r2.result.txt`; integration harness compiled but did not run). Node used the existing `dist` helper binaries; the c29 Runtime smoke is separately recorded as ID `RUNTIME-C29-SMOKE`, file `mac-smoke-passed-c29f21.json`. Third candidate: ZIP digest prefix `c10cebd0…`, main executable prefix `851f884f…`, Runtime fingerprint `c29f21c18a13d1044e7ff5f0ae8e9b6c2bc36f326ce5468c138b58191da92c3b`; artifact record ID `20261106-delivery-updater`, file `rootfix-source-and-artifact-manifest.json`, SHA-256 `37f9ea6730be763720b41d80974c5e50e5b2f3a7a68e5343288fee7de92596af`. Tampered-signature rejection passed with the prior version and data digest unchanged (same ID, file `helper-negative-rootfix.json`). The manual private-download and client-signature installation path is implemented. In isolation, the helper returned exit 0 and the app rollback menu reported `rolledBack`; the corrected receipt binds the observed live `0.1.2 build 2` bundle on disk to main SHA `851f884f…` and the restored `0.1.1` bundle to `8310f0dd…`, with the synthetic sentinel unchanged. A separate isolated reopen of the restored old binary exited and cleaned up successfully; rollback itself does not relaunch it. The old `0.1.1` copy had no updater menu, so its update used the helper bootstrap; this does not verify an ordinary installer-menu update or touch the normal user profile. Evidence ID `20261106-delivery-updater`: `helper-update-rollback-rootfix.json` SHA-256 `7a06d6cbda1f6bdfcbf632b5ca29bce2e807dedfa5a800ef45b5954d1cc3b37d`; `helper-old-reopen-rootfix.json` SHA-256 `63b45440ecfedd502a305bdd6e63c50a1da55d0f082d363da6edb49dc9b1ed97`; tampered-signature rejection `helper-negative-rootfix.json` SHA-256 `0e1d1dfa87d4f37923dadfd9bce03d465d8e383bd8690dbae37d9718153d5eb9`; candidate manifest `rootfix-source-and-artifact-manifest.json` SHA-256 `37f9ea6730be763720b41d80974c5e50e5b2f3a7a68e5343288fee7de92596af`. User-accepted route: private GitHub manual download followed by client signature verification/install, free-only CI, and no Apple Developer ID/notarization or formal public distribution. No real provider requests were made on 2026-11-07. Production/real-user-data update, tag, Release, and publication remain unverified.
+- **Stage 3 — delivery:** corrected evidence confirms the isolated helper update and app rollback on a temporary `0.1.1` copy; production and real-user-data update remain unverified. The user-accepted channel is private GitHub manual download with client signature verification/install, free-only CI, and no Apple notarization/formal public distribution. No tag, Release, or publication is verified. Current A01–A26 evidence status and limits: latest checkpoint（证据 ID `LOCAL-CLOSURE-2026-11-06`；文件 `CHECKPOINT.md`）.
