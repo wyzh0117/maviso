@@ -205,6 +205,19 @@ final class IsolatedAcceptanceLaunchTests:XCTestCase {
         XCTAssertThrowsError(try MavisoLaunchMode.parse(arguments:["Maviso","--maviso-isolated-document-acceptance-unknown"]))
     }
 
+    func testDocumentAcceptanceSessionPassesCanonicalRootToUpdater()throws{
+        let temp=FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let canonicalRoot=temp.appendingPathComponent("Maviso-Isolated-Acceptance-\(UUID())",isDirectory:true)
+        let aliasPath=try XCTUnwrap(systemAlias(of:canonicalRoot.path))
+        let aliasedRoot=URL(fileURLWithPath:aliasPath,isDirectory:true)
+        let session=try IsolatedAcceptanceSession.create(at:aliasedRoot,temporaryDirectory:temp,acceptsSyntheticDocuments:true)
+        defer{if !session.didClean{_=session.cleanup(workerStopped:true)}}
+
+        XCTAssertEqual(session.root,canonicalRoot)
+        XCTAssertNoThrow(try MavisoUpdateHelperRunner.validateIsolatedRoot(session.root))
+        XCTAssertThrowsError(try MavisoUpdateHelperRunner.validateIsolatedRoot(aliasedRoot))
+    }
+
     func testDocumentAcceptanceSeedsPrivateHTMLAndPNGAndRejectsEscapingPaths()throws{
         let temp=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-document-acceptance-tests-\(UUID())",isDirectory:true)
         try FileManager.default.createDirectory(at:temp,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])

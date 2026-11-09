@@ -10,6 +10,11 @@ import {fileURLToPath} from 'node:url';
 
 const ROOT=path.resolve(import.meta.dirname,'..'),EVIDENCE_HOME=path.resolve(ROOT,'../..','.maviso-acceptance-evidence'),SHA=/^[a-f0-9]{64}$/,COMMIT=/^[a-f0-9]{40}$/,CRITERIA=Array.from({length:26},(_,i)=>`A${String(i+1).padStart(2,'0')}`),CANDIDATE_ARCHIVE=/^dist\/(?:Maviso-macos26-arm64\.zip|(?:candidate|staged|delivery-stage|provisional-notice-repack)-[A-Za-z0-9-]+\/(?:app-build\/)?Maviso(?:-[A-Za-z0-9._-]+)?\.zip)$/;
 const fail=(condition,message)=>assert(condition,message);
+export function sourceApplicationBuild(script){
+ const builds=[...script.matchAll(/^APP_BUILD=([1-9][0-9]*)$/gm)].map(([,value])=>value);
+ fail(builds.length===1,'Expected one positive APP_BUILD in scripts/native-build.sh');
+ return builds[0];
+}
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const crc32=bytes=>{let crc=0xffffffff;for(const byte of bytes){crc^=byte;for(let bit=0;bit<8;bit++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}return(crc^0xffffffff)>>>0;};
 function validPng(bytes){
@@ -154,7 +159,9 @@ async function verifyCandidate(candidate){
  fail(process.platform==='darwin','Candidate verification requires macOS');
  const head=command('/usr/bin/git',['rev-parse','HEAD']),tree=command('/usr/bin/git',['rev-parse','HEAD^{tree}']),dirty=command('/usr/bin/git',['status','--porcelain']);
  fail(COMMIT.test(candidate.sourceCommit)&&candidate.sourceCommit===head&&COMMIT.test(candidate.sourceTree)&&candidate.sourceTree===tree&&!dirty,'Candidate must bind the exact clean source commit and tree');
- const pkg=JSON.parse(await readFile(path.join(ROOT,'package.json'),'utf8'));fail(candidate.version?.shortVersion===pkg.version&&String(candidate.version?.build)==='2','Candidate version/build does not match source');
+ const pkg=JSON.parse(await readFile(path.join(ROOT,'package.json'),'utf8'));
+ const sourceBuild=sourceApplicationBuild(await readFile(path.join(ROOT,'scripts/native-build.sh'),'utf8'));
+ fail(candidate.version?.shortVersion===pkg.version&&String(candidate.version?.build)===sourceBuild,'Candidate version/build does not match source');
  const productionInputFingerprint=command(process.execPath,[path.join(ROOT,'scripts/runtime-fingerprint.mjs')]);fail(SHA.test(productionInputFingerprint)&&candidate.productionInputFingerprint===productionInputFingerprint,'Production input fingerprint mismatch');
  const sourceManifestPath='release/runtime-sources.json',manifestFile=await readFile(path.join(ROOT,sourceManifestPath));fail(candidate.runtimeSourcesManifestSha256===digest(manifestFile),'Runtime source manifest digest mismatch');
  const sourceManifest=JSON.parse(manifestFile.toString('utf8'));fail(sourceManifest.schemaVersion===1&&Array.isArray(sourceManifest.artifacts)&&sourceManifest.artifacts.length>0&&sourceManifest.artifacts.every(x=>SHA.test(x.sha256)&&Number.isSafeInteger(x.bytes)&&x.bytes>0&&new URL(x.url).protocol==='https:'),'Runtime source manifest invalid');command('/bin/bash',['scripts/release-runtime-sources.sh','--check']);
