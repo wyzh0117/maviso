@@ -1239,7 +1239,7 @@ The exact serial suite is 459 total / 448 pass / 2 fail / 9 skip (111.4s). Both 
 The one App test is authorized up to US$0.62, but no usable credential was securely entered and no provider request or charge occurred. Historical STAGE1-RENDER-20261107-R1 has 54/54 artifact-to-ledger digest matches and five format events; raw SUMMARY remains failed and replay mismatches the unavailable original snapshot. It cannot replace current App one-shot/replay acceptance. Exact Actions cleanup and retained-record scan are in docs/native-local-handoff.md. No remote write occurred.
 
 
-See the c099 source-addendum readback in docs/native-local-handoff.md: the offline 43-pin addendum SHA-256 is 6e6487352fdfb20ef816d8609299fe872d14b4ab8fbd27ec5123d0587e70dc66; it excludes the separately scoped LibreOffice source archive and does not change the signed App ZIP.
+See the c099 source-addendum readback in docs/native-local-handoff.md: the offline 43-pin addendum SHA-256 is 1535fb28d8a83332c19c04a913af98b0e8834a04a47e7cd8c025a6a3120dd953; it excludes the separately scoped LibreOffice source archive and does not change the signed App ZIP.
 
 ### Final exact-App serial result — 2026-11-10
 

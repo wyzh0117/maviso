@@ -237,7 +237,7 @@ The separate relocated onedir feasibility check has not changed product inputs: 
 Detailed evidence and digest-bound scan summaries are in docs/native-local-handoff.md. Do not call this build release-ready.
 
 
-See the c099 source-addendum readback in docs/native-local-handoff.md: the offline 43-pin addendum SHA-256 is 6e6487352fdfb20ef816d8609299fe872d14b4ab8fbd27ec5123d0587e70dc66; it excludes the separately scoped LibreOffice source archive and does not change the signed App ZIP.
+See the c099 source-addendum readback in docs/native-local-handoff.md: the offline 43-pin addendum SHA-256 is 1535fb28d8a83332c19c04a913af98b0e8834a04a47e7cd8c025a6a3120dd953; it excludes the separately scoped LibreOffice source archive and does not change the signed App ZIP.
 
 ### Final exact-App serial result — 2026-11-10
 

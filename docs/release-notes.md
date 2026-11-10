@@ -147,7 +147,7 @@ A separate relocated onedir feasibility check is not part of this release candid
 A new local 0.1.3/build3 candidate was assembled from source cee011c with Runtime fingerprint c099008cff054017a4cda1717572eed7102c3d9c32341a34587cbf18aedf212e. Candidate ZIP SHA-256: e395be0f7cdeb3be81a2ba963c571d636c3cfe97f04a473526510e5490e588ae. This remains an internal candidate, not a release. The exact package has not passed App UI acceptance; its launch-bound receipt recorded no UI controls. The current serial suite is 459 total / 448 passed / 2 failed / 9 skipped, with two synthetic child-process startup timeouts under review. Do not present the older d4e251de… candidate’s UI receipts as validation of this build.
 
 
-See the c099 source-addendum readback in docs/native-local-handoff.md: the offline 43-pin addendum SHA-256 is 6e6487352fdfb20ef816d8609299fe872d14b4ab8fbd27ec5123d0587e70dc66; it excludes the separately scoped LibreOffice source archive and does not change the signed App ZIP.
+See the c099 source-addendum readback in docs/native-local-handoff.md: the offline 43-pin addendum SHA-256 is 1535fb28d8a83332c19c04a913af98b0e8834a04a47e7cd8c025a6a3120dd953; it excludes the separately scoped LibreOffice source archive and does not change the signed App ZIP.
 
 ### Final internal test checkpoint — 2026-11-10
 
