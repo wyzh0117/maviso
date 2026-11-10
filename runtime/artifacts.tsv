@@ -2,6 +2,6 @@
 node|node-v24.22.1-darwin-arm64.tar.gz|89c682593d76cd44233fa53b1563264e7de9cbb189cad169135c5b4fadfbc0a7|53062778|https://nodejs.org/dist/v24.22.1/node-v24.22.1-darwin-arm64.tar.gz
 libreoffice|LibreOffice_26.8.1_MacOS_aarch64.dmg|ca074e0b13571efb30a31fc531c5f95e997030637325e5d5de92d67aefdf0dfc|298845477|https://download.documentfoundation.org/libreoffice/stable/26.8.1/mac/aarch64/LibreOffice_26.8.1_MacOS_aarch64.dmg
 ffmpeg|ffmpeg-8.1.3.tar.xz|7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3|0|https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz
-ytdlp|yt-dlp_macos|9667d2822ce3bc2e39a4f1097dbae2582b36622c24c08619f07815e7768645f1|22471296|local-cache
+ytdlp|yt-dlp-onedir-arm64.tar.gz|cfe751dc881f0c3d29d3a1b55fecb98260d2f9197afb19606017a88fad33dbc9|22311758|local-cache
 ytdlp-source|yt-dlp-2026.10.26-no-shahid-source.tar.gz|bfdb583fccec53b665a48066e2a8c2fd6e235c7864b4ff706be6e901cf380cb5|3164496|local-cache
 ytdlp-licenses|THIRD_PARTY_LICENSES.txt|472aefe951c7db35e1657c1d13fd337140511ed6f2b329205105ad441c5a02b7|243550|https://raw.githubusercontent.com/yt-dlp/yt-dlp/f264a6cbd1f630894da0f368df00f8aae50140e0/THIRD_PARTY_LICENSES.txt

@@ -56,7 +56,7 @@ cp "$ROOT/docs/runtime-sources.md" "$STAGE/runtime-sources/README.md"
 for FILE in scripts/runtime-ffmpeg.sh scripts/runtime-download.sh scripts/runtime-check-license.sh; do
  cp "$ROOT/$FILE" "$STAGE/runtime-sources/maviso/$FILE"
 done
-cp "$ROOT/runtime/artifacts.tsv" "$ROOT/runtime/THIRD_PARTY_NOTICES.md" "$STAGE/runtime-sources/maviso/runtime/"
+cp "$ROOT/runtime/artifacts.tsv" "$ROOT/runtime/THIRD_PARTY_NOTICES.md" "$ROOT/runtime/extract-ytdlp-onedir.py" "$STAGE/runtime-sources/maviso/runtime/"
 printf '%s\n' "$EXPECTED" > "$STAGE/runtime-sources/packaging-source.sha256"
 node - "$STAGE/runtime-sources" <<'NODE'
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),root=process.argv[2];

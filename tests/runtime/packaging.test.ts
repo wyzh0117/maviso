@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile,mkdtemp,writeFile,rm,symlink,mkdir,rename} from 'node:fs/promises';
+import {readFile,mkdtemp,writeFile,rm,symlink,mkdir,rename,chmod,stat} from 'node:fs/promises';
 import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -15,13 +15,22 @@ test('runtime artifacts pin upstream URLs or explicit local-only hashes',async()
  const lines=text.split('\n').filter(s=>s&&!s.startsWith('#'));const ids=new Set<string>();
  for(const line of lines){const [id,file,hash,size,url]=line.split('|');assert.equal(line.split('|').length,5);assert(!ids.has(id));ids.add(id);assert.match(hash,/^[a-f0-9]{64}$/);assert.match(size,/^[0-9]+$/);if(url==='local-cache'){assert(['ytdlp','ytdlp-source'].includes(id));}else{assert(new URL(url).protocol==='https:');assert(!url.includes('/latest/'));assert.equal(path.basename(new URL(url).pathname),file);}}
  assert.deepEqual([...ids].sort(),['ffmpeg','libreoffice','node','ytdlp','ytdlp-source','ytdlp-licenses'].sort());
- assert.match(text,/ytdlp\|yt-dlp_macos\|9667d2822ce3bc2e39a4f1097dbae2582b36622c24c08619f07815e7768645f1\|22471296\|local-cache/);
+ assert.match(text,/ytdlp\|yt-dlp-onedir-arm64\.tar\.gz\|cfe751dc881f0c3d29d3a1b55fecb98260d2f9197afb19606017a88fad33dbc9\|22311758\|local-cache/);
  assert.match(text,/ytdlp-source\|yt-dlp-2026\.10\.26-no-shahid-source\.tar\.gz\|bfdb583fccec53b665a48066e2a8c2fd6e235c7864b4ff706be6e901cf380cb5\|3164496\|local-cache/);
  assert.match(text,/89c682593d76cd44233fa53b1563264e7de9cbb189cad169135c5b4fadfbc0a7/);
- assert.match(text,/9667d2822ce3bc2e39a4f1097dbae2582b36622c24c08619f07815e7768645f1/);
+ assert.match(text,/cfe751dc881f0c3d29d3a1b55fecb98260d2f9197afb19606017a88fad33dbc9/);
+ const manifest=JSON.parse(await readFile(path.join(root,'release/runtime-sources.json'),'utf8'));
+ assert.equal(manifest.binaryInspection.assetSHA256,'3ccc6ea07af9abcb98e9ee1865906639f036205edc5601513cd0f1e03b79b3ba');
+ assert.equal(manifest.binaryInspection.distributionArchive.sha256,'cfe751dc881f0c3d29d3a1b55fecb98260d2f9197afb19606017a88fad33dbc9');
 });
 test('packaging rejects every case-insensitive Shahid extractor name',async()=>{
  const text=await readFile(path.join(root,'scripts/package-runtime.sh'),'utf8');assert.match(text,/! grep -Fiq 'shahid'/);
+});
+test('runtime verifier preserves the fixed yt-dlp path with an exact relative onedir link',async()=>{
+ const pack=await readFile(path.join(root,'scripts/package-runtime.sh'),'utf8');
+ const verify=await readFile(path.join(root,'scripts/runtime-verify.sh'),'utf8');
+ assert.match(pack,/ln -s 'yt-dlp-onedir\/yt-dlp_macos' "\$OUT\/bin\/yt-dlp"/);
+ assert.match(verify,/readlink "\$RUNTIME\/bin\/yt-dlp"\)" == 'yt-dlp-onedir\/yt-dlp_macos'/);
 });
 test('verified cache rejects replaced bytes and symlinks without executing downloads',async()=>{
  const dir=await mkdtemp(path.join(tmpdir(),'maviso-runtime-test-'));
@@ -29,6 +38,63 @@ test('verified cache rejects replaced bytes and symlinks without executing downl
  const run=(h:string)=>spawnSync('bash',['scripts/runtime-download.sh','--verify',file,h,'11'],{cwd:root,encoding:'utf8'});
  assert.equal(run(hash).status,0);await writeFile(file,'evil bytes!');assert.notEqual(run(hash).status,0);
  assert.notEqual(run('x'.repeat(64)).status,0);await rm(file);await writeFile(path.join(dir,'target'),'known bytes');await symlink(path.join(dir,'target'),file);assert.notEqual(run(hash).status,0);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('yt-dlp onedir extraction accepts its pinned shape and rejects unsafe tar members',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'maviso-ytdlp-onedir-test-'));await chmod(dir,0o700);
+ const helper=path.join(root,'runtime/extract-ytdlp-onedir.py');
+ const python=`import io,json,sys,tarfile
+archive,raw=sys.argv[1:]; rows=json.loads(raw)
+with tarfile.open(archive,'w:gz',format=tarfile.PAX_FORMAT) as tar:
+ root=tarfile.TarInfo('yt-dlp-onedir');root.type=tarfile.DIRTYPE;root.mode=0o755;tar.addfile(root)
+ for row in rows:
+  item=tarfile.TarInfo(row['name']);item.mode=row.get('mode',0o644);kind=row['kind']
+  if kind=='dir':item.type=tarfile.DIRTYPE;tar.addfile(item)
+  elif kind=='symlink':item.type=tarfile.SYMTYPE;item.linkname=row['target'];tar.addfile(item)
+  elif kind=='hardlink':item.type=tarfile.LNKTYPE;item.linkname=row['target'];tar.addfile(item)
+  elif kind=='fifo':item.type=tarfile.FIFOTYPE;tar.addfile(item)
+  elif kind=='pax':item.pax_headers={'comment':'unsafe'};data=b'x';item.type=tarfile.REGTYPE;item.size=len(data);tar.addfile(item,io.BytesIO(data))
+  else:
+   data=row.get('data','').encode();item.type=tarfile.REGTYPE;item.size=len(data);tar.addfile(item,io.BytesIO(data))`;
+ const base=[
+  {name:'yt-dlp-onedir/yt-dlp_macos',kind:'file',mode:0o755,data:'synthetic executable'},
+  {name:'yt-dlp-onedir/_internal',kind:'dir',mode:0o755},
+  {name:'yt-dlp-onedir/_internal/runtime.dat',kind:'file',data:'runtime'},
+  {name:'yt-dlp-onedir/Python.framework',kind:'dir',mode:0o755},
+  {name:'yt-dlp-onedir/Python.framework/Versions',kind:'dir',mode:0o755},
+  {name:'yt-dlp-onedir/Python.framework/Versions/3.14',kind:'dir',mode:0o755},
+  {name:'yt-dlp-onedir/Python.framework/Versions/3.14/Python',kind:'file',mode:0o755,data:'framework'},
+  {name:'yt-dlp-onedir/Python.framework/Versions/Current',kind:'symlink',target:'3.14'},
+  {name:'yt-dlp-onedir/Python.framework/Python',kind:'symlink',target:'Versions/Current/Python'},
+ ];
+ async function fixture(name:string,rows:any[]){
+  const archive=path.join(dir,name),manifest=path.join(dir,`${name}.tsv`);
+  const created=spawnSync('python3',['-c',python,archive,JSON.stringify(rows)],{cwd:root,encoding:'utf8'});
+  assert.equal(created.status,0,created.stderr);
+  const bytes=await readFile(archive),sha=createHash('sha256').update(bytes).digest('hex');
+  await writeFile(manifest,`ytdlp|${name}|${sha}|${bytes.length}|local-cache\n`);
+  return {archive,manifest};
+ }
+ try{
+  const valid=await fixture('valid.tar.gz',base),destination=path.join(dir,'valid'),inventory=path.join(dir,'valid-inventory.json');
+  const accepted=spawnSync('python3',[helper,valid.archive,destination,valid.manifest,inventory],{cwd:root,encoding:'utf8'});
+  assert.equal(accepted.status,0,accepted.stderr);assert.equal(await readFile(path.join(destination,'_internal/runtime.dat'),'utf8'),'runtime');
+  assert.equal((await readFile(path.join(destination,'Python.framework/Python'))).toString(),'framework');
+  const receipt=JSON.parse(await readFile(inventory,'utf8'));assert.equal(receipt.regularFiles,3);assert.equal(receipt.symlinks,2);assert.match(receipt.treeSha256,/^[a-f0-9]{64}$/);
+  assert.equal((await stat(inventory)).mode&0o777,0o600);
+  for(const [name,rows] of [
+   ['traversal.tar.gz',[...base,{name:'yt-dlp-onedir/../escape',kind:'file',data:'x'}]],
+   ['escape-link.tar.gz',[...base,{name:'yt-dlp-onedir/escape',kind:'symlink',target:'../../outside'}]],
+   ['hardlink.tar.gz',[...base,{name:'yt-dlp-onedir/hard',kind:'hardlink',target:'yt-dlp-onedir/yt-dlp_macos'}]],
+   ['special.tar.gz',[...base,{name:'yt-dlp-onedir/fifo',kind:'fifo'}]],
+   ['pax.tar.gz',[...base,{name:'yt-dlp-onedir/pax',kind:'pax'}]],
+   ['duplicate.tar.gz',[...base,{name:'yt-dlp-onedir/_internal/runtime.dat',kind:'file',data:'shadow'}]],
+  ]){
+   const invalid=await fixture(name,rows),out=path.join(dir,name+'.out'),receiptPath=path.join(dir,name+'.receipt');
+   const rejected=spawnSync('python3',[helper,invalid.archive,out,invalid.manifest,receiptPath],{cwd:root,encoding:'utf8'});
+   assert.equal(rejected.status,65,name);assert.equal(await readFile(path.join(dir,'outside')).catch(()=>null),null,name);
+   assert.equal(await readFile(receiptPath).catch(()=>null),null,name);
+  }
  }finally{await rm(dir,{recursive:true,force:true});}
 });
 test('FFmpeg configure explicitly selects the SDK and receives no inherited credentials',async()=>{

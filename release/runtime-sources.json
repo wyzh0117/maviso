@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "runtimeSourceFingerprint": "7e889c6bc7b318bebefc87fa1f5ebbac5d955a0670eff9ba9606b1d4b73e2582",
+  "runtimeSourceFingerprint": "a5268c4d5638732652891b5fdc73e4b1484ff7c3bca1d560d65ff7d76ed38e54",
   "upstreamYtDlpCommit": "f264a6cbd1f630894da0f368df00f8aae50140e0",
   "artifacts": [
     {
@@ -440,8 +440,11 @@
         "sourceSha256": "bfdb583fccec53b665a48066e2a8c2fd6e235c7864b4ff706be6e901cf380cb5",
         "sourceBytes": 3164496,
         "sourceTransformation": "Omitted the Shahid extractor source; all other audited source files are retained.",
-        "binarySha256": "9667d2822ce3bc2e39a4f1097dbae2582b36622c24c08619f07815e7768645f1",
-        "binaryBytes": 22471296,
+        "binarySha256": "3ccc6ea07af9abcb98e9ee1865906639f036205edc5601513cd0f1e03b79b3ba",
+        "binaryBytes": 10422592,
+        "distributionArchiveSha256": "cfe751dc881f0c3d29d3a1b55fecb98260d2f9197afb19606017a88fad33dbc9",
+        "distributionArchiveBytes": 22311758,
+        "distributionTreeSha256": "0fd127836c5339ad494d2978138226afabb1f12e63b2a058d28c11d856b09280",
         "python": "3.14.7",
         "pythonSourceSha256": "62859805f6fdf25e2bcbf3fa3217801e1996887ca33e6a2af80674bdfa2dbe07",
         "pythonFormulaSha256": "7a6703f1601fa9801d15ae27fab3239f69dbdbe8de719a07056f42dcfa5be723",
@@ -454,7 +457,7 @@
           "6ed08a22495ec99ca9071fbeb73ffb3e2063a1c537c122707719d767c56c19ff",
           "dee4a92cf758e7176a048d9490179ee5a36dfcc92a96f09a9a88dcec05450dab"
         ],
-        "buildCommand": "python -m bundle.pyinstaller --target-architecture arm64 --clean",
+        "buildCommand": "python -m bundle.pyinstaller --target-architecture arm64 --clean --onedir",
         "uvLockSha256": "dbc7c817def77272892d20e89ef549a15b93783c021bc16d112a8f12e80704c3",
         "buildSourceFileSha256": {
           "bundle/pyinstaller.py": "792b2e882d469b46e46f15707bf1869a2c043f7e89c79bc75f8725014482759a",
@@ -470,13 +473,22 @@
     }
   ],
   "binaryInspection": {
-    "assetSHA256": "9667d2822ce3bc2e39a4f1097dbae2582b36622c24c08619f07815e7768645f1",
-    "assetBytes": 22471296,
+    "assetSHA256": "3ccc6ea07af9abcb98e9ee1865906639f036205edc5601513cd0f1e03b79b3ba",
+    "assetBytes": 10422592,
     "executed": false,
     "python": "3.14.7",
     "ytDlpVersion": "2026.10.26",
     "targetArchitecture": "arm64",
     "excludedExtractorModulePresent": false,
+    "distributionArchive": {
+      "filename": "yt-dlp-onedir-arm64.tar.gz",
+      "sha256": "cfe751dc881f0c3d29d3a1b55fecb98260d2f9197afb19606017a88fad33dbc9",
+      "bytes": 22311758,
+      "treeSha256": "0fd127836c5339ad494d2978138226afabb1f12e63b2a058d28c11d856b09280",
+      "regularFiles": 130,
+      "symlinks": 4,
+      "regularFileBytes": 44454543
+    },
     "embeddedNoticeSHA256": "472aefe951c7db35e1657c1d13fd337140511ed6f2b329205105ad441c5a02b7",
     "mutagen": "1.48.1",
     "certifi": "2026.10.23",
@@ -512,7 +524,7 @@
     "javascriptPins": "yt-dlp-ejs 0.8.0 package.json/package-lock.json.",
     "nodePins": "Node 24.22.1 source archive is included and contains runtime-bundled OpenSSL 3.5.9 source.",
     "ytDlpSource": "A hash-pinned derivative of upstream commit f264a6cbd1f630894da0f368df00f8aae50140e0 omits only the Shahid extractor source; original source archives are not included.",
-    "runtimeInputPolicy": "Clean yt-dlp binary and source archive are preseeded local-cache inputs. Hosted Runtime packaging fails closed when those exact inputs are unavailable.",
+    "runtimeInputPolicy": "Clean yt-dlp onedir distribution archive and source archive are preseeded local-cache inputs. Hosted Runtime packaging fails closed when those exact inputs are unavailable.",
     "buildEquivalence": "Bit-for-bit rebuild equivalence has not been established.",
     "note": "System libSystem/libbz2/libffi supplied by macOS are not redistributed source assets."
   }

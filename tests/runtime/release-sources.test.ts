@@ -9,7 +9,8 @@ test('source addendum pins clean Runtime source and exact dependency versions wi
  assert(!m.artifacts.some((a:any)=>['readline','libintl','libidn2','libunistring'].includes(a.id)));
  assert(!m.artifacts.some((a:any)=>['yt-dlp-build-source','yt-dlp-release-source'].includes(a.id)));
  assert.equal((byId.get('yt-dlp-clean-source') as any).sourceType,'local-cache');
- assert.equal(m.binaryInspection.assetSHA256,'9667d2822ce3bc2e39a4f1097dbae2582b36622c24c08619f07815e7768645f1');
+ assert.equal(m.binaryInspection.assetSHA256,'3ccc6ea07af9abcb98e9ee1865906639f036205edc5601513cd0f1e03b79b3ba');
+ assert.equal(m.binaryInspection.distributionArchive.sha256,'cfe751dc881f0c3d29d3a1b55fecb98260d2f9197afb19606017a88fad33dbc9');
  assert.equal(m.binaryInspection.excludedExtractorModulePresent,false);
 });
 test('source script validates pins without network and verify-only fails closed on missing cache',async()=>{
@@ -19,9 +20,10 @@ test('source script validates pins without network and verify-only fails closed 
  try{const verify=spawnSync('bash',[script,'--verify-addendum',dir],{cwd:root,encoding:'utf8'});assert.equal(verify.status,65);assert.match(verify.stderr,/Missing or symlinked/);}
  finally{await rm(dir,{recursive:true,force:true});}
 });
-test('FFmpeg addendum ships both the original build script and its checksum helper',async()=>{
+test('source addendum ships the runtime extractor and both FFmpeg helpers',async()=>{
  const script=await readFile(path.join(root,'scripts/release-runtime-sources.sh'),'utf8');
  assert(script.includes('scripts/runtime-ffmpeg.sh'));assert(script.includes('scripts/runtime-download.sh'));
+ assert(script.includes('runtime/extract-ytdlp-onedir.py'));
  assert(!script.includes('eval '));assert(!script.includes('gh release'));
 });
 
