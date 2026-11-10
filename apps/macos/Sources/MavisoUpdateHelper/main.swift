@@ -11,13 +11,17 @@ import MavisoNative
                 guard let target=targetIdentity(args,5) else{throw MavisoUpdateError.invalid("安装目录身份参数无效")}
                 let recovery=try MavisoUpdateHelperRunner.install(manifestURL:URL(fileURLWithPath:args[1]),currentBundleURL:URL(fileURLWithPath:args[2]),controlRoot:URL(fileURLWithPath:args[3]),parentPID:Int32(args[4]) ?? -1,expectedTargetIdentity:target)
                 if ProcessInfo.processInfo.environment["MAVISO_INTERACTIVE_RECOVERY_ALERT"]=="1",let recovery{presentRecoveryAlert(recovery)}
+                try MavisoUpdateHelperRunner.requireNoInstallRecovery(recovery)
             case "--install-isolated" where args.count==10:
                 guard let target=targetIdentity(args,5) else{throw MavisoUpdateError.invalid("安装目录身份参数无效")}
-                try MavisoUpdateHelperRunner.install(manifestURL:URL(fileURLWithPath:args[1]),currentBundleURL:URL(fileURLWithPath:args[2]),controlRoot:URL(fileURLWithPath:args[3]),parentPID:Int32(args[4]) ?? -1,expectedTargetIdentity:target,isolatedDocumentRoot:URL(fileURLWithPath:args[9]))
+                let recovery=try MavisoUpdateHelperRunner.install(manifestURL:URL(fileURLWithPath:args[1]),currentBundleURL:URL(fileURLWithPath:args[2]),controlRoot:URL(fileURLWithPath:args[3]),parentPID:Int32(args[4]) ?? -1,expectedTargetIdentity:target,isolatedDocumentRoot:URL(fileURLWithPath:args[9]))
+                try MavisoUpdateHelperRunner.requireNoInstallRecovery(recovery)
             case "--bootstrap" where args.count==3:
-                try bootstrap(manifest:URL(fileURLWithPath:args[1]),app:URL(fileURLWithPath:args[2]),isolatedRoot:nil)
+                let recovery=try bootstrap(manifest:URL(fileURLWithPath:args[1]),app:URL(fileURLWithPath:args[2]),isolatedRoot:nil)
+                try MavisoUpdateHelperRunner.requireNoInstallRecovery(recovery)
             case "--bootstrap-isolated" where args.count==4:
-                try bootstrap(manifest:URL(fileURLWithPath:args[1]),app:URL(fileURLWithPath:args[2]),isolatedRoot:URL(fileURLWithPath:args[3]))
+                let recovery=try bootstrap(manifest:URL(fileURLWithPath:args[1]),app:URL(fileURLWithPath:args[2]),isolatedRoot:URL(fileURLWithPath:args[3]))
+                try MavisoUpdateHelperRunner.requireNoInstallRecovery(recovery)
             case "--rollback" where args.count==8:
                 guard let target=targetIdentity(args,4) else{throw MavisoUpdateError.invalid("回退目录身份参数无效")}
                 let recovery=try MavisoUpdateHelperRunner.rollback(currentBundleURL:URL(fileURLWithPath:args[1]),controlRoot:URL(fileURLWithPath:args[2]),parentPID:Int32(args[3]) ?? -1,expectedTargetIdentity:target)
@@ -50,13 +54,15 @@ import MavisoNative
         return MavisoUpdateTargetIdentity(bundleDevice:bundleDevice,bundleInode:bundleInode,parentDevice:parentDevice,parentInode:parentInode)
     }
 
-    private static func bootstrap(manifest:URL,app:URL,isolatedRoot:URL?)throws {
+    private static func bootstrap(manifest:URL,app:URL,isolatedRoot:URL?)throws->MavisoUpdateStatus? {
         let control=try MavisoUpdateControl.create()
         let update: MavisoVerifiedUpdate
         do{update=try MavisoUpdatePackage.verify(manifestURL:manifest,currentBundleURL:app)}catch{MavisoUpdateControl.remove(control.root);throw error}
-        do{try MavisoUpdateHelperRunner.install(manifestURL:update.manifestURL,currentBundleURL:app,controlRoot:control.root,parentPID:0,expectedTargetIdentity:update.targetIdentity,isolatedDocumentRoot:isolatedRoot)}catch{
+        let recovery:MavisoUpdateStatus?
+        do{recovery=try MavisoUpdateHelperRunner.install(manifestURL:update.manifestURL,currentBundleURL:app,controlRoot:control.root,parentPID:0,expectedTargetIdentity:update.targetIdentity,isolatedDocumentRoot:isolatedRoot)}catch{
             if MavisoUpdateStatusFile.read(from:control.root)?.state != "recoveryRequired"{MavisoUpdatePackage.discard(update);MavisoUpdateControl.remove(control.root)}
             throw error
         }
+        return recovery
     }
 }

@@ -194,7 +194,7 @@ public enum MavisoUpdateHelperRunner {
                     return recovery
                 }
                 let result=finishAutomaticInstallRollback(currentBundleURL:currentBundleURL,stagedBundleURL:staged,controlRoot:control.root,version:update.manifest.version,build:update.manifest.build,isolated:isolatedRoot != nil,rolledBackMessage:isolatedRoot == nil ? "更新失败，旧版本已恢复。":"隔离验收更新失败；旧应用已恢复并保持退出，避免访问真实用户资料。",reverseSwap:{
-                    try MavisoAtomicBundleSwap.exchange(currentBundleURL,with:staged,expectedCurrent:stagedIdentity,expectedStaged:MavisoFileIdentity(device:update.targetIdentity.bundleDevice,inode:update.targetIdentity.bundleInode))
+                    try MavisoAtomicBundleSwap.exchange(currentBundleURL,with:staged,expectedCurrent:stagedIdentity,expectedCurrentParent:MavisoFileIdentity(device:update.targetIdentity.parentDevice,inode:update.targetIdentity.parentInode),expectedStaged:MavisoFileIdentity(device:update.targetIdentity.bundleDevice,inode:update.targetIdentity.bundleInode))
                     exchanged=false
                 },relaunchRestored:{try launchWithLaunchServices(currentBundleURL,arguments:[])})
                 guard result.state != "recoveryRequired" else{return result}
@@ -212,7 +212,7 @@ public enum MavisoUpdateHelperRunner {
 
     static func finishAutomaticInstallRollback(currentBundleURL:URL,stagedBundleURL:URL,controlRoot:URL,version:String,build:String,isolated:Bool,rolledBackMessage:String,reverseSwap:()throws->Void,relaunchRestored:()throws->Void)->MavisoUpdateStatus {
         do{try reverseSwap()}catch{
-            let recovery=automaticInstallRecoveryStatus(currentBundleURL:currentBundleURL,stagedBundleURL:stagedBundleURL,version:version,build:build,oldBundleAtCurrent:false,detail:"恢复旧版本时原子交换失败：\(error.localizedDescription)")
+            let recovery=automaticInstallSwapRecoveryStatus(currentBundleURL:currentBundleURL,stagedBundleURL:stagedBundleURL,version:version,build:build,detail:error.localizedDescription)
             try? MavisoUpdateStatusFile.write(recovery,to:controlRoot)
             return recovery
         }
@@ -236,6 +236,14 @@ public enum MavisoUpdateHelperRunner {
             ? "旧版本已恢复到当前应用路径：\(currentBundleURL.path)；失败的新版本保留在候选路径：\(stagedBundleURL.path)。"
             : "当前应用路径仍是待恢复的新版本：\(currentBundleURL.path)；旧版本保留在候选路径：\(stagedBundleURL.path)。"
         return MavisoUpdateStatus(state:"recoveryRequired",message:"更新需要手动恢复。\(locations)两份应用包与更新控制目录均保留。\(detail)",version:version,build:build)
+    }
+
+    private static func automaticInstallSwapRecoveryStatus(currentBundleURL:URL,stagedBundleURL:URL,version:String,build:String,detail:String)->MavisoUpdateStatus {
+        MavisoUpdateStatus(state:"recoveryRequired",message:"恢复旧版本时原子交换未能确认完成。更新器未清理当前应用路径：\(currentBundleURL.path) 或候选路径：\(stagedBundleURL.path)，并保留更新控制目录。请核验两条路径中的应用包后手动恢复。恢复错误：\(detail)",version:version,build:build)
+    }
+
+    public static func requireNoInstallRecovery(_ result:MavisoUpdateStatus?)throws {
+        guard result?.state != "recoveryRequired" else{throw MavisoUpdateError.install("自动更新需要手动恢复")}
     }
 
     public static func rollback(currentBundleURL:URL,controlRoot:URL,parentPID:Int32,expectedTargetIdentity:MavisoUpdateTargetIdentity?=nil,isolatedDocumentRoot:URL?=nil,waitLimit:TimeInterval=180)throws->MavisoUpdateStatus? {

@@ -137,13 +137,40 @@ final class UpdatePackageTests:XCTestCase {
         let recovery=MavisoUpdateHelperRunner.finishAutomaticInstallRollback(currentBundleURL:current,stagedBundleURL:staged,controlRoot:control.root,version:"0.1.3",build:"3",isolated:false,rolledBackMessage:"rolled back",reverseSwap:{try MavisoAtomicBundleSwap.exchange(current,with:staged,expectedCurrent:MavisoFileIdentity(device:UInt64.max,inode:UInt64.max))},relaunchRestored:{XCTFail("The restored old app cannot be relaunched when the reverse swap fails")})
 
         XCTAssertEqual(recovery.state,"recoveryRequired")
-        XCTAssertTrue(recovery.message?.contains("当前应用路径仍是待恢复的新版本：\(current.path)")==true)
-        XCTAssertTrue(recovery.message?.contains("旧版本保留在候选路径：\(staged.path)")==true)
+        XCTAssertTrue(recovery.message?.contains("原子交换未能确认完成")==true)
+        XCTAssertTrue(recovery.message?.contains(current.path)==true)
+        XCTAssertTrue(recovery.message?.contains(staged.path)==true)
+        XCTAssertTrue(recovery.message?.contains("请核验两条路径中的应用包")==true)
+        XCTAssertFalse(recovery.message?.contains("当前应用路径仍是待恢复的新版本")==true)
+        XCTAssertFalse(recovery.message?.contains("旧版本保留在候选路径")==true)
         XCTAssertEqual(try Data(contentsOf:current.appendingPathComponent("identity")),Data("failed-target".utf8))
         XCTAssertEqual(try Data(contentsOf:staged.appendingPathComponent("identity")),Data("previous-version".utf8))
         let persisted=try XCTUnwrap(MavisoUpdateStatusFile.read(from:control.root))
         XCTAssertEqual(persisted.state,"recoveryRequired")
         XCTAssertEqual(persisted.message,recovery.message)
+    }
+
+    func testInstallRecoveryMapsToNonzeroWithoutPrintingPrivatePaths()throws{
+        let privatePath="/private/tmp/maviso-test/Install/Maviso.app"
+        let recovery=MavisoUpdateStatus(state:"recoveryRequired",message:"Manual recovery: \(privatePath)")
+        XCTAssertThrowsError(try MavisoUpdateHelperRunner.requireNoInstallRecovery(recovery)){error in
+            XCTAssertFalse(error.localizedDescription.contains(privatePath))
+        }
+        XCTAssertNoThrow(try MavisoUpdateHelperRunner.requireNoInstallRecovery(MavisoUpdateStatus(state:"rolledBack")))
+        XCTAssertNoThrow(try MavisoUpdateHelperRunner.requireNoInstallRecovery(nil))
+    }
+
+    func testEveryInstallHelperEntryPointEscalatesReturnedRecovery()throws{
+        let packageRoot=URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let helper=try String(contentsOf:packageRoot.appendingPathComponent("Sources/MavisoUpdateHelper/main.swift"),encoding:.utf8)
+        let branches=["case \"--install\" where args.count==9:","case \"--install-isolated\" where args.count==10:","case \"--bootstrap\" where args.count==3:","case \"--bootstrap-isolated\" where args.count==4:"]
+        for branch in branches {
+            let start=try XCTUnwrap(helper.range(of:branch),"Missing helper entry point: \(branch)").upperBound
+            let remaining=helper[start...]
+            let end=remaining.range(of:"\n            case \"")?.lowerBound ?? remaining.endIndex
+            XCTAssertTrue(remaining[..<end].contains("requireNoInstallRecovery"),"\(branch) must convert a returned recovery status into helper failure")
+        }
+        XCTAssertTrue(helper.contains("exit(1)"))
     }
 
     func testIsolatedLaunchRootIsAbsentBeforeLaunchAndAfterParentCleanup()throws {
