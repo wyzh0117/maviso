@@ -187,3 +187,26 @@ Engineering’s isolated serial suite on the copied signed candidate completed i
 ### 2026-11-10 final App AI and UI boundary
 
 On exact package main 9d730915… / ZIP d4e251de…, A16 Light→Dark→Light retained the unsaved synthetic draft sentinel and selected text in isolated mode (receipt NATIVE-A16-THEME-RETENTION-20261110.json, SHA-256 9b9ab28ef61233e1aaaff76c6ce846b9bbade63a57640ef162cbae230f9a88b7). The secure credential sheet was opened and canceled in isolation; no credential was submitted and the exact synthetic item was absent after cleanup (NATIVE-SECURE-CREDENTIAL-UI-20261110.json, SHA-256 db918dcd29b4ce2e99ce9b3af8644e266c25b1407cd4ee082071df62d82ceaca). Secure save/readback remains unverified. The separate formal retry timed out before secure-entry dispatch; accepted bridge count stayed at baseline and no provider call occurred. A04–A05 remain not App-verified. See docs/native-local-handoff.md for package and regression boundaries.
+
+### 2026-11-10 exact e395 App and provider boundary
+
+The current staged package is 0.1.3/build3 from source cee011c, main e86a37b9c8bc99483e2125875866e3758d4e0e2d774ec5c8c260ff8e73e30934, ZIP e395be0f7cdeb3be81a2ba963c571d636c3cfe97f04a473526510e5490e588ae, manifest 148b9da01c496bebb2e84b5bb109024aa6dc83b7761be4f6c7cdef153c772832, Runtime c099008cff054017a4cda1717572eed7102c3d9c32341a34587cbf18aedf212e. Native launched the exact app in isolated mode and observed the scoped PID/Worker and ready marker; CUA then returned cgWindowNotFound. No UI control or document/model/update/key action was taken, and cleanup was confirmed (receipt SHA-256 e7616937fee1508f6d9b7f1d87b67284f107b1effc81be8f7e215bf82fb7ba57). This is no UI acceptance. Earlier d4e251de… document/update/A16 receipts bind to the prior Runtime and cannot be carried over.
+
+One App test is authorized with a US$0.62 cap. No usable credential was securely entered, so no provider request or charge occurred. Secure credential save/readback remains unverified. The independent Runtime mac-smoke receipt for fingerprint c099… proves only an exact synthetic Keychain add/read/sandbox-denial/delete/absence sequence; it is not App UI or real credential evidence.
+
+The prior STAGE1-RENDER-20261107-R1 records one authorized historical plan and a 54/54 artifact hash audit, but the raw SUMMARY remains failed and exact saved-plan replay stops before rendering because the original snapshot bytes are unavailable and verification.checkedAt changes the input snapshot. There is no current-candidate one-shot/replay result. A04–A05 remain not verified in the App; see the dated A01–A26 matrix in docs/specification.md.
+
+The corrected exact-package serial suite is 459 total / 448 passed / 2 failed / 9 skipped. The remaining failures are bounded synthetic child-process startup timeouts under engineering review; the full suite is not green. The earlier default-concurrency run with a missing App fixture path is invalid harness evidence.
+
+
+See the c099 source-addendum readback in docs/native-local-handoff.md: the offline 43-pin addendum SHA-256 is 6e6487352fdfb20ef816d8609299fe872d14b4ab8fbd27ec5123d0587e70dc66; it excludes the separately scoped LibreOffice source archive and does not change the signed App ZIP.
+
+### Final exact-App serial result — 2026-11-10
+
+Exact e395 isolated serial run completed 459 total / 450 pass / 0 fail / 9 platform skips in 102.8s (receipt SHA-256 f08d6b36946341742a758037fdd0825c184fbe0e64cbabfc6d5ae8a81a394128). Two earlier synthetic startup timeouts did not reproduce without concurrent load; timing cause is not conclusively proven. The CUA launch still used no controls; current package UI and secure credential save/readback remain unverified. No model/provider call occurred. Python framework canonical-signature verification remains open.
+
+
+
+### Python.framework strict-signature readback — 2026-11-10
+
+On the exact e395 App, whole-bundle deep strict verification exits 0, but standalone strict verification exits 1 for Python.framework, Versions/3.14, and Versions/3.14/Python. Each reports the same condition: the code has no resources although its signature indicates resources should be present. The Resources symlink resolves to the existing Versions/3.14/Resources/Info.plist. Receipt SHA-256 f1519675e81a422edb433d474e1c3a09be28ed151cf72157912f4253a7ecbb57. Engineering is investigating a disposable correction; the signed e395 App and build stage were not changed. Treat this as a release blocker until a corrected exact candidate is built and rechecked.

@@ -1214,3 +1214,39 @@ See docs/native-local-handoff.md for the full evidence and remaining gates.
 
 
 | Runtime startup feasibility | Incomplete | Disposable onedir first --version output 34.5 seconds; later loopback fixtures 1.0–2.1 seconds. Owner-only preview archive SHA-256 cfe751dc881f0c3d29d3a1b55fecb98260d2f9197afb19606017a88fad33dbc9 and receipt SHA-256 136d5a95238326036bce0a47dac11b7c103e9c36263d728e006a12684bcfcf82 passed tree/mode/symlink roundtrip, clean-path, license-parity, and 107/0 closure checks; still not integrated or release evidence. |
+
+### 2026-11-10 exact c099 candidate acceptance delta
+
+| Acceptance area | Current evidence | Status / boundary |
+|---|---|---|
+| A01–A03 local document/layout | Prior d4 candidate passed synthetic HTML edit, PNG insert, save, and reopen; new e395 candidate only reached isolated PID/Worker and ready marker, then CUA could not bind a window | Prior evidence does not transfer; current layout and document flow open |
+| A04–A05 complex DOCX | Fixtures and Office subchecks exist | Not verified in current App |
+| A06–A08 selection, web, multi-page chat | Boundary regressions exist | Foreground UI and state retention open |
+| A09 explicit adoption | Adapter evidence exists | Current App source/approval-to-generation path open |
+| A10–A13 media state and shared references | Prior d4 accepted synthetic PNG plus relative HTML assets only | Current e395 flow, video, cancellation, and reference-removal cases open |
+| A14–A15 model capability and credential destination | No key entered; secure UI save/readback not verified | No model/provider acceptance |
+| A16–A17 theme and final palette | A16 passed only on prior d4 isolated candidate | Current e395 and output-palette checks open |
+| A18–A19 conflict, concurrency, cancellation | Synthetic regression only | Current live generation conflict/late-result behavior open |
+| A20–A22 output and moved assets | Historical Stage 1 audit matched 54/54 ledger hashes, but raw SUMMARY failed and exact saved-plan replay failed its snapshot check; prior d4 HTML file roundtrip passed | Current e395 App generation/export and moved-folder behavior open |
+| A23–A25 external edits, degraded state, recovery | Prior HTML file roundtrip only | External-change, cache-clear, and recovery workflows open |
+| A26 cross-model continuation | No current candidate evidence | Open |
+| R01–R05 build, source/license, GitHub, update/rollback, user delivery | Exact e395 package is built and statically scanned; current UI/regression and App secure credential flow are incomplete; the c099 source addendum is verified, with broader LibreOffice source obligations still open; old d4 UI receipts are separate | Release held |
+
+The e395 identity is source cee011c, main e86a37b9c8bc99483e2125875866e3758d4e0e2d774ec5c8c260ff8e73e30934, ZIP e395be0f7cdeb3be81a2ba963c571d636c3cfe97f04a473526510e5490e588ae, manifest 148b9da01c496bebb2e84b5bb109024aa6dc83b7761be4f6c7cdef153c772832, Runtime c099008cff054017a4cda1717572eed7102c3d9c32341a34587cbf18aedf212e. The exact-package launch receipt e7616937fee1508f6d9b7f1d87b67284f107b1effc81be8f7e215bf82fb7ba57 records a PID/Worker and ready marker but no UI controls or product operation; cleanup was confirmed.
+
+The exact serial suite is 459 total / 448 pass / 2 fail / 9 skip (111.4s). Both failures are synthetic child-process startup timeouts (converter marker not reached in 10s; renderer timed out at 5s rather than expected exit 71); cause is under review. The earlier default-concurrency 459/447/3/9 invocation lacked the real App fixture path and is invalid harness evidence. No full-green claim.
+
+The one App test is authorized up to US$0.62, but no usable credential was securely entered and no provider request or charge occurred. Historical STAGE1-RENDER-20261107-R1 has 54/54 artifact-to-ledger digest matches and five format events; raw SUMMARY remains failed and replay mismatches the unavailable original snapshot. It cannot replace current App one-shot/replay acceptance. Exact Actions cleanup and retained-record scan are in docs/native-local-handoff.md. No remote write occurred.
+
+
+See the c099 source-addendum readback in docs/native-local-handoff.md: the offline 43-pin addendum SHA-256 is 6e6487352fdfb20ef816d8609299fe872d14b4ab8fbd27ec5123d0587e70dc66; it excludes the separately scoped LibreOffice source archive and does not change the signed App ZIP.
+
+### Final exact-App serial result — 2026-11-10
+
+The final isolated run for exact e395 is 459 total / 450 passed / 0 failed / 9 platform skips (102.8s), receipt SHA-256 f08d6b36946341742a758037fdd0825c184fbe0e64cbabfc6d5ae8a81a394128. Earlier exact 459/448/2/9 startup timeouts remain recorded but did not recur without concurrent load; cause is not proven. Current e395 UI acceptance and embedded Python framework canonical-signature verification remain open. No UI or provider acceptance follows from this test run.
+
+
+
+### Python.framework strict-signature readback — 2026-11-10
+
+On the exact e395 App, whole-bundle deep strict verification exits 0, but standalone strict verification exits 1 for Python.framework, Versions/3.14, and Versions/3.14/Python. Each reports the same condition: the code has no resources although its signature indicates resources should be present. The Resources symlink resolves to the existing Versions/3.14/Resources/Info.plist. Receipt SHA-256 f1519675e81a422edb433d474e1c3a09be28ed151cf72157912f4253a7ecbb57. Engineering is investigating a disposable correction; the signed e395 App and build stage were not changed. Treat this as a release blocker until a corrected exact candidate is built and rechecked.

@@ -227,3 +227,24 @@ Detailed receipts, render limitations, Runtime source provenance, timing evidenc
 
 
 The separate relocated onedir feasibility check has not changed product inputs: first --version output was 34.5 seconds, subsequent loopback checks were 1.0–2.1 seconds, and the owner-only preview archive SHA-256 cfe751dc881f0c3d29d3a1b55fecb98260d2f9197afb19606017a88fad33dbc9 (receipt SHA-256 136d5a95238326036bce0a47dac11b7c103e9c36263d728e006a12684bcfcf82) passed tree/mode/symlink, clean-path, license-parity, and 107/0 closure checks. Do not use that unintegrated disposable result as candidate or release evidence.
+
+## 2026-11-10 exact c099 package closure update
+
+- **Stage 1 — plan/render:** historical STAGE1-RENDER-20261107-R1 remains supporting artifact evidence only (54/54 ledger hashes and five format events). Its raw SUMMARY failed; exact saved-plan replay failed on the unavailable original snapshot. No current-candidate one-shot/replay was run.
+- **Stage 2 — App/regression:** exact e395 candidate is source cee011c / 0.1.3/build3, main e86a37b9c8bc99483e2125875866e3758d4e0e2d774ec5c8c260ff8e73e30934, manifest 148b9da01c496bebb2e84b5bb109024aa6dc83b7761be4f6c7cdef153c772832, Runtime c099008cff054017a4cda1717572eed7102c3d9c32341a34587cbf18aedf212e. Native observed an isolated PID/Worker and ready marker but could not bind a UI window; no control was used (receipt e7616937fee1508f6d9b7f1d87b67284f107b1effc81be8f7e215bf82fb7ba57). Current App document/update/credential/theme acceptance remains open. The exact serial suite is 459/448/2/9; failures are two synthetic child-process startup timeouts under review.
+- **Stage 3 — release:** Runtime standalone smoke passed (receipt aac930d3f17de63cf570c67e791342161a2ff8d769a591afddc8077dd0f3c1f1), but this is not App secure-save proof. Actions cleanup covered only the approved 86 runs; 21 logs and 20 artifacts remain with two unclassified identity-like marker classes. Old development refs and run-linked Git objects remain. The c099 source addendum is generated and verified, but strict attestation, exact candidate UI/regression, separate LibreOffice source obligations, and user-delivery gates are not complete. Repository remains private; no CI or remote write occurred.
+
+Detailed evidence and digest-bound scan summaries are in docs/native-local-handoff.md. Do not call this build release-ready.
+
+
+See the c099 source-addendum readback in docs/native-local-handoff.md: the offline 43-pin addendum SHA-256 is 6e6487352fdfb20ef816d8609299fe872d14b4ab8fbd27ec5123d0587e70dc66; it excludes the separately scoped LibreOffice source archive and does not change the signed App ZIP.
+
+### Final exact-App serial result — 2026-11-10
+
+Exact e395 isolated serial run completed with 459 total / 450 passed / 0 failed / 9 platform skips in 102.8s; receipt SHA-256 f08d6b36946341742a758037fdd0825c184fbe0e64cbabfc6d5ae8a81a394128. Earlier synthetic startup timeouts did not recur without concurrent load; cause is not proven. Current UI, secure credential path, Python framework canonical-signature check, separate LibreOffice source boundary, and strict release acceptance remain open.
+
+
+
+### Python.framework strict-signature readback — 2026-11-10
+
+On the exact e395 App, whole-bundle deep strict verification exits 0, but standalone strict verification exits 1 for Python.framework, Versions/3.14, and Versions/3.14/Python. Each reports the same condition: the code has no resources although its signature indicates resources should be present. The Resources symlink resolves to the existing Versions/3.14/Resources/Info.plist. Receipt SHA-256 f1519675e81a422edb433d474e1c3a09be28ed151cf72157912f4253a7ecbb57. Engineering is investigating a disposable correction; the signed e395 App and build stage were not changed. Treat this as a release blocker until a corrected exact candidate is built and rechecked.

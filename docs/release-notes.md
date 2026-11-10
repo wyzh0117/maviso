@@ -141,3 +141,20 @@ The final isolated serial suite is 444/456 passed, 3 failed, 9 skipped. Focused 
 
 
 A separate relocated onedir feasibility check is not part of this release candidate: first --version output took 34.5 seconds, while subsequent loopback fixtures took 1.0–2.1 seconds. The owner-only onedir preview archive is 22,311,758 bytes, SHA-256 cfe751dc881f0c3d29d3a1b55fecb98260d2f9197afb19606017a88fad33dbc9, with receipt SHA-256 136d5a95238326036bce0a47dac11b7c103e9c36263d728e006a12684bcfcf82. Tree/mode/symlink roundtrip, clean-path, license-parity, and closure checks passed; it remains unintegrated preview evidence and no production runtime or package changed.
+
+## Unreleased internal validation checkpoint — 2026-11-10
+
+A new local 0.1.3/build3 candidate was assembled from source cee011c with Runtime fingerprint c099008cff054017a4cda1717572eed7102c3d9c32341a34587cbf18aedf212e. Candidate ZIP SHA-256: e395be0f7cdeb3be81a2ba963c571d636c3cfe97f04a473526510e5490e588ae. This remains an internal candidate, not a release. The exact package has not passed App UI acceptance; its launch-bound receipt recorded no UI controls. The current serial suite is 459 total / 448 passed / 2 failed / 9 skipped, with two synthetic child-process startup timeouts under review. Do not present the older d4e251de… candidate’s UI receipts as validation of this build.
+
+
+See the c099 source-addendum readback in docs/native-local-handoff.md: the offline 43-pin addendum SHA-256 is 6e6487352fdfb20ef816d8609299fe872d14b4ab8fbd27ec5123d0587e70dc66; it excludes the separately scoped LibreOffice source archive and does not change the signed App ZIP.
+
+### Final internal test checkpoint — 2026-11-10
+
+The exact e395 candidate’s final isolated serial run passed 450/459 tests with 9 platform skips and 0 failures (102.8s; receipt SHA-256 f08d6b36946341742a758037fdd0825c184fbe0e64cbabfc6d5ae8a81a394128). Earlier synthetic startup timeouts did not recur without concurrent load; cause is unproven. This is not UI acceptance or a release: the e395 App window was not bound, canonical signature review remains open, and secure App credential save/readback was not verified.
+
+
+
+### Python.framework strict-signature readback — 2026-11-10
+
+On the exact e395 App, whole-bundle deep strict verification exits 0, but standalone strict verification exits 1 for Python.framework, Versions/3.14, and Versions/3.14/Python. Each reports the same condition: the code has no resources although its signature indicates resources should be present. The Resources symlink resolves to the existing Versions/3.14/Resources/Info.plist. Receipt SHA-256 f1519675e81a422edb433d474e1c3a09be28ed151cf72157912f4253a7ecbb57. Engineering is investigating a disposable correction; the signed e395 App and build stage were not changed. Treat this as a release blocker until a corrected exact candidate is built and rechecked.
