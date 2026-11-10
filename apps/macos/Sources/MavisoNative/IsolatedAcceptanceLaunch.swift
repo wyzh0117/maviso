@@ -107,17 +107,19 @@ public final class VolatileThemePreferences:ThemePreferenceStore {
 }
 
 public final class MemoryModelCredentialStore:ModelCredentialStore {
+    private let lock=NSLock()
     private var values:[String:String]=[:]
     public init(){}
     private func key(_ id:String,_ origin:String)->String{id+"\u{0}"+origin}
-    public func has(connectionID:String,origin:String)throws->Bool{values[key(connectionID,origin)] != nil}
-    public func read(connectionID:String,origin:String)throws->String?{values[key(connectionID,origin)]}
-    public func set(_ secret:String,connectionID:String,origin:String)throws{
+    private func synchronized<T>(_ body:()throws->T)rethrows->T{lock.lock();defer{lock.unlock()};return try body()}
+    public func has(connectionID:String,origin:String)async throws->Bool{synchronized{values[key(connectionID,origin)] != nil}}
+    public func read(connectionID:String,origin:String)async throws->String?{synchronized{values[key(connectionID,origin)]}}
+    public func set(_ secret:String,connectionID:String,origin:String)async throws{
         guard !secret.isEmpty,secret.utf8.count<=16_384,!secret.contains("\n"),!secret.contains("\r") else{throw HostError.invalid("密钥不能为空，且不能包含换行")}
-        values[key(connectionID,origin)]=secret
+        synchronized{values[key(connectionID,origin)]=secret}
     }
-    public func delete(connectionID:String,origin:String)throws{values.removeValue(forKey:key(connectionID,origin))}
-    public func clear(){values.removeAll(keepingCapacity:false)}
+    public func delete(connectionID:String,origin:String)async throws{synchronized{_ = values.removeValue(forKey:key(connectionID,origin))}}
+    public func clear(){synchronized{values.removeAll(keepingCapacity:false)}}
 }
 
 public final class IsolatedAcceptanceSession {

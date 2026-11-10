@@ -1,8 +1,9 @@
 import XCTest
 import Security
+import Dispatch
 @testable import MavisoNative
 
-private final class InMemoryKeychainItemBackend:KeychainItemBackend {
+private final class InMemoryKeychainItemBackend:KeychainItemBackend,@unchecked Sendable {
     private var values:[String:Data]=[:]
     var count:Int{values.count}
     private func itemKey(_ query:[String:Any])->String?{
@@ -28,17 +29,148 @@ private final class InMemoryKeychainItemBackend:KeychainItemBackend {
     }
 }
 
+private final class BlockingKeychainItemBackend:KeychainItemBackend,@unchecked Sendable {
+    private let lock=NSLock(),released=DispatchSemaphore(value:0)
+    private var values:[String:Data]=[:],operations=0,active=0,maximumActive=0,blocked=false,blockedOnMain=false,blockNext:String?,failNextUpdate=false
+    private func synchronized<T>(_ body:()->T)->T{lock.lock();defer{lock.unlock()};return body()}
+    private func itemKey(_ query:[String:Any])->String?{
+        guard let service=query[kSecAttrService as String] as? String,let account=query[kSecAttrAccount as String] as? String else{return nil}
+        return service+"\u{0}"+account
+    }
+    private func begin(_ operation:String){
+        let shouldBlock=synchronized{operations+=1;active+=1;maximumActive=max(maximumActive,active);if blockNext==operation{blockNext=nil;blocked=true;blockedOnMain=Thread.isMainThread;return true};return false}
+        if shouldBlock{released.wait();synchronized{blocked=false}}
+    }
+    private func end(){synchronized{active-=1}}
+    func armBlock(_ operation:String){synchronized{blockNext=operation}}
+    func failNextUpdateForTest(){synchronized{failNextUpdate=true}}
+    func unblock(){released.signal()}
+    func waitUntilBlocked(timeout:TimeInterval)async->Bool{
+        let deadline=ProcessInfo.processInfo.systemUptime+timeout
+        while !isBlocked && ProcessInfo.processInfo.systemUptime<deadline{try? await Task.sleep(nanoseconds:10_000_000)}
+        return isBlocked
+    }
+    var operationCount:Int{synchronized{operations}}
+    var maximumConcurrentOperations:Int{synchronized{maximumActive}}
+    var isBlocked:Bool{synchronized{blocked}}
+    var operationBlockedOnMainThread:Bool{synchronized{blockedOnMain}}
+    func copyMatching(_ query:[String:Any],result:UnsafeMutablePointer<CFTypeRef?>)->OSStatus{
+        begin("copy");defer{end()}
+        guard let key=itemKey(query),let data=synchronized({values[key]}) else{return errSecItemNotFound}
+        result.pointee=data as CFTypeRef;return errSecSuccess
+    }
+    func update(_ query:[String:Any],attributes:[String:Any])->OSStatus{
+        begin("update");defer{end()}
+        guard let key=itemKey(query),let data=attributes[kSecValueData as String] as? Data else{return errSecParam}
+        let shouldFail=synchronized{guard values[key] != nil else{return false};guard failNextUpdate else{return false};failNextUpdate=false;return true}
+        if shouldFail{return errSecIO}
+        return synchronized{guard values[key] != nil else{return errSecItemNotFound};values[key]=data;return errSecSuccess}
+    }
+    func add(_ query:[String:Any])->OSStatus{
+        begin("add");defer{end()}
+        guard let key=itemKey(query),let data=query[kSecValueData as String] as? Data else{return errSecParam}
+        return synchronized{guard values[key]==nil else{return errSecDuplicateItem};values[key]=data;return errSecSuccess}
+    }
+    func delete(_ query:[String:Any])->OSStatus{
+        begin("delete");defer{end()}
+        guard let key=itemKey(query) else{return errSecParam}
+        return synchronized{guard values.removeValue(forKey:key) != nil else{return errSecItemNotFound};return errSecSuccess}
+    }
+}
+
 final class ServiceSecurityTests:XCTestCase {
-    func testCredentialStoreScopesSecretsByServiceAccountAndOrigin() throws {
+    func testCredentialStoreScopesSecretsByServiceAccountAndOrigin() async throws {
         let id="test-"+UUID().uuidString,origin="https://example.invalid",backend=InMemoryKeychainItemBackend(),vault=KeychainVault(service:"app.maviso.tests",backend:backend)
-        defer{try? vault.delete(connectionID:id,origin:origin)}
-        XCTAssertFalse(try vault.has(connectionID:id,origin:origin))
-        try vault.set("public-test-sentinel-not-a-real-key",connectionID:id,origin:origin)
+        let initiallyPresent=try await vault.has(connectionID:id,origin:origin)
+        XCTAssertFalse(initiallyPresent)
+        try await vault.set("public-test-sentinel-not-a-real-key",connectionID:id,origin:origin)
         XCTAssertEqual(backend.count,1)
-        XCTAssertTrue(try vault.has(connectionID:id,origin:origin));XCTAssertNil(try vault.read(connectionID:id,origin:"https://changed.invalid"))
-        XCTAssertEqual(try vault.read(connectionID:id,origin:origin),"public-test-sentinel-not-a-real-key")
-        try vault.delete(connectionID:id,origin:origin);XCTAssertFalse(try vault.has(connectionID:id,origin:origin))
+        let hasStored=try await vault.has(connectionID:id,origin:origin),wrongOrigin=try await vault.read(connectionID:id,origin:"https://changed.invalid"),stored=try await vault.read(connectionID:id,origin:origin)
+        XCTAssertTrue(hasStored);XCTAssertNil(wrongOrigin)
+        XCTAssertEqual(stored,"public-test-sentinel-not-a-real-key")
+        try await vault.delete(connectionID:id,origin:origin)
+        let afterDelete=try await vault.has(connectionID:id,origin:origin)
+        XCTAssertFalse(afterDelete)
         XCTAssertEqual(backend.count,0)
+    }
+
+    @MainActor func testBlockingKeychainWorkRunsOffMainSeriallyAndLeavesMainActorResponsive()async throws{
+        let backend=BlockingKeychainItemBackend(),vault=KeychainVault(service:"app.maviso.tests",backend:backend),id="test-"+UUID().uuidString,origin="https://example.invalid"
+        backend.armBlock("add")
+        let mainActorRanDuringBlock=Task{@MainActor in
+            guard await backend.waitUntilBlocked(timeout:2) else{return false}
+            return backend.isBlocked
+        }
+        let safetyRelease=Task.detached{try? await Task.sleep(nanoseconds:4_000_000_000);backend.unblock()}
+        let first=Task{@MainActor in try await vault.set("synthetic-first",connectionID:id,origin:origin)}
+        let responsive=await mainActorRanDuringBlock.value
+        var secondStarted=false
+        let second=Task{@MainActor in secondStarted=true;try await vault.set("synthetic-second",connectionID:id,origin:origin)}
+        for _ in 0..<100 where !secondStarted{await Task.yield()}
+        let queuedOperations=backend.operationCount
+        backend.unblock();try await first.value;try await second.value;safetyRelease.cancel()
+        let final=try await vault.read(connectionID:id,origin:origin)
+        XCTAssertTrue(responsive,"MainActor should continue while Security is blocked")
+        XCTAssertFalse(backend.operationBlockedOnMainThread)
+        XCTAssertEqual(queuedOperations,2,"the second write must wait behind the blocked add")
+        XCTAssertEqual(backend.maximumConcurrentOperations,1)
+        XCTAssertEqual(final,"synthetic-second")
+    }
+
+    @MainActor func testFailedModelConfigPersistenceRollsBackBeforeQueuedReaderAndClose()async throws{
+        enum SyntheticPersistenceFailure:Error{case expected}
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-keychain-rollback-"+UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700]);defer{try? FileManager.default.removeItem(at:root)}
+        let backend=BlockingKeychainItemBackend(),vault=KeychainVault(service:"app.maviso.tests",backend:backend)
+        let host=try NativeHostServices(applicationRoot:root.appendingPathComponent("Application"),resourceRoot:root.appendingPathComponent("Resources"),credentialStore:vault,credentialStorageDescription:"test store",credentialSaveAction:"test")
+        defer{host.worker.stop()}
+        let id="test-"+UUID().uuidString,origin="https://example.invalid"
+        try await vault.set("synthetic-original",connectionID:id,origin:origin)
+        backend.armBlock("update")
+        let writer=Task{@MainActor in
+            try await host.credentialOperations.perform(mutation:true){
+                try await host.persistCredentialThenConfiguration("synthetic-replacement",connectionID:id,origin:origin){throw SyntheticPersistenceFailure.expected}
+            }
+        }
+        let blocked=await backend.waitUntilBlocked(timeout:2)
+        XCTAssertTrue(blocked)
+        let reader=Task{@MainActor in try await host.credentialOperations.perform{try await vault.read(connectionID:id,origin:origin)}}
+        for _ in 0..<100 where host.credentialOperations.queuedOperations==0{await Task.yield()}
+        XCTAssertEqual(host.credentialOperations.queuedOperations,1)
+        host.pauseCredentialMutationsForClose()
+        let closeWait=Task{@MainActor in await host.waitForCredentialMutationsToFinish()}
+        backend.unblock()
+        do{try await writer.value;XCTFail("Synthetic config persistence must fail")}catch is SyntheticPersistenceFailure{}catch{XCTFail("Unexpected writer failure: \(error)")}
+        await closeWait.value
+        let readAfterRollback=try await reader.value
+        XCTAssertEqual(readAfterRollback,"synthetic-original")
+        XCTAssertFalse(host.hasActiveCredentialMutation)
+        do{_ = try await host.credentialOperations.perform(mutation:true){true};XCTFail("Close gate must reject new credential writes")}catch{}
+        host.resumeCredentialMutationsAfterCancelledClose()
+        let resumed=try await host.credentialOperations.perform(mutation:true){true}
+        XCTAssertTrue(resumed,"cancelled close must resume credential operations")
+    }
+    @MainActor func testCredentialSaveReportsKeychainRollbackFailureWithoutExposingValues()async throws{
+        enum SyntheticPersistenceFailure:Error{case expected}
+        let backend=BlockingKeychainItemBackend(),vault=KeychainVault(service:"app.maviso.tests",backend:backend)
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-keychain-rollback-failure-"+UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700]);defer{try? FileManager.default.removeItem(at:root)}
+        let host=try NativeHostServices(applicationRoot:root.appendingPathComponent("Application"),resourceRoot:root.appendingPathComponent("Resources"),credentialStore:vault,credentialStorageDescription:"test store",credentialSaveAction:"test")
+        defer{host.worker.stop()}
+        let id="test-"+UUID().uuidString,origin="https://example.invalid"
+        try await vault.set("synthetic-original",connectionID:id,origin:origin)
+        do{
+            try await host.credentialOperations.perform(mutation:true){
+                try await host.persistCredentialThenConfiguration("synthetic-replacement",connectionID:id,origin:origin,persist:{backend.failNextUpdateForTest();throw SyntheticPersistenceFailure.expected})
+            }
+            XCTFail("A failed credential rollback must fail the save")
+        }catch let error as HostError{
+            guard case let .unavailable(message)=error else{return XCTFail("Unexpected host error category")}
+            XCTAssertEqual(message,"模型配置保存失败，且系统钥匙串回滚未完成；请重新检查模型连接和 API Key 后再试。")
+            XCTAssertFalse(message.contains("synthetic"))
+        }catch{XCTFail("Unexpected save failure: \(error)")}
+        let remaining=try await vault.read(connectionID:id,origin:origin)
+        XCTAssertTrue(remaining?.hasSuffix("replacement")==true,"The injected backend failure leaves the new synthetic value in place")
     }
     func testPublicModelStoreNeverWritesCredentialFields() throws {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString);defer{try? FileManager.default.removeItem(at:root)}
@@ -46,7 +178,9 @@ final class ServiceSecurityTests:XCTestCase {
         let config:[String:Any]=["id":"a","name":"Test","provider":"openai-compatible","protocol":"openai","baseURL":"https://example.com/v1","model":"x","credentialOrigin":"https://example.com","timeoutMs":60000,"maxOutputTokens":4096]
         for (field,value) in [("temperature","bad" as Any),("thinking",true as Any)] { var bad=config;bad[field]=value;XCTAssertThrowsError(try ModelConfigurationPolicy.validate(bad)) }
         try store.save(config,setDefault:true);XCTAssertEqual(try PublicModelStore(directory:root).defaultID,"a")
+        let modelFile=root.appendingPathComponent("models.json"),attributes=try FileManager.default.attributesOfItem(atPath:modelFile.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue,0o600)
         var bad=config;bad["apiKey"]="should-not-persist";XCTAssertThrowsError(try store.save(bad,setDefault:false))
-        let disk=try String(contentsOf:root.appendingPathComponent("models.json"),encoding:.utf8);XCTAssertFalse(disk.contains("should-not-persist"))
+        let disk=try String(contentsOf:modelFile,encoding:.utf8);XCTAssertFalse(disk.contains("should-not-persist"))
     }
 }

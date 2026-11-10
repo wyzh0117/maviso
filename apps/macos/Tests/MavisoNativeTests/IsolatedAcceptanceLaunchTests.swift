@@ -137,16 +137,18 @@ final class IsolatedAcceptanceLaunchTests:XCTestCase {
         XCTAssertEqual(try Data(contentsOf:external),Data("external sentinel".utf8))
     }
 
-    func testIsolatedPreferencesAndCredentialsAreVolatile()throws{
+    func testIsolatedPreferencesAndCredentialsAreVolatile()async throws{
         let preferences=VolatileThemePreferences()
         XCTAssertNil(preferences.theme)
         preferences.saveTheme("dark")
         XCTAssertEqual(preferences.theme,"dark")
         let credentials=MemoryModelCredentialStore()
-        try credentials.set("synthetic",connectionID:"test",origin:"https://example.invalid")
-        XCTAssertEqual(try credentials.read(connectionID:"test",origin:"https://example.invalid"),"synthetic")
+        try await credentials.set("synthetic",connectionID:"test",origin:"https://example.invalid")
+        let stored=try await credentials.read(connectionID:"test",origin:"https://example.invalid")
+        XCTAssertEqual(stored,"synthetic")
         credentials.clear()
-        XCTAssertNil(try credentials.read(connectionID:"test",origin:"https://example.invalid"))
+        let cleared=try await credentials.read(connectionID:"test",origin:"https://example.invalid")
+        XCTAssertNil(cleared)
     }
 
     func testRecoveryDismissedRefsSurviveRecreatedPreferenceStore()throws{

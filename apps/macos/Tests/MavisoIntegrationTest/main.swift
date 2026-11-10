@@ -302,8 +302,8 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
 MainActor.assumeIsolated{
     if let index=CommandLine.arguments.firstIndex(of:"--formal-keychain-fixture"),CommandLine.arguments.indices.contains(index+2){
         let scenario=CommandLine.arguments[index+2]
-        if scenario=="stdin"{guard let fake=readLine(),fake.hasPrefix("OFFLINE_INVALID_"),fake.utf8.count<=190 else{exit(65)};exit(runFormalKeychainFixture(directory:URL(fileURLWithPath:CommandLine.arguments[index+1]),scenario:scenario,payload:fake))}
-        exit(runFormalKeychainFixture(directory:URL(fileURLWithPath:CommandLine.arguments[index+1]),scenario:scenario))
+        if scenario=="stdin"{guard let fake=readLine(),fake.hasPrefix("OFFLINE_INVALID_"),fake.utf8.count<=190 else{exit(65)};exit(runFormalKeychainFixtureBlocking(directory:URL(fileURLWithPath:CommandLine.arguments[index+1]),scenario:scenario,payload:fake))}
+        exit(runFormalKeychainFixtureBlocking(directory:URL(fileURLWithPath:CommandLine.arguments[index+1]),scenario:scenario))
     }
     setbuf(stdout,nil)
     if CommandLine.arguments.contains("--formal-live") || CommandLine.arguments.contains("--formal-offline"){

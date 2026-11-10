@@ -2,6 +2,37 @@ import AppKit
 import CryptoKit
 import Darwin
 
+@MainActor final class CredentialOperationGate {
+    private var occupied=false,mutationsPaused=false,activeMutations=0
+    private var waiters:[CheckedContinuation<Void,Never>]=[],mutationWaiters:[CheckedContinuation<Void,Never>]=[]
+    var queuedOperations:Int{waiters.count}
+    var hasActiveMutation:Bool{activeMutations>0}
+    func perform<T>(mutation:Bool=false,_ operation:@MainActor ()async throws->T)async throws->T{
+        if mutation && mutationsPaused{throw HostError.unavailable("正在关闭应用，无法开始模型凭据变更")}
+        await acquire()
+        if mutation && mutationsPaused{release();throw HostError.unavailable("正在关闭应用，无法开始模型凭据变更")}
+        if mutation{activeMutations+=1}
+        defer{
+            if mutation{activeMutations-=1;if activeMutations==0{let ready=mutationWaiters;mutationWaiters.removeAll();for waiter in ready{waiter.resume()}}}
+            release()
+        }
+        return try await operation()
+    }
+    func pauseMutationsForClose(){mutationsPaused=true}
+    func resumeMutationsAfterCancelledClose(){mutationsPaused=false}
+    func waitForMutationsToFinish()async{
+        guard activeMutations>0 else{return}
+        await withCheckedContinuation{mutationWaiters.append($0)}
+    }
+    private func acquire()async{
+        if !occupied{occupied=true;return}
+        await withCheckedContinuation{waiters.append($0)}
+    }
+    private func release(){
+        if waiters.isEmpty{occupied=false}else{waiters.removeFirst().resume()}
+    }
+}
+
 @MainActor public final class NativeHostServices {
     private struct PendingModelCredential { let origin:String,baseURL:String,provider:String,secret:String,draftToken:String,createdAt:Date }
     public weak var window:NSWindow?
@@ -12,6 +43,7 @@ import Darwin
     public let worker:WorkerConnection
     private let dataRoot:URL,resources:URL,models:PublicModelStore,vault:any ModelCredentialStore
     private let credentialStorageDescription:String,credentialSaveAction:String
+    let credentialOperations=CredentialOperationGate()
     private let acceptancePolicy:[String:Any]?
     private let isolatedAcceptance:Bool,utilityEnvironment:[String:String]?
     private let documentAcceptanceSession:IsolatedAcceptanceSession?
@@ -19,6 +51,10 @@ import Darwin
     private var acceptedOutputResources=Set<String>()
     public var allowsTaskLaunch:Bool{!isolatedAcceptance}
     public var allowsDocumentAccess:Bool{!isolatedAcceptance || documentAcceptanceSession != nil}
+    var hasActiveCredentialMutation:Bool{credentialOperations.hasActiveMutation}
+    func pauseCredentialMutationsForClose(){credentialOperations.pauseMutationsForClose()}
+    func resumeCredentialMutationsAfterCancelledClose(){credentialOperations.resumeMutationsAfterCancelledClose()}
+    func waitForCredentialMutationsToFinish()async{await credentialOperations.waitForMutationsToFinish()}
     private let previewLeases=PreviewLeaseRegistry()
     private let previewCleanupJournal:PreviewCleanupJournal
     private var acceptanceWorkerLaunched=false,acceptanceWorkerStopped=false
@@ -193,7 +229,7 @@ import Darwin
         if isolatedAcceptance {
             guard Self.permitsIsolatedAcceptanceMethod(method,documents:documentAcceptanceSession != nil) else{throw HostError.denied(documentAcceptanceSession == nil ? "隔离验收模式只允许本地读取模型列表；文档、文件、网络和任务操作均已关闭":"文档隔离验收仅允许合成 HTML、合成图片和本次输出；网络、任务及其他文件操作均已关闭")}
         }
-        let panelMethods:Set<String>=["document.open","document.save","files.chooseDirectory","files.open","files.openResource","files.preview","files.preview.discard","media.import","outputs.save","models.discoverDraft","models.save","models.credential"]
+        let panelMethods:Set<String>=["document.open","document.save","files.chooseDirectory","files.open","files.openResource","files.preview","files.preview.discard","media.import","outputs.save","models.discoverDraft","models.save","models.credential","models.delete"]
         let interactive=panelMethods.contains(method)
         if interactive{guard !panelBusy else{throw HostError.unavailable("请先完成或取消当前原生窗口")};panelBusy=true}
         defer{if interactive{panelBusy=false}}
@@ -352,7 +388,7 @@ import Darwin
             let ref=try string(p,"documentRef"),id=try string(p,"requestId")
             guard let directory=await NativeDialogs.chooseFiles(window:window,directory:true,message:"选择生成结果的保存文件夹。只会复制本次已记录且通过校验的输出。")?.first else{return NSNull()}
             _=try grants.grant(directory);return try await call(method,["documentRef":ref,"requestId":id,"targetDirectory":directory.path])
-        case "models.list":return modelList()
+        case "models.list":return try await credentialOperations.perform{await modelList()}
         case "models.discoverDraft":
             guard p["credential"]==nil,p["apiKey"]==nil,p["secret"]==nil,let input=p["connection"] as? [String:Any] else{throw HostError.denied("模型密钥必须通过原生安全输入框提供")}
             guard let draftToken=p["draftToken"] as? String,UUID(uuidString:draftToken) != nil else{throw HostError.invalid("模型设置草稿标识无效")}
@@ -363,9 +399,15 @@ import Darwin
             activeModelDrafts[id]=draftToken
             if let pending=pendingModelCredentials[id],pending.origin != origin || pending.baseURL != baseURL || pending.provider != provider || Date().timeIntervalSince(pending.createdAt)>NativeDialogs.lifetime{pendingModelCredentials.removeValue(forKey:id)}
             var secret:String?,enteredDraftSecret:String?,usedSavedCredential=false
-            if let saved=try? models.connection(id),saved["baseURL"] as? String==baseURL,saved["credentialOrigin"] as? String==origin{secret=try vault.read(connectionID:id,origin:origin);usedSavedCredential=secret != nil}
+            secret=try await credentialOperations.perform{
+                guard let saved=try? models.connection(id),saved["baseURL"] as? String==baseURL,saved["credentialOrigin"] as? String==origin else{return nil}
+                return try await vault.read(connectionID:id,origin:origin)
+            }
+            guard activeModelDrafts[id]==draftToken,cancelledModelDrafts[draftToken]==nil else{return NSNull()}
+            usedSavedCredential=secret != nil
             if secret==nil{
                 guard let entered=await NativeDialogs.alert(window:window,title:"连接模型服务",message:"请在系统安全输入框中输入 API Key。密钥仅在本次目录查询时进入本地任务进程；保存后仅写入\(credentialStorageDescription)。",confirm:"获取模型列表",secure:true,securePlaceholder:"API Key（不会显示在网页中）"),!entered.isEmpty else{cancelModelDraft(id:id,token:draftToken);return NSNull()}
+                guard activeModelDrafts[id]==draftToken,cancelledModelDrafts[draftToken]==nil else{return NSNull()}
                 enteredDraftSecret=entered;secret=entered
             }
             guard let secret else{return NSNull()}
@@ -400,7 +442,7 @@ import Darwin
             cancelModelDraft(id:id,token:token)
             if let token,worker.isRunning{_ = try? await worker.request("models.catalog.cancel",params:["draftToken":token],timeout:5)}
             return ["discarded":true]
-        case "models.save":
+        case "models.save":return try await credentialOperations.perform(mutation:true){
             guard let input=p["connection"] as? [String:Any],let rawID=input["id"] as? String else{throw HostError.invalid("缺少模型配置")}
             let draftToken=p["draftToken"] as? String
             if let draftToken,UUID(uuidString:draftToken)==nil{throw HostError.invalid("模型设置草稿标识无效")}
@@ -414,48 +456,66 @@ import Darwin
             if let draftToken,activeModelDrafts[id] != draftToken{throw HostError.denied("此模型目录查询已结束，请重新获取模型目录")}
             let existingEndpointMatches=(previous?["baseURL"] as? String)==(config["baseURL"] as? String) && oldOrigin==origin
             if pending==nil{
-                guard existingEndpointMatches,let storedSecret=try vault.read(connectionID:id,origin:origin),!storedSecret.isEmpty else{cancelModelDraft(id:id,token:draftToken);throw HostError.denied("请先通过原生安全输入框获取模型目录并确认有效 API Key。")}
+                guard existingEndpointMatches,let storedSecret=try await vault.read(connectionID:id,origin:origin),!storedSecret.isEmpty else{cancelModelDraft(id:id,token:draftToken);throw HostError.denied("请先通过原生安全输入框获取模型目录并确认有效 API Key。")}
+                if let draftToken,cancelledModelDrafts[draftToken] != nil{throw HostError.denied("此模型设置已取消，请重新获取模型目录")}
             }
             if let oldOrigin,oldOrigin != origin{
                 guard await NativeDialogs.alert(window:window,title:"确认更换模型服务接收地址",message:"旧地址：\(oldOrigin)\n新地址：\(origin)\n旧密钥会解除关联。保存后需为新地址重新设置密钥。",confirm:"确认更换") != nil else{cancelModelDraft(id:id,token:draftToken);return NSNull()}
             }
             if let draftToken,cancelledModelDrafts[draftToken] != nil{throw HostError.denied("此模型设置已取消，请重新获取模型目录")}
-            var previousSecret:String?,wrotePending=false
             do{
-                if pending != nil{previousSecret=try vault.read(connectionID:id,origin:origin)}
-                if let pending{try vault.set(pending.secret,connectionID:id,origin:origin);wrotePending=true}
-                try models.save(config,setDefault:p["setDefault"] as? Bool ?? false)
+                if let pending{
+                    try await persistCredentialThenConfiguration(pending.secret,connectionID:id,origin:origin,beforeCommit:{if let draftToken,cancelledModelDrafts[draftToken] != nil{throw HostError.denied("此模型设置已取消，请重新获取模型目录")}},persist:{try models.save(config,setDefault:p["setDefault"] as? Bool ?? false)})
+                }else{try models.save(config,setDefault:p["setDefault"] as? Bool ?? false)}
             }catch{
-                if wrotePending{if let previousSecret{try? vault.set(previousSecret,connectionID:id,origin:origin)}else{try? vault.delete(connectionID:id,origin:origin)}}
                 cancelModelDraft(id:id,token:draftToken)
                 throw error
             }
-            if let oldOrigin,oldOrigin != origin{try? vault.delete(connectionID:id,origin:oldOrigin)}
-            cancelModelDraft(id:id,token:draftToken);return modelList()
-        case "models.delete":let id=try string(p,"connectionId"),config=try models.connection(id);try vault.delete(connectionID:id,origin:config["credentialOrigin"] as! String);try models.delete(id);cancelModelDraft(id:id,token:nil);return modelList()
+            cancelModelDraft(id:id,token:draftToken)
+            if let oldOrigin,oldOrigin != origin{try? await vault.delete(connectionID:id,origin:oldOrigin)}
+            return await modelList()
+        }
+        case "models.delete":return try await credentialOperations.perform(mutation:true){let id=try string(p,"connectionId"),config=try models.connection(id);try await vault.delete(connectionID:id,origin:config["credentialOrigin"] as! String);try models.delete(id);cancelModelDraft(id:id,token:nil);return await modelList()}
         case "models.credential":
             let id=try string(p,"connectionId"),config=try models.connection(id),origin=config["credentialOrigin"] as! String
-            switch try string(p,"action"){
-            case "set":guard let secret=await NativeDialogs.alert(window:window,title:"设置模型 API Key",message:"密钥只保存到\(credentialStorageDescription)，并仅发送到：\(origin)\n网页和普通日志不会收到密钥。",confirm:credentialSaveAction,secure:true) else{return NSNull()};try vault.set(secret,connectionID:id,origin:origin)
-            case "delete":try vault.delete(connectionID:id,origin:origin)
-            case "status":break
-            default:throw HostError.invalid("不支持的密钥操作")
-            };return ["status":credentialStatus(id,origin)]
+            let action=try string(p,"action"),mutation=action=="set" || action=="delete"
+            return try await credentialOperations.perform(mutation:mutation){
+                switch action{
+                case "set":guard let secret=await NativeDialogs.alert(window:window,title:"设置模型 API Key",message:"密钥只保存到\(credentialStorageDescription)，并仅发送到：\(origin)\n网页和普通日志不会收到密钥。",confirm:credentialSaveAction,secure:true) else{return NSNull()};try await vault.set(secret,connectionID:id,origin:origin)
+                case "delete":try await vault.delete(connectionID:id,origin:origin)
+                case "status":break
+                default:throw HostError.invalid("不支持的密钥操作")
+                };return ["status":await credentialStatus(id,origin)]
+            }
         case "tasks.start":
             let kind=try string(p,"kind");guard ["model.check","discover","chat","generate","media.capture"].contains(kind),var input=p["input"] as? [String:Any] else{throw HostError.invalid("任务类型或输入无效")}
             var arguments:[String:Any]=["kind":kind];if let ref=p["documentRef"]{arguments["documentRef"]=ref}
             if kind != "media.capture" && !(kind=="generate" && input["plan"] != nil){
-                guard let id=input["connectionId"] as? String ?? models.defaultID else{throw HostError.unavailable("请先在设置中配置模型连接")}
-                let config=try models.connection(id),origin=config["credentialOrigin"] as! String
-                guard let secret=try vault.read(connectionID:id,origin:origin) else{throw HostError.unavailable("请先在原生安全窗口中设置此模型的密钥")}
-                input["connectionId"]=id;arguments["connection"]=config;arguments["credential"]=secret
+                let selection=try await credentialOperations.perform{
+                    guard let id=input["connectionId"] as? String ?? models.defaultID else{throw HostError.unavailable("请先在设置中配置模型连接")}
+                    let config=try models.connection(id),origin=config["credentialOrigin"] as! String
+                    guard let secret=try await vault.read(connectionID:id,origin:origin) else{throw HostError.unavailable("请先在原生安全窗口中设置此模型的密钥")}
+                    return (id,config,secret)
+                }
+                input["connectionId"]=selection.0;arguments["connection"]=selection.1;arguments["credential"]=selection.2
             }
             arguments["input"]=input;return try await call(method,arguments)
         case "tasks.get","tasks.cancel":return try await call(method,["jobId":try string(p,"jobId")])
         default:throw HostError.denied("此方法没有对网页开放")
         }
     }
-    private func credentialStatus(_ id:String,_ origin:String)->String{do{return try vault.has(connectionID:id,origin:origin) ? "set":"missing"}catch{return "unknown"}}
+    func persistCredentialThenConfiguration(_ secret:String,connectionID:String,origin:String,beforeCommit:()throws->Void={},persist:()throws->Void)async throws{
+        let previous=try await vault.read(connectionID:connectionID,origin:origin)
+        try beforeCommit()
+        try await vault.set(secret,connectionID:connectionID,origin:origin)
+        do{try beforeCommit();try persist()}
+        catch{
+            do{if let previous{try await vault.set(previous,connectionID:connectionID,origin:origin)}else{try await vault.delete(connectionID:connectionID,origin:origin)}}
+            catch{throw HostError.unavailable("模型配置保存失败，且系统钥匙串回滚未完成；请重新检查模型连接和 API Key 后再试。")}
+            throw error
+        }
+    }
+    private func credentialStatus(_ id:String,_ origin:String)async->String{do{return try await vault.has(connectionID:id,origin:origin) ? "set":"missing"}catch{return "unknown"}}
     private func pruneModelDrafts(){
         let now=Date(),expiredTokens=cancelledModelDrafts.compactMap{$0.value<=now ? $0.key:nil}
         for token in expiredTokens{cancelledModelDrafts.removeValue(forKey:token)}
@@ -469,7 +529,7 @@ import Darwin
         for draftToken in targets{cancelledModelDrafts[draftToken]=Date().addingTimeInterval(NativeDialogs.lifetime);if activeModelDrafts[id]==draftToken{activeModelDrafts.removeValue(forKey:id)};if pendingModelCredentials[id]?.draftToken==draftToken{pendingModelCredentials.removeValue(forKey:id)}}
         if cancelledModelDrafts.count>256{for old in cancelledModelDrafts.sorted(by:{$0.value<$1.value}).prefix(cancelledModelDrafts.count-256){cancelledModelDrafts.removeValue(forKey:old.key)}}
     }
-    private func modelList()->[String:Any]{var states:[String:String]=[:];for c in models.connections{let id=c["id"] as! String;states[id]=credentialStatus(id,c["credentialOrigin"] as! String)};var result:[String:Any]=["connections":models.connections,"credentialStates":states];if let id=models.defaultID{result["defaultId"]=id};return result}
+    private func modelList()async->[String:Any]{var states:[String:String]=[:];for c in models.connections{let id=c["id"] as! String;states[id]=await credentialStatus(id,c["credentialOrigin"] as! String)};var result:[String:Any]=["connections":models.connections,"credentialStates":states];if let id=models.defaultID{result["defaultId"]=id};return result}
     private static func hashIfExists(_ url:URL)throws->String?{
         guard FileManager.default.fileExists(atPath:url.path) else{return nil};let file=try FileHandle(forReadingFrom:url);defer{try? file.close()};var hash=SHA256()
         while let chunk=try file.read(upToCount:1024*1024),!chunk.isEmpty{hash.update(data:chunk)};return hash.finalize().map{String(format:"%02x",$0)}.joined()

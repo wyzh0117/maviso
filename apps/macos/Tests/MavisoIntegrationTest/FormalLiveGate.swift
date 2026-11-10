@@ -51,7 +51,7 @@ extension IntegrationVerifier {
         try await wait("owned credential storage operation completed"){scope.successfulUpdates>completedBefore || scope.failedUpdates>failedBefore}
         guard scope.successfulUpdates==completedBefore+1,scope.failedUpdates==failedBefore else{throw HostError.denied("Exact owned Keychain update failed")}
         try await wait("credential update UI completion"){(try? await self.evaluate(self.controller.workspace,"document.querySelector('.notice')?.textContent.includes('API Key 已通过原生安全窗口更新。') && Array.from(document.querySelectorAll('.settings-container:not([hidden]) button')).some(e=>e.textContent.trim()==='更换 API Key'&&!e.disabled)")) as? Bool==true}
-        guard try scope.vault.read(connectionID:connectionID,origin:origin)==secret else{throw HostError.denied("Exact owned Keychain read/update did not match")}
+        guard try await scope.vault.read(connectionID:connectionID,origin:origin)==secret else{throw HostError.denied("Exact owned Keychain read/update did not match")}
         record("formal real Keychain value can be read and updated",true,"This operation completed one successful SecItemUpdate and exact in-memory readback")
  }
  func runFormalCredentialUIFixture()async{
@@ -60,7 +60,7 @@ extension IntegrationVerifier {
    guard !FileManager.default.fileExists(atPath:privateRoot.path) else{throw HostError.denied("Fresh fixture required")}
    let owned=try FormalKeychainScope(directory:output);scope=owned
    let id=UUID().uuidString.lowercased(),origin="https://api.deepseek.com",fake="OFFLINE_INVALID_"+UUID().uuidString
-   try owned.vault.set(fake,connectionID:id,origin:origin);syntheticOriginal=fake
+   try await owned.vault.set(fake,connectionID:id,origin:origin);syntheticOriginal=fake
    if arguments.contains("--inject-before-controller-failure"){throw HostError.unavailable("Injected pre-controller failure")}
    let config:[String:Any]=["id":id,"name":"Offline credential fixture","provider":"deepseek","protocol":"openai","baseURL":origin,"credentialOrigin":origin,"model":"offline-invalid-model","timeoutMs":1000,"maxOutputTokens":96]
    try PublicModelStore(directory:privateRoot).save(config,setDefault:true)
@@ -86,9 +86,9 @@ extension IntegrationVerifier {
    if let data=try? JSONSerialization.data(withJSONObject:diagnostic,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("fixture-state.json"))}
   }
   for window in NSApp.windows where window.isVisible{for field in modelSecureFields(in:window){field.stringValue=""}}
-  if let scope,let original=syntheticOriginal,let account=scope.account{let id=account.components(separatedBy:"|")[0];originalPreserved=(try? scope.vault.read(connectionID:id,origin:"https://api.deepseek.com"))==original}
+  if let scope,let original=syntheticOriginal,let account=scope.account{let id=account.components(separatedBy:"|")[0];originalPreserved=(try? await scope.vault.read(connectionID:id,origin:"https://api.deepseek.com"))==original}
   syntheticOriginal=nil
-  let stopped=await service?.stopOwnedFormalWorker(timeout:5) ?? true;controller?.shutdown();let clean=scope?.cleanup() ?? true
+  let stopped=await service?.stopOwnedFormalWorker(timeout:5) ?? true;controller?.shutdown();let clean=await scope?.cleanup() ?? true
   if stopped{try? FileManager.default.removeItem(at:privateRoot)}
   let result:[String:Any]=["passed":passed && stopped && clean,"realAPIRequests":0,"scope":"actual React/native credential UI with invalid synthetic values; external network denied by launcher","keychainUpdateCount":scope?.updates ?? 0,"successfulUpdates":scope?.successfulUpdates ?? 0,"failedUpdates":scope?.failedUpdates ?? 0,"originalValuePreserved":originalPreserved,"keychainCleanupConfirmed":clean,"workerStopped":stopped,"checks":checks.map{["name":$0.name,"passed":$0.passed,"detail":$0.detail]}]
   if let data=try? JSONSerialization.data(withJSONObject:result,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("results.json"))}
@@ -158,7 +158,7 @@ extension IntegrationVerifier {
   // Clear any still-visible owned secure field before a diagnostic capture is even considered.
   for window in NSApp.windows where window.isVisible{for field in modelSecureFields(in:window){field.stringValue=""};if !modelSecureFields(in:window).isEmpty{(window.contentView.map{descendants($0)} ?? []).compactMap{$0 as? NSButton}.first{$0.title=="取消"}?.performClick(nil)}}
   let workerStopped=await service?.stopOwnedFormalWorker(timeout:5) ?? true
-  controller?.shutdown();let cleanup=scope?.cleanup() ?? true
+  controller?.shutdown();let cleanup=await scope?.cleanup() ?? true
   try? Data((cleanup ? "true\n":"false\n").utf8).write(to:output.appendingPathComponent("keychain-cleanup.txt"))
   record("owned temporary Keychain cleanup",cleanup);record("owned worker exit confirmed",workerStopped)
   if !cleanup || !workerStopped{succeeded=false}
@@ -237,7 +237,7 @@ extension IntegrationVerifier {
         try await clickPublicButton("保存模型配置",scope:".settings-container:not([hidden])")
         let modelState=try await bridge("models.list") as? [String:Any] ?? [:]
         let connections=modelState["connections"] as? [[String:Any]] ?? [],states=modelState["credentialStates"] as? [String:String] ?? [:]
-        guard let config=connections.first(where:{$0["provider"] as? String=="deepseek" && $0["model"] as? String==modelID}),let connectionID=config["id"] as? String,config["credentialOrigin"] as? String==origin,states[connectionID]=="set",try scope.vault.has(connectionID:connectionID,origin:origin) else{throw HostError.unavailable("Dedicated temporary Keychain model configuration was not confirmed")}
+        guard let config=connections.first(where:{$0["provider"] as? String=="deepseek" && $0["model"] as? String==modelID}),let connectionID=config["id"] as? String,config["credentialOrigin"] as? String==origin,states[connectionID]=="set",try await scope.vault.has(connectionID:connectionID,origin:origin) else{throw HostError.unavailable("Dedicated temporary Keychain model configuration was not confirmed")}
         let configBytes=try Data(contentsOf:privateRoot.appendingPathComponent("models.json")),configText=String(decoding:configBytes,as:UTF8.self)
         guard !configText.contains(secret) else{throw HostError.denied("Synthetic live credential unexpectedly appeared in public model configuration")}
         record("native model configuration contains no API key",true,"only public provider, endpoint, model ID, and display name are persisted in the temporary test root")

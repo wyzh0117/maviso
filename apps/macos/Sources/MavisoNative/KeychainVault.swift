@@ -1,18 +1,32 @@
 import Foundation
+import Dispatch
 import Security
+import Darwin
 
 public protocol ModelCredentialStore:AnyObject {
-    func has(connectionID:String,origin:String)throws->Bool
-    func read(connectionID:String,origin:String)throws->String?
-    func set(_ secret:String,connectionID:String,origin:String)throws
-    func delete(connectionID:String,origin:String)throws
+    func has(connectionID:String,origin:String)async throws->Bool
+    func read(connectionID:String,origin:String)async throws->String?
+    func set(_ secret:String,connectionID:String,origin:String)async throws
+    func delete(connectionID:String,origin:String)async throws
 }
 
-protocol KeychainItemBackend {
+protocol KeychainItemBackend:Sendable {
     func copyMatching(_ query:[String:Any],result:UnsafeMutablePointer<CFTypeRef?>)->OSStatus
     func update(_ query:[String:Any],attributes:[String:Any])->OSStatus
     func add(_ query:[String:Any])->OSStatus
     func delete(_ query:[String:Any])->OSStatus
+}
+
+enum KeychainOperationQueue {
+    private static let queue=DispatchQueue(label:"app.maviso.keychain")
+    static func run<T:Sendable>(_ operation:@escaping @Sendable ()throws->T)async throws->T{
+        try await withCheckedThrowingContinuation{continuation in
+            queue.async{
+                do{continuation.resume(returning:try operation())}
+                catch{continuation.resume(throwing:error)}
+            }
+        }
+    }
 }
 
 private struct SystemKeychainItemBackend:KeychainItemBackend {
@@ -27,25 +41,34 @@ public final class KeychainVault:ModelCredentialStore {
     private let backend:any KeychainItemBackend
     public convenience init(service:String="app.maviso.model-credentials"){self.init(service:service,backend:SystemKeychainItemBackend())}
     init(service:String,backend:any KeychainItemBackend){self.service=service;self.backend=backend}
-    private func query(_ id:String,_ origin:String)->[String:Any]{[kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:service,kSecAttrAccount as String:id+"|"+origin]}
-    public func has(connectionID:String,origin:String)throws->Bool{try read(connectionID:connectionID,origin:origin) != nil}
-    public func read(connectionID:String,origin:String)throws->String?{
-        var q=query(connectionID,origin);q[kSecReturnData as String]=true;q[kSecMatchLimit as String]=kSecMatchLimitOne
-        var item:CFTypeRef?;let status=backend.copyMatching(q,result:&item)
-        if status==errSecItemNotFound{return nil}
-        guard status==errSecSuccess,let data=item as? Data,let value=String(data:data,encoding:.utf8) else{throw HostError.unavailable("系统钥匙串当前无法读取凭据（\(status)）")}
-        return value
+    private static func query(_ service:String,_ id:String,_ origin:String)->[String:Any]{[kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:service,kSecAttrAccount as String:id+"|"+origin]}
+    public func has(connectionID:String,origin:String)async throws->Bool{try await read(connectionID:connectionID,origin:origin) != nil}
+    public func read(connectionID:String,origin:String)async throws->String?{
+        let service=self.service,backend=self.backend
+        return try await KeychainOperationQueue.run{
+            var q=Self.query(service,connectionID,origin);q[kSecReturnData as String]=true;q[kSecMatchLimit as String]=kSecMatchLimitOne
+            var item:CFTypeRef?;let status=backend.copyMatching(q,result:&item)
+            if status==errSecItemNotFound{return nil}
+            guard status==errSecSuccess,let data=item as? Data,let value=String(data:data,encoding:.utf8) else{throw HostError.unavailable("系统钥匙串当前无法读取凭据（\(status)）")}
+            return value
+        }
     }
-    public func set(_ secret:String,connectionID:String,origin:String)throws{
+    public func set(_ secret:String,connectionID:String,origin:String)async throws{
         guard !secret.isEmpty,secret.utf8.count<=16_384,!secret.contains("\n"),!secret.contains("\r") else{throw HostError.invalid("密钥不能为空，且不能包含换行")}
-        let q=query(connectionID,origin),data=Data(secret.utf8)
-        var status=backend.update(q,attributes:[kSecValueData as String:data])
-        if status==errSecItemNotFound{var insert=q;insert[kSecValueData as String]=data;insert[kSecAttrAccessible as String]=kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;status=backend.add(insert)}
-        guard status==errSecSuccess else{throw HostError.unavailable("系统钥匙串未能保存凭据（\(status)）")}
+        let service=self.service,backend=self.backend,data=Data(secret.utf8)
+        try await KeychainOperationQueue.run{
+            let q=Self.query(service,connectionID,origin)
+            var status=backend.update(q,attributes:[kSecValueData as String:data])
+            if status==errSecItemNotFound{var insert=q;insert[kSecValueData as String]=data;insert[kSecAttrAccessible as String]=kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;status=backend.add(insert)}
+            guard status==errSecSuccess else{throw HostError.unavailable("系统钥匙串未能保存凭据（\(status)）")}
+        }
     }
-    public func delete(connectionID:String,origin:String)throws{
-        let status=backend.delete(query(connectionID,origin))
-        guard status==errSecSuccess || status==errSecItemNotFound else{throw HostError.unavailable("系统钥匙串未能删除凭据（\(status)）")}
+    public func delete(connectionID:String,origin:String)async throws{
+        let service=self.service,backend=self.backend
+        try await KeychainOperationQueue.run{
+            let status=backend.delete(Self.query(service,connectionID,origin))
+            guard status==errSecSuccess || status==errSecItemNotFound else{throw HostError.unavailable("系统钥匙串未能删除凭据（\(status)）")}
+        }
     }
 }
 
@@ -71,6 +94,11 @@ public final class PublicModelStore {
     public func delete(_ id:String)throws{let list=connections.filter{$0["id"] as? String != id};let next=defaultID==id ? list.first?["id"] as? String:defaultID;try persist(list,defaultID:next);connections=list;defaultID=next}
     private func persist(_ list:[[String:Any]],defaultID:String?)throws{
         var object:[String:Any]=["connections":list];if let defaultID{object["defaultId"]=defaultID}
-        let data=try JSONSerialization.data(withJSONObject:object,options:[.prettyPrinted,.sortedKeys]);try data.write(to:file,options:.atomic);try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
+        let data=try JSONSerialization.data(withJSONObject:object,options:[.prettyPrinted,.sortedKeys]),staging=file.deletingLastPathComponent().appendingPathComponent(".models-"+UUID().uuidString+".tmp")
+        var committed=false;defer{if !committed{try? FileManager.default.removeItem(at:staging)}}
+        try data.write(to:staging,options:.atomic)
+        try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:staging.path)
+        guard rename(staging.path,file.path)==0 else{throw NSError(domain:NSPOSIXErrorDomain,code:Int(errno))}
+        committed=true
     }
 }

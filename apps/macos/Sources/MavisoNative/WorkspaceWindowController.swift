@@ -48,7 +48,7 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
     private var inFlight=Set<String>()
     private let closeCoordinator=NativeCloseCoordinator()
     private var closureAuthorized=false
-    public var requiresCloseHandshake:Bool{productMode && ready && !closureAuthorized}
+    public var requiresCloseHandshake:Bool{(productMode && ready && !closureAuthorized) || services?.hasActiveCredentialMutation==true}
     public let glassHeader=GlassHostView(frame:.zero)
     public private(set) var theme="light"
     public private(set) var acceptedBridgeRequests=0
@@ -233,7 +233,17 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
     }
     public func requestClose(completion:@escaping(Bool)->Void){
         if !requiresCloseHandshake{completion(true);return}
-        closeCoordinator.request{[weak self] approved in if approved{self?.closureAuthorized=true};completion(approved)}
+        services?.pauseCredentialMutationsForClose()
+        Task{@MainActor [weak self] in
+            guard let self else{completion(false);return}
+            await self.services?.waitForCredentialMutationsToFinish()
+            guard self.productMode && self.ready && !self.closureAuthorized else{self.closureAuthorized=true;completion(true);return}
+            self.closeCoordinator.request{[weak self] approved in
+                guard let self else{completion(false);return}
+                if approved{self.closureAuthorized=true}else{self.services?.resumeCredentialMutationsAfterCancelledClose()}
+                completion(approved)
+            }
+        }
     }
     public func windowShouldClose(_ sender:NSWindow)->Bool{
         if !requiresCloseHandshake{return true}

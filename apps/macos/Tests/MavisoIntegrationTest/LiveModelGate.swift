@@ -94,7 +94,7 @@ extension IntegrationVerifier {
         try await clickPublicButton("保存模型配置",scope:".settings-container:not([hidden])")
         let modelState=try await bridge("models.list") as? [String:Any] ?? [:]
         let connections=modelState["connections"] as? [[String:Any]] ?? [],states=modelState["credentialStates"] as? [String:String] ?? [:]
-        guard let config=connections.first(where:{$0["provider"] as? String=="deepseek" && $0["model"] as? String==modelID}),let connectionID=config["id"] as? String,config["credentialOrigin"] as? String==origin,states[connectionID]=="set",try sessionCredentialStore.has(connectionID:connectionID,origin:origin) else{throw HostError.unavailable("Session-only model configuration was not confirmed")}
+        guard let config=connections.first(where:{$0["provider"] as? String=="deepseek" && $0["model"] as? String==modelID}),let connectionID=config["id"] as? String,config["credentialOrigin"] as? String==origin,states[connectionID]=="set",try await sessionCredentialStore.has(connectionID:connectionID,origin:origin) else{throw HostError.unavailable("Session-only model configuration was not confirmed")}
         let configBytes=try Data(contentsOf:privateRoot.appendingPathComponent("models.json")),configText=String(decoding:configBytes,as:UTF8.self)
         guard !configText.contains(secret) else{throw HostError.denied("Synthetic live credential unexpectedly appeared in public model configuration")}
         record("native model configuration contains no API key",true,"only public provider, endpoint, model ID, and display name are persisted in the temporary test root")
@@ -117,7 +117,7 @@ extension IntegrationVerifier {
         record("actual official HTTP ledger is exactly two sequential requests",bounded,"one model discovery and one short text completion; redirect mode is error")
         guard chat["status"] as? String=="succeeded",bounded else{throw HostError.unavailable("Bounded native model smoke did not finish within its two-request budget")}
         sessionCredentialStore.clear()
-        let credentialCleared=try !sessionCredentialStore.has(connectionID:connectionID,origin:origin)
+        let credentialCleared=try !(await sessionCredentialStore.has(connectionID:connectionID,origin:origin))
         record("native session credential cleared after bounded smoke",credentialCleared,"memory store was emptied on success; error and cancellation paths clear it with defer")
         guard credentialCleared else{throw HostError.denied("Native test credential cleanup did not complete")}
         return ["status":"passed","http":requests,"maximum":2,"credentialStore":"in-memory native test session","keychainPersistence":"not used","credentialCleanup":"cleared","scope":"real secure AppKit field -> native session store -> bundled worker -> one /models and one synthetic /chat/completions; no renderer credential injection, images, search, or user data"]
