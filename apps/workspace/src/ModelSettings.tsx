@@ -195,7 +195,12 @@ export function ModelSetupCard({ models, connection, reload, report, compact = f
     if (operationInFlight.current) return;
     operationInFlight.current = true;
     setBusy(true);
-    try { await request('models.credential', { connectionId: connection.id, action: 'set' }); await reload(); report('API Key 已通过原生安全窗口更新。'); }
+    try {
+      const result = await request<{ status?: string } | null>('models.credential', { connectionId: connection.id, action: 'set' });
+      if (result === null) return;
+      await reload();
+      report(result?.status === 'set' ? 'API Key 已通过原生安全窗口更新。' : 'API Key 更新状态未确认；请重新检查 API Key 状态。');
+    }
     catch (error) { report(messageOf(error)); }
     finally { operationInFlight.current = false; setBusy(false); }
   }

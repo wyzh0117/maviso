@@ -11,7 +11,7 @@ import type { ModelConnection } from '../../packages/models/src/types.ts';
 const connection: ModelConnection = { id: 'native-config', name: 'DeepSeek · OpenAI-compatible · Old model', provider: 'deepseek', protocol: 'openai', baseURL: 'https://api.deepseek.com', model: 'old-model', credentialOrigin: 'https://api.deepseek.com', timeoutMs: 60000, maxOutputTokens: 256 };
 const catalog = [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }, { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' }];
 
-async function mount(t: import('node:test').TestContext, mode: { save: 'ok' | 'cancel' | 'fail' | 'pending'; credentialState?: 'missing' | 'set'; release?: () => void; newConnection?: boolean; delayedReload?: boolean; hydrateModels?: boolean; invalidDefault?: boolean }) {
+async function mount(t: import('node:test').TestContext, mode: { save: 'ok' | 'cancel' | 'fail' | 'pending'; credentialState?: 'missing' | 'set'; credentialResult?: { status?: string } | null; release?: () => void; newConnection?: boolean; delayedReload?: boolean; hydrateModels?: boolean; invalidDefault?: boolean }) {
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
   Object.assign(window, { location: { protocol: 'maviso:', href: 'maviso://app/' } });
   Object.defineProperty(window.document, 'oninput', { value: null, configurable: true });
@@ -24,6 +24,7 @@ async function mount(t: import('node:test').TestContext, mode: { save: 'ok' | 'c
     requests.push({ method, params });
     if (method === 'models.discoverDraft') return { status: 'ready', models: structuredClone(catalog), credentialReady: true, leasePending: true, manualFallbackAllowed: false };
     if (method === 'models.discardDraft') return { discarded: true };
+    if (method === 'models.credential') return mode.credentialResult === undefined ? { status: 'set' } : mode.credentialResult;
     if (method === 'models.save') {
       if (mode.save === 'cancel') return null;
       if (mode.save === 'fail') throw new Error('Synthetic save refusal');
@@ -97,6 +98,15 @@ test('changing an existing endpoint and discovering its new catalog enables save
   const discovery = view.requests.find(item => item.method === 'models.discoverDraft');
   const save = view.requests.find(item => item.method === 'models.save');
   assert.equal(save?.params.draftToken, discovery?.params.draftToken);
+});
+
+for (const [name, result] of [['cancel', null], ['missing', { status: 'missing' }], ['unknown', { status: 'unknown' }], ['set', { status: 'set' }]] as const) test(`credential change ${name} reports only a confirmed save`, async t => {
+  const view = await mount(t, { save: 'ok', credentialResult: result });
+  await view.click('更换 API Key');
+  if (name === 'cancel') assert.equal(view.notices.length, 0, 'native cancellation must stay silent');
+  else if (name === 'set') assert.equal(view.notices.at(-1), 'API Key 已通过原生安全窗口更新。');
+  else assert.equal(view.notices.at(-1), 'API Key 更新状态未确认；请重新检查 API Key 状态。');
+  assert.deepEqual(view.requests.filter(item => item.method === 'models.credential').map(item => item.params.action), ['set']);
 });
 
 
