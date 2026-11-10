@@ -221,3 +221,8 @@ The current 0.1.3/build3 ZIP `acece7fdbad8fb0e106504386d11ca8979e00886a721adf92d
 The latest local package is 0.1.3/build3 from `e3f37fd`, ZIP `7828a8c0…`, main `c7c0379d…`, manifest `df7fe4ed…`. Exact archive preflight, manifest signature, strict/privacy checks, Runtime smoke/preservation, and focused rollback tests passed. No App UI was bound or interacted with, and the recovery modal was not exercised. Document, secure credential, generation/provider, and source-bound release acceptance remain unverified. The older d279/acece7 candidate is historical and supplies no acceptance evidence for this package. See docs/native-local-handoff.md for receipts.
 
 One isolated startup/exit check on this package passed with exact ready/bundle identity and Worker/session/private-staging cleanup; it did not bind a UI window or exercise the menu/modal. Receipt SHA-256 `445d478d3d194139f668d22e86de35c8e302735bc63416447aba2ac865e262b8`.
+
+
+### 2026-11-10 automatic-install recovery candidate
+
+The latest local 0.1.3/build3 candidate is ff9d3b8 / ZIP `b98c90d1…` / main `620de5b3…` / manifest `e5674099…`. Static package checks and focused rollback tests passed 10/10; one isolated startup/exit completed with cleanup. No UI binding, menu, or modal was tested. App document, credential, generation/provider, and source-bound release acceptance remain open. The manual-recovery alert is distinct from the untested pre-existing lack of notice after a successful automatic rollback. The e3f37fd candidate is historical; see docs/native-local-handoff.md for exact receipts.

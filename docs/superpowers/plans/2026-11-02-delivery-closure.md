@@ -238,6 +238,14 @@ Exact hashes and receipt IDs are recorded in docs/native-local-handoff.md.
 
 One isolated startup/exit check also passed for this exact package with Worker/session/private-staging cleanup; it did not bind a UI window or exercise menu/modal behavior. Receipt SHA-256 `445d478d3d194139f668d22e86de35c8e302735bc63416447aba2ac865e262b8`.
 
+## 2026-11-10 automatic-install recovery build checkpoint
+
+- **Stage 1 — plan/render:** unchanged; no current-candidate one-shot or saved-plan replay acceptance.
+- **Stage 2 — App/regression:** ff9d3b8 / 0.1.3/build3, ZIP `b98c90d1…`, main `620de5b3…`, manifest `e5674099…`. Exact package checks, Runtime equivalence, and 10/10 focused Swift update tests passed; isolated startup/exit passed with cleanup. No UI/menu/modal acceptance. The 328-object closure result is reused from unchanged c099 Runtime, not rescanned for this candidate. Successful automatic rollback still lacks a user notice; that pre-existing behavior remains untested.
+- **Stage 3 — release:** `sourceBound=false` / `releaseAccepted=false`; current UI and other candidate-bound gates remain open. No provider call, CI, tag, Release, or remote mutation occurred. Keep release held.
+
+Exact candidate and startup receipts are in docs/native-local-handoff.md.
+
 ## 2026-11-10 exact c099 package closure update
 
 - **Stage 1 — plan/render:** historical STAGE1-RENDER-20261107-R1 remains supporting artifact evidence only (54/54 ledger hashes and five format events). Its raw SUMMARY failed; exact saved-plan replay failed on the unavailable original snapshot. No current-candidate one-shot/replay was run.

@@ -1261,3 +1261,8 @@ The signer-gated 0.1.3/build3 package passed strict signature, closure, manifest
 The current package is the rollback-recovery build from `e3f37fd` (0.1.3/build3, ZIP `7828a8c0…`, main `c7c0379d…`, manifest `df7fe4ed…`). Static package, signed-manifest, privacy, and Runtime checks passed; focused rollback tests passed 6/6. No App UI was bound or interacted with, and modal behavior was not verified. App UI, secure-entry/provider, plan/render, and source-bound release gates remain open. Prior d279/acece7 evidence is historical only; exact current receipts are in docs/native-local-handoff.md.
 
 An exact-candidate isolated startup/exit check passed with Worker/session/private-staging cleanup; no UI binding, menu, or modal was tested (receipt SHA-256 `445d478d3d194139f668d22e86de35c8e302735bc63416447aba2ac865e262b8`).
+
+
+### Latest candidate matrix checkpoint — 2026-11-10
+
+Current local package: ff9d3b8 / 0.1.3/build3, ZIP `b98c90d1…`, main `620de5b3…`, manifest `e5674099…`. Package checks and focused rollback tests passed 10/10; isolated startup/exit passed with cleanup. No UI or menu was bound, and no modal was exercised. App acceptance and source-bound release gates remain open. Successful automatic rollback still has no user notice; only recoveryRequired triggers the normal-menu alert. Prior e3f37fd results are historical. Exact receipts are in docs/native-local-handoff.md.
