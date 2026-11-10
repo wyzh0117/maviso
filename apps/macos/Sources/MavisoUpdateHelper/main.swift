@@ -9,7 +9,8 @@ import MavisoNative
             switch args.first ?? "" {
             case "--install" where args.count==9:
                 guard let target=targetIdentity(args,5) else{throw MavisoUpdateError.invalid("安装目录身份参数无效")}
-                try MavisoUpdateHelperRunner.install(manifestURL:URL(fileURLWithPath:args[1]),currentBundleURL:URL(fileURLWithPath:args[2]),controlRoot:URL(fileURLWithPath:args[3]),parentPID:Int32(args[4]) ?? -1,expectedTargetIdentity:target)
+                let recovery=try MavisoUpdateHelperRunner.install(manifestURL:URL(fileURLWithPath:args[1]),currentBundleURL:URL(fileURLWithPath:args[2]),controlRoot:URL(fileURLWithPath:args[3]),parentPID:Int32(args[4]) ?? -1,expectedTargetIdentity:target)
+                if ProcessInfo.processInfo.environment["MAVISO_INTERACTIVE_RECOVERY_ALERT"]=="1",let recovery{presentRecoveryAlert(recovery)}
             case "--install-isolated" where args.count==10:
                 guard let target=targetIdentity(args,5) else{throw MavisoUpdateError.invalid("安装目录身份参数无效")}
                 try MavisoUpdateHelperRunner.install(manifestURL:URL(fileURLWithPath:args[1]),currentBundleURL:URL(fileURLWithPath:args[2]),controlRoot:URL(fileURLWithPath:args[3]),parentPID:Int32(args[4]) ?? -1,expectedTargetIdentity:target,isolatedDocumentRoot:URL(fileURLWithPath:args[9]))
@@ -20,7 +21,7 @@ import MavisoNative
             case "--rollback" where args.count==8:
                 guard let target=targetIdentity(args,4) else{throw MavisoUpdateError.invalid("回退目录身份参数无效")}
                 let recovery=try MavisoUpdateHelperRunner.rollback(currentBundleURL:URL(fileURLWithPath:args[1]),controlRoot:URL(fileURLWithPath:args[2]),parentPID:Int32(args[3]) ?? -1,expectedTargetIdentity:target)
-                if ProcessInfo.processInfo.environment["MAVISO_INTERACTIVE_ROLLBACK_ALERT"]=="1",let recovery{presentRecoveryAlert(recovery)}
+                if ProcessInfo.processInfo.environment["MAVISO_INTERACTIVE_RECOVERY_ALERT"]=="1",let recovery{presentRecoveryAlert(recovery)}
             case "--rollback-isolated" where args.count==9:
                 guard let target=targetIdentity(args,4) else{throw MavisoUpdateError.invalid("回退目录身份参数无效")}
                 _=try MavisoUpdateHelperRunner.rollback(currentBundleURL:URL(fileURLWithPath:args[1]),controlRoot:URL(fileURLWithPath:args[2]),parentPID:Int32(args[3]) ?? -1,expectedTargetIdentity:target,isolatedDocumentRoot:URL(fileURLWithPath:args[8]))
@@ -39,7 +40,7 @@ import MavisoNative
         guard status.state=="recoveryRequired" else{return}
         let application=NSApplication.shared
         application.setActivationPolicy(.regular)
-        let alert=NSAlert();alert.alertStyle = .critical;alert.messageText="Maviso 回退需要手动恢复";alert.informativeText=status.message ?? "两份应用包均已保留，请检查当前应用包与回退副本。";alert.addButton(withTitle:"好")
+        let alert=NSAlert();alert.alertStyle = .critical;alert.messageText="Maviso 更新需要手动恢复";alert.informativeText=status.message ?? "两份应用包均已保留，请检查当前应用包与回退副本。";alert.addButton(withTitle:"好")
         application.activate(ignoringOtherApps:true)
         alert.runModal()
     }

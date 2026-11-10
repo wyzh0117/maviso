@@ -106,6 +106,46 @@ final class UpdatePackageTests:XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath:backup.path))
     }
 
+    func testAutomaticInstallRecoveryAfterReverseSwapAndLaunchFailureReportsActualBundleRoles()throws{
+        let root=try makeRoot(),install=root.appendingPathComponent("Install",isDirectory:true),staging=root.appendingPathComponent("Stage",isDirectory:true),current=install.appendingPathComponent("Maviso.app",isDirectory:true),staged=staging.appendingPathComponent("Maviso.app",isDirectory:true),control=try MavisoUpdateControl.create()
+        defer{MavisoUpdateControl.remove(control.root)}
+        try makeDirectory(install);try makeDirectory(staging);try makeDirectory(current);try makeDirectory(staged)
+        try Data("failed-target".utf8).write(to:current.appendingPathComponent("identity"))
+        try Data("previous-version".utf8).write(to:staged.appendingPathComponent("identity"))
+
+        let recovery=MavisoUpdateHelperRunner.finishAutomaticInstallRollback(currentBundleURL:current,stagedBundleURL:staged,controlRoot:control.root,version:"0.1.3",build:"3",isolated:false,rolledBackMessage:"rolled back",reverseSwap:{try MavisoAtomicBundleSwap.exchange(current,with:staged)},relaunchRestored:{throw NSError(domain:"SyntheticLaunchFailure",code:1)})
+
+        XCTAssertEqual(recovery.state,"recoveryRequired")
+        XCTAssertTrue(recovery.message?.contains("旧版本已恢复到当前应用路径：\(current.path)")==true)
+        XCTAssertTrue(recovery.message?.contains("失败的新版本保留在候选路径：\(staged.path)")==true)
+        XCTAssertEqual(try Data(contentsOf:current.appendingPathComponent("identity")),Data("previous-version".utf8))
+        XCTAssertEqual(try Data(contentsOf:staged.appendingPathComponent("identity")),Data("failed-target".utf8))
+        let persisted=try XCTUnwrap(MavisoUpdateStatusFile.read(from:control.root))
+        XCTAssertEqual(persisted.state,"recoveryRequired")
+        XCTAssertEqual(persisted.message,recovery.message)
+        XCTAssertTrue(FileManager.default.fileExists(atPath:current.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath:staged.path))
+    }
+
+    func testAutomaticInstallRecoveryAfterReverseSwapFailureReportsOldBundleAtStage()throws{
+        let root=try makeRoot(),install=root.appendingPathComponent("Install",isDirectory:true),staging=root.appendingPathComponent("Stage",isDirectory:true),current=install.appendingPathComponent("Maviso.app",isDirectory:true),staged=staging.appendingPathComponent("Maviso.app",isDirectory:true),control=try MavisoUpdateControl.create()
+        defer{MavisoUpdateControl.remove(control.root)}
+        try makeDirectory(install);try makeDirectory(staging);try makeDirectory(current);try makeDirectory(staged)
+        try Data("failed-target".utf8).write(to:current.appendingPathComponent("identity"))
+        try Data("previous-version".utf8).write(to:staged.appendingPathComponent("identity"))
+
+        let recovery=MavisoUpdateHelperRunner.finishAutomaticInstallRollback(currentBundleURL:current,stagedBundleURL:staged,controlRoot:control.root,version:"0.1.3",build:"3",isolated:false,rolledBackMessage:"rolled back",reverseSwap:{try MavisoAtomicBundleSwap.exchange(current,with:staged,expectedCurrent:MavisoFileIdentity(device:UInt64.max,inode:UInt64.max))},relaunchRestored:{XCTFail("The restored old app cannot be relaunched when the reverse swap fails")})
+
+        XCTAssertEqual(recovery.state,"recoveryRequired")
+        XCTAssertTrue(recovery.message?.contains("当前应用路径仍是待恢复的新版本：\(current.path)")==true)
+        XCTAssertTrue(recovery.message?.contains("旧版本保留在候选路径：\(staged.path)")==true)
+        XCTAssertEqual(try Data(contentsOf:current.appendingPathComponent("identity")),Data("failed-target".utf8))
+        XCTAssertEqual(try Data(contentsOf:staged.appendingPathComponent("identity")),Data("previous-version".utf8))
+        let persisted=try XCTUnwrap(MavisoUpdateStatusFile.read(from:control.root))
+        XCTAssertEqual(persisted.state,"recoveryRequired")
+        XCTAssertEqual(persisted.message,recovery.message)
+    }
+
     func testIsolatedLaunchRootIsAbsentBeforeLaunchAndAfterParentCleanup()throws {
         let base=FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL
         let root=base.appendingPathComponent("Maviso-Isolated-Acceptance-\(UUID().uuidString)",isDirectory:true)
