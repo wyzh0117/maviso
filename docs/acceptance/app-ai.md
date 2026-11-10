@@ -162,3 +162,10 @@ The reopen selection was user-assisted after the accessibility folder control ti
 ### 2026-11-10 native AI boundary
 
 The isolated 0.1.2/build 2 UI run used an unconfigured, read-only model view. No key was entered, no Keychain setting was saved, and no provider request was made. A separate direct launch of the preceding 0.1.3/build 3 pair (main SHA-256 `92a387c34b3fcabc1658ea0f630a648c4accc2330af177d7c30efa917d7c16ca`) passed synthetic HTML edit, PNG insert, save, and reopen with `123.40` (receipt `TARGET-DIRECT-REOPEN-RECEIPT.json`); this was not an updater install and did not exercise AI. The newer root-fix candidate uses main SHA-256 `fdecef3df8f6dd02e0012f48a65e0fa244235c8e9518dab0fad349bb219d0a51`, with its updater UI handoff still pending. Neither document pass exercises current AI settings, secure credential persistence, generation, or export through the app. Those AI acceptance items remain open. Evidence is recorded under `20261110-candidate3-native-isolated-early` and `20261110-updater-home-only-aborted`.
+
+### 2026-11-10 final local boundary update
+
+- The exact 0.1.3/build3 candidate passed the isolated native document edit/import/save/reopen flow; four relative resources resolved and provider requests were zero (`TARGET-HOMEPATH-CLEAN-DIRECT-REOPEN.json`).
+- The normal-menu update, manual rollback, bad-signature rejection, and separate disposable startup-health rollback have bounded local receipts; see [`docs/native-local-handoff.md`](../native-local-handoff.md#2026-11-10-final-local-qa-and-safety-checkpoint). These results do not establish real-key persistence or a public release.
+- Synthetic-only Keychain save timed out while the main thread waited on macOS login Keychain UI. The exact test item was absent, no provider request occurred, and the private profile was cleaned. No real key or paid API was used.
+- The 2026.10.26 yt-dlp runtime concern remains a release blocker. A disposable arm64 binary/source proof with Shahid omitted passed the tested boolean-only patterns, but public-media smoke, pinned Runtime integration, and release provenance are incomplete; the existing candidate still uses the original pin.

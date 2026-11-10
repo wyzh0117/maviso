@@ -1167,3 +1167,15 @@ CUA 就是让模型操作电脑的工具。上一次电脑操作请求被中止�
 | R03 | Repository remains private; no remote ref, tag, Release, or visibility change was made. Local sanitation is verified only in isolated copies. The 86 tainted Actions runs and 100 active artifacts remain untouched. | Resolve the explicit Actions-history retention/deletion choice, complete acceptance, then follow the approved non-force route. |
 
 These are bounded checkpoints, not a release decision.
+
+### 2026-11-10 final acceptance matrix delta
+
+| Area | Result | Evidence / boundary |
+| --- | --- | --- |
+| Isolated native document edit, image import, save, and reopen | Pass | 0.1.3/build3; four relative resources resolve; zero provider requests. |
+| Normal-menu update, manual rollback, and bad-signature rejection | Pass in the disposable local fixture | Exact clean target was installed, then the disposable predecessor was restored; synthetic sibling files stayed unchanged. |
+| Startup-health failure rollback | Pass in a separate disposable trust fixture | Exact fault receipt records predecessor restoration and reopen. |
+| Synthetic credential save | Blocked | Main thread waited on macOS login Keychain UI; exact synthetic item absent; zero provider requests. No real key or paid API used. |
+| Public release | Held | Pinned yt-dlp 2026.10.26 upstream material remains a blocker. A disposable arm64 binary/source proof with Shahid omitted is clean for tested boolean-only patterns, but public-media smoke, pinned Runtime integration, and release provenance are incomplete; the current candidate still uses the original pin. |
+
+See [`docs/native-local-handoff.md`](native-local-handoff.md#2026-11-10-final-local-qa-and-safety-checkpoint) for receipt digests, package scan, Actions cleanup, and GitHub ref readback.
