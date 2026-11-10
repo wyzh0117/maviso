@@ -1,12 +1,16 @@
 import test from 'node:test';import assert from 'node:assert/strict';import path from 'node:path';import {readFile,mkdtemp,rm,writeFile,symlink} from 'node:fs/promises';import {tmpdir} from 'node:os';import {spawnSync} from 'node:child_process';
 const root=path.resolve(import.meta.dirname,'../..');
-test('source addendum pins actual macOS copyleft versions and upstream build source without changing runtime',async()=>{
+test('source addendum pins clean Runtime source and exact dependency versions without changing runtime',async()=>{
  const m=JSON.parse(await readFile(path.join(root,'release/runtime-sources.json'),'utf8'));
- assert.equal(m.runtimeSourceFingerprint,'c29f21c18a13d1044e7ff5f0ae8e9b6c2bc36f326ce5468c138b58191da92c3b');
+ const fingerprint=spawnSync(process.execPath,['scripts/runtime-fingerprint.mjs'],{cwd:root,encoding:'utf8'});assert.equal(fingerprint.status,0);assert.equal(m.runtimeSourceFingerprint,fingerprint.stdout.trim());
  const byId=new Map(m.artifacts.map((a:any)=>[a.id,a]));
- for(const [id,version] of [['mutagen','1.48.1'],['certifi','2026.10.23'],['pyinstaller','6.22.0'],['cpython','3.14.7']])assert.equal((byId.get(id) as any).version,version);
- for(const a of m.artifacts){assert.match(a.filename,/^[A-Za-z0-9][A-Za-z0-9._-]+$/);assert.match(a.sha256,/^[a-f0-9]{64}$/);assert(a.bytes>0);assert.equal(new URL(a.url).protocol,'https:');}
+ for(const [id,version] of [['mutagen','1.48.1'],['certifi','2026.10.23'],['pyinstaller','6.22.0'],['cpython','3.14.7'],['openssl','3.6.3'],['sqlite','3.53.4'],['xz-liblzma','5.8.3'],['node-source','24.22.1']])assert.equal((byId.get(id) as any).version,version);
+ for(const a of m.artifacts){assert.match(a.filename,/^[A-Za-z0-9][A-Za-z0-9._-]+$/);assert.match(a.sha256,/^[a-f0-9]{64}$/);assert(a.bytes>0);const type=a.sourceType??'https',origin=type==='local-cache'?a.upstreamUrl:a.url;assert.equal(new URL(origin).protocol,'https:');if(type==='local-cache')assert.equal(a.url,undefined);else assert.equal(a.upstreamUrl,undefined);}
  assert(!m.artifacts.some((a:any)=>['readline','libintl','libidn2','libunistring'].includes(a.id)));
+ assert(!m.artifacts.some((a:any)=>['yt-dlp-build-source','yt-dlp-release-source'].includes(a.id)));
+ assert.equal((byId.get('yt-dlp-clean-source') as any).sourceType,'local-cache');
+ assert.equal(m.binaryInspection.assetSHA256,'9667d2822ce3bc2e39a4f1097dbae2582b36622c24c08619f07815e7768645f1');
+ assert.equal(m.binaryInspection.excludedExtractorModulePresent,false);
 });
 test('source script validates pins without network and verify-only fails closed on missing cache',async()=>{
  const script=path.join(root,'scripts/release-runtime-sources.sh');

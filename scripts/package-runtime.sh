@@ -10,7 +10,11 @@ umask 077
 CACHE="$ROOT/dist/runtime-downloads"; mkdir -p "$CACHE"
 while IFS='|' read -r ID FILE SHA SIZE URL; do
  [[ -z "$ID" || "$ID" == \#* ]] && continue
- bash scripts/runtime-download.sh "$URL" "$FILE" "$SHA" "$SIZE" "$CACHE" >/dev/null
+ if [[ "$URL" == local-cache ]]; then
+  bash scripts/runtime-download.sh --verify "$CACHE/$FILE" "$SHA" "$SIZE" >/dev/null
+ else
+  bash scripts/runtime-download.sh "$URL" "$FILE" "$SHA" "$SIZE" "$CACHE" >/dev/null
+ fi
 done < runtime/artifacts.tsv
 STAGE="$(mktemp -d "$ROOT/dist/.runtime-stage.XXXXXX")"; MOUNT=""
 cleanup() {
@@ -24,6 +28,16 @@ cleanup() {
 }; trap cleanup EXIT
 mkdir -p "$STAGE/runtime"/{node,bin,licenses,evidence,policy} "$STAGE/build"
 OUT="$STAGE/runtime"
+YT_DLP="$CACHE/yt-dlp_macos"
+YT_DLP_SOURCE="$CACHE/yt-dlp-2026.10.26-no-shahid-source.tar.gz"
+[[ "$("$YT_DLP" --ignore-config --no-plugin-dirs --no-remote-components --version)" == 2026.10.26 ]]
+[[ "$(lipo -archs "$YT_DLP")" == arm64 ]]
+EXTRACTORS="$STAGE/yt-dlp-extractors.txt"
+"$YT_DLP" --ignore-config --no-plugin-dirs --no-remote-components --list-extractors > "$EXTRACTORS"
+! grep -Fiq 'shahid' "$EXTRACTORS"
+grep -Fxiq 'Generic' "$EXTRACTORS"
+grep -Fxiq 'Youtube' "$EXTRACTORS"
+EXTRACTOR_COUNT="$(wc -l < "$EXTRACTORS" | tr -d ' ')"
 tar -xzf "$CACHE/node-v24.22.1-darwin-arm64.tar.gz" -C "$OUT/node" --strip-components=1
 # Ship node executable and license, not package managers or developer headers.
 cp "$OUT/node/LICENSE" "$OUT/licenses/Node-LICENSE.txt"
@@ -34,12 +48,48 @@ hdiutil attach -readonly -nobrowse -mountpoint "$MOUNT" "$CACHE/LibreOffice_26.8
 ditto "$MOUNT/LibreOffice.app" "$OUT/LibreOffice.app"
 hdiutil detach "$MOUNT"; MOUNT=""
 codesign --verify --deep --strict --verbose=2 "$OUT/LibreOffice.app" 2> "$OUT/evidence/libreoffice-signature.txt"
-cp "$CACHE/yt-dlp_macos" "$OUT/bin/yt-dlp"; chmod 755 "$OUT/bin/yt-dlp"
-tar -xzf "$CACHE/yt-dlp.tar.gz" -C "$STAGE/build"
+cp "$YT_DLP" "$OUT/bin/yt-dlp"; chmod 755 "$OUT/bin/yt-dlp"
 mkdir -p "$OUT/licenses/yt-dlp"
-cp "$STAGE/build/yt-dlp/LICENSE" "$OUT/licenses/yt-dlp/LICENSE"
+python3 - "$YT_DLP_SOURCE" "$OUT/licenses/yt-dlp/LICENSE" <<'PY'
+import os,sys,tarfile
+from pathlib import PurePosixPath
+archive,destination=sys.argv[1:]
+with tarfile.open(archive,'r:gz') as source:
+ members=source.getmembers()
+ if any(m.name.startswith('/') or any(p in ('','..') for p in m.name.split('/')) or not (m.isdir() or m.isfile()) for m in members):
+  raise SystemExit('Unsafe clean yt-dlp source archive')
+ licenses=[m for m in members if PurePosixPath(m.name).name=='LICENSE' and m.isfile()]
+ if len(licenses)!=1:raise SystemExit('Clean yt-dlp source license inventory mismatch')
+ data=source.extractfile(licenses[0]).read()
+ fd=os.open(destination,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+ with os.fdopen(fd,'wb') as output:output.write(data)
+PY
 cp "$CACHE/THIRD_PARTY_LICENSES.txt" "$OUT/licenses/yt-dlp/THIRD_PARTY_LICENSES.txt"
-cp "$CACHE/yt-dlp.tar.gz" "$OUT/licenses/yt-dlp/yt-dlp-2026.10.26-source.tar.gz"
+cp "$YT_DLP_SOURCE" "$OUT/licenses/yt-dlp/yt-dlp-2026.10.26-no-shahid-source.tar.gz"
+node - "$ROOT/release/runtime-sources.json" "$YT_DLP" "$YT_DLP_SOURCE" "$OUT/evidence/yt-dlp-build-provenance.json" "$EXTRACTOR_COUNT" <<'NODE'
+const fs=require('node:fs'),crypto=require('node:crypto');
+const [manifestPath,binaryPath,sourcePath,outPath,count]=process.argv.slice(2);
+const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
+const source=manifest.artifacts.find(a=>a.id==='yt-dlp-clean-source');
+const p=source?.provenance;
+const digest=file=>crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const pinned=(id,sha)=>manifest.artifacts.find(a=>a.id===id)?.sha256===sha;
+if(!p||source.sourceType!=='local-cache'||source.filename!==require('node:path').basename(sourcePath)
+  ||source.sha256!==p.sourceSha256||p.binarySha256!==digest(binaryPath)||p.sourceSha256!==digest(sourcePath)
+  ||p.binaryBytes!==fs.statSync(binaryPath).size||p.sourceBytes!==fs.statSync(sourcePath).size
+  ||p.upstreamCommit!==manifest.upstreamYtDlpCommit||manifest.binaryInspection?.assetSHA256!==p.binarySha256
+  ||manifest.binaryInspection?.assetBytes!==p.binaryBytes||manifest.binaryInspection?.python!==p.python
+  ||manifest.binaryInspection?.ytDlpVersion!==p.upstreamRelease||p.python!=='3.14.7'
+  ||!pinned('cpython',p.pythonSourceSha256)||!pinned('python-homebrew-formula',p.pythonFormulaSha256)
+  ||!pinned('python-homebrew-sysconfig-patch',p.pythonPatchSha256)
+  ||!pinned('openssl',p.opensslSourceSha256)||!pinned('openssl-homebrew-formula',p.opensslFormulaSha256)
+  ||!['9061e938','2e2438b4','ea598f5d','cffb9791'].every((suffix,i)=>pinned(`openssl-homebrew-patch-${suffix}`,p.opensslPatchSha256[i]))
+  ||p.pyinstallerVersion!=='6.22.0'||p.targetArchitecture!=='arm64'||p.reproducibleBuildEstablished!==false)throw Error('yt-dlp build provenance does not match pinned inputs');
+fs.writeFileSync(outPath,JSON.stringify({schemaVersion:1,component:'yt-dlp',...p,
+  runtimeSourceFingerprint:manifest.runtimeSourceFingerprint,
+  verification:{version:'2026.10.26',architecture:'arm64',extractorCount:Number(count),
+    genericPresent:true,youtubePresent:true,excludedExtractorPresent:false}},null,2)+'\n',{mode:0o600});
+NODE
 cp runtime/soffice runtime/soffice.mjs "$OUT/bin/"
 cp runtime/soffice-policy.ts runtime/soffice.sb runtime/registrymodifications.xcu "$OUT/policy/"
 chmod 755 "$OUT/bin/soffice"

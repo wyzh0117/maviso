@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "runtimeSourceFingerprint": "c29f21c18a13d1044e7ff5f0ae8e9b6c2bc36f326ce5468c138b58191da92c3b",
+  "runtimeSourceFingerprint": "7e889c6bc7b318bebefc87fa1f5ebbac5d955a0670eff9ba9606b1d4b73e2582",
   "upstreamYtDlpCommit": "f264a6cbd1f630894da0f368df00f8aae50140e0",
   "artifacts": [
     {
@@ -86,12 +86,12 @@
     {
       "id": "cpython",
       "version": "3.14.7",
-      "filename": "Python-3.14.7.tar.xz",
-      "url": "https://www.python.org/ftp/python/3.14.7/Python-3.14.7.tar.xz",
+      "filename": "Python-3.14.7.tgz",
+      "url": "https://www.python.org/ftp/python/3.14.7/Python-3.14.7.tgz",
       "license": "PSF-2.0",
       "scope": "addendum",
-      "bytes": 24053924,
-      "sha256": "3b48dac8fb59f62eaa67ac83c1eb12bda1b7a08406dd286e252c11a66be27f81"
+      "bytes": 31414918,
+      "sha256": "62859805f6fdf25e2bcbf3fa3217801e1996887ca33e6a2af80674bdfa2dbe07"
     },
     {
       "id": "curl",
@@ -205,11 +205,11 @@
     },
     {
       "id": "openssl",
-      "version": "3.5.7",
-      "filename": "openssl-3.5.7.tar.gz",
-      "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.7/openssl-3.5.7.tar.gz",
-      "bytes": 53153930,
-      "sha256": "a8c0d28a529ca480f9f36cf5792e2cd21984552a3c8e4aa11a24aa31aeac98e8",
+      "version": "3.6.3",
+      "filename": "openssl-3.6.3.tar.gz",
+      "url": "https://github.com/openssl/openssl/releases/download/openssl-3.6.3/openssl-3.6.3.tar.gz",
+      "bytes": 54953005,
+      "sha256": "243a86649cf6f23eeb6a2ff2456e09e5d77dd9018a54d3d96b0c6bdd6ba6c7f1",
       "license": "Apache-2.0",
       "scope": "addendum"
     },
@@ -265,11 +265,11 @@
     },
     {
       "id": "sqlite",
-      "version": "3.50.4",
-      "filename": "sqlite-autoconf-3500400.tar.gz",
-      "url": "https://www.sqlite.org/2025/sqlite-autoconf-3500400.tar.gz",
-      "sha256": "a3db587a1b92ee5ddac2f66b3edb41b26f9c867275782d46c3a088977d6a5b18",
-      "bytes": 3173050,
+      "version": "3.53.4",
+      "filename": "sqlite-autoconf-3530400.tar.gz",
+      "url": "https://www.sqlite.org/2026/sqlite-autoconf-3530400.tar.gz",
+      "sha256": "0e9483900e92cd5de8fd48d16bf9200145a61f7fd5be542a5ac81d8a9516eb9c",
+      "bytes": 3283177,
       "license": "Public Domain",
       "scope": "addendum"
     },
@@ -305,23 +305,13 @@
     },
     {
       "id": "xz-liblzma",
-      "version": "5.2.3",
-      "filename": "xz-5.2.3.tar.gz",
-      "url": "https://tukaani.org/xz/xz-5.2.3.tar.gz",
-      "sha256": "71928b357d0a09a12a4b4c5fafca8c31c19b0e7d3b8ebb19622e96f26dbf28cb",
-      "bytes": 1490665,
+      "version": "5.8.3",
+      "filename": "xz-5.8.3.tar.gz",
+      "url": "https://github.com/tukaani-project/xz/releases/download/v5.8.3/xz-5.8.3.tar.gz",
+      "sha256": "3d3a1b973af218114f4f889bbaa2f4c037deaae0c8e815eec381c3d546b974a0",
+      "bytes": 2771455,
       "license": "Public Domain (liblzma); archive has tool-specific terms",
       "scope": "addendum"
-    },
-    {
-      "id": "yt-dlp-build-source",
-      "version": "f264a6cbd1f630894da0f368df00f8aae50140e0",
-      "filename": "yt-dlp-f264a6cbd1f630894da0f368df00f8aae50140e0.tar.gz",
-      "url": "https://codeload.github.com/yt-dlp/yt-dlp/tar.gz/f264a6cbd1f630894da0f368df00f8aae50140e0",
-      "license": "Unlicense; dependency terms separately",
-      "scope": "addendum",
-      "bytes": 3085727,
-      "sha256": "958a811c7b0ffa187ff7a92051af28e8b87fa1febbb2a6239d24bfc917b55ad0"
     },
     {
       "id": "yt-dlp-ejs",
@@ -344,16 +334,6 @@
       "sha256": "472aefe951c7db35e1657c1d13fd337140511ed6f2b329205105ad441c5a02b7"
     },
     {
-      "id": "yt-dlp-release-source",
-      "version": "2026.10.26",
-      "filename": "yt-dlp-2026.10.26.tar.gz",
-      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.tar.gz",
-      "scope": "addendum",
-      "license": "Unlicense; embedded ISC/MIT components",
-      "bytes": 6019106,
-      "sha256": "21f942d258d25cc4e60b4982a25c423460f0bebb835f38e6dfd1fcb140087f95"
-    },
-    {
       "id": "zlib",
       "version": "1.3.1",
       "filename": "zlib-1.3.1.tar.gz",
@@ -372,19 +352,140 @@
       "sha256": "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3",
       "license": "BSD-3-Clause OR GPL-2.0-only",
       "scope": "addendum"
+    },
+    {
+      "id": "node-source",
+      "version": "24.22.1",
+      "filename": "node-v24.22.1.tar.gz",
+      "url": "https://nodejs.org/dist/v24.22.1/node-v24.22.1.tar.gz",
+      "sha256": "001773d9bd53fbd27a25efd42aa6a9693ebfe500998ca9bec635e9b6ee79bc91",
+      "bytes": 117443325,
+      "scope": "addendum"
+    },
+    {
+      "id": "python-homebrew-formula",
+      "version": "3.14.7",
+      "filename": "python-3.14.7-homebrew-core-formula.rb",
+      "url": "https://raw.githubusercontent.com/Homebrew/homebrew-core/main/Formula/p/python@3.14.rb",
+      "sha256": "7a6703f1601fa9801d15ae27fab3239f69dbdbe8de719a07056f42dcfa5be723",
+      "bytes": 23697,
+      "scope": "addendum"
+    },
+    {
+      "id": "python-homebrew-sysconfig-patch",
+      "version": "3.14.7",
+      "filename": "python-3.14.7-sysconfig.patch",
+      "url": "https://raw.githubusercontent.com/Homebrew/homebrew-core/main/Patches/python/3.13-sysconfig.diff",
+      "sha256": "9f2eae1d08720b06ac3d9ef1999c09388b9db39dfb52687fc261ff820bff20c3",
+      "bytes": 1818,
+      "scope": "addendum"
+    },
+    {
+      "id": "openssl-homebrew-formula",
+      "version": "3.6.3",
+      "filename": "openssl-3.6.3-homebrew-core-formula.rb",
+      "url": "https://raw.githubusercontent.com/Homebrew/homebrew-core/main/Formula/o/openssl@3.rb",
+      "sha256": "13af3e16a684c6803130942005a92e728303cad6d3e121dd61beb24566b802e8",
+      "bytes": 7448,
+      "scope": "addendum"
+    },
+    {
+      "id": "openssl-homebrew-patch-9061e938",
+      "version": "3.6.3",
+      "filename": "openssl-3.6.3-patch-9061e9381306a053908177aca8509c262015cdf3.patch",
+      "url": "https://github.com/openssl/openssl/commit/9061e9381306a053908177aca8509c262015cdf3.patch",
+      "sha256": "56672c2c6ed9fdee078a4c0a80ae002dd6da467ba3ea2cb9ee005bc675a53e4a",
+      "bytes": 1523,
+      "scope": "addendum"
+    },
+    {
+      "id": "openssl-homebrew-patch-2e2438b4",
+      "version": "3.6.3",
+      "filename": "openssl-3.6.3-patch-2e2438b494e7f661be5212e4732f7fab86bf6303.patch",
+      "url": "https://github.com/openssl/openssl/commit/2e2438b494e7f661be5212e4732f7fab86bf6303.patch",
+      "sha256": "613f0244bd606afd4826d2890c10d0f0f7b8630a690ba9f1c2ece217385f3f31",
+      "bytes": 1764,
+      "scope": "addendum"
+    },
+    {
+      "id": "openssl-homebrew-patch-ea598f5d",
+      "version": "3.6.3",
+      "filename": "openssl-3.6.3-patch-ea598f5dd23f1d64d8952e20fcf95d9f3a21d654.patch",
+      "url": "https://github.com/openssl/openssl/commit/ea598f5dd23f1d64d8952e20fcf95d9f3a21d654.patch",
+      "sha256": "6ed08a22495ec99ca9071fbeb73ffb3e2063a1c537c122707719d767c56c19ff",
+      "bytes": 9208,
+      "scope": "addendum"
+    },
+    {
+      "id": "openssl-homebrew-patch-cffb9791",
+      "version": "3.6.3",
+      "filename": "openssl-3.6.3-patch-cffb97915813aeeef58ee9a0d33c05d3d45e1fe6.patch",
+      "url": "https://github.com/openssl/openssl/commit/cffb97915813aeeef58ee9a0d33c05d3d45e1fe6.patch",
+      "sha256": "dee4a92cf758e7176a048d9490179ee5a36dfcc92a96f09a9a88dcec05450dab",
+      "bytes": 1871,
+      "scope": "addendum"
+    },
+    {
+      "id": "yt-dlp-clean-source",
+      "version": "2026.10.26",
+      "filename": "yt-dlp-2026.10.26-no-shahid-source.tar.gz",
+      "sha256": "bfdb583fccec53b665a48066e2a8c2fd6e235c7864b4ff706be6e901cf380cb5",
+      "bytes": 3164496,
+      "scope": "addendum",
+      "sourceType": "local-cache",
+      "upstreamUrl": "https://codeload.github.com/yt-dlp/yt-dlp/tar.gz/f264a6cbd1f630894da0f368df00f8aae50140e0",
+      "provenance": {
+        "upstreamCommit": "f264a6cbd1f630894da0f368df00f8aae50140e0",
+        "upstreamRelease": "2026.10.26",
+        "sourceSha256": "bfdb583fccec53b665a48066e2a8c2fd6e235c7864b4ff706be6e901cf380cb5",
+        "sourceBytes": 3164496,
+        "sourceTransformation": "Omitted the Shahid extractor source; all other audited source files are retained.",
+        "binarySha256": "9667d2822ce3bc2e39a4f1097dbae2582b36622c24c08619f07815e7768645f1",
+        "binaryBytes": 22471296,
+        "python": "3.14.7",
+        "pythonSourceSha256": "62859805f6fdf25e2bcbf3fa3217801e1996887ca33e6a2af80674bdfa2dbe07",
+        "pythonFormulaSha256": "7a6703f1601fa9801d15ae27fab3239f69dbdbe8de719a07056f42dcfa5be723",
+        "pythonPatchSha256": "9f2eae1d08720b06ac3d9ef1999c09388b9db39dfb52687fc261ff820bff20c3",
+        "opensslSourceSha256": "243a86649cf6f23eeb6a2ff2456e09e5d77dd9018a54d3d96b0c6bdd6ba6c7f1",
+        "opensslFormulaSha256": "13af3e16a684c6803130942005a92e728303cad6d3e121dd61beb24566b802e8",
+        "opensslPatchSha256": [
+          "56672c2c6ed9fdee078a4c0a80ae002dd6da467ba3ea2cb9ee005bc675a53e4a",
+          "613f0244bd606afd4826d2890c10d0f0f7b8630a690ba9f1c2ece217385f3f31",
+          "6ed08a22495ec99ca9071fbeb73ffb3e2063a1c537c122707719d767c56c19ff",
+          "dee4a92cf758e7176a048d9490179ee5a36dfcc92a96f09a9a88dcec05450dab"
+        ],
+        "buildCommand": "python -m bundle.pyinstaller --target-architecture arm64 --clean",
+        "uvLockSha256": "dbc7c817def77272892d20e89ef549a15b93783c021bc16d112a8f12e80704c3",
+        "buildSourceFileSha256": {
+          "bundle/pyinstaller.py": "792b2e882d469b46e46f15707bf1869a2c043f7e89c79bc75f8725014482759a",
+          "bundle/requirements/build.txt": "c30fd4f5375e751304e87cb9440bb57ba45313ffd559beb38982821db70f7292",
+          "bundle/requirements/macos.txt": "6e98959d7a72e93eb91d8982d5466a7eae3537ec6dcb8416a927f39bc9bdc6b5",
+          "bundle/requirements/macos-curl_cffi.txt": "e2936aff4dffe8b6ab8aeac3a1aec7a164274f57099816f912c32b7316f56c5a",
+          "bundle/requirements/pyinstaller.txt": "2c3dde1485b8de87549009ec9f61afb60400df36a3abeadd6499588657352c5e"
+        },
+        "targetArchitecture": "arm64",
+        "pyinstallerVersion": "6.22.0",
+        "reproducibleBuildEstablished": false
+      }
     }
   ],
   "binaryInspection": {
-    "assetSHA256": "0f922c15ccc0b83eefa1c8bc9104e434318c4bf16e408e1ee93b7745a6efe0aa",
-    "assetBytes": 37466304,
+    "assetSHA256": "9667d2822ce3bc2e39a4f1097dbae2582b36622c24c08619f07815e7768645f1",
+    "assetBytes": 22471296,
     "executed": false,
     "python": "3.14.7",
+    "ytDlpVersion": "2026.10.26",
+    "targetArchitecture": "arm64",
+    "excludedExtractorModulePresent": false,
     "embeddedNoticeSHA256": "472aefe951c7db35e1657c1d13fd337140511ed6f2b329205105ad441c5a02b7",
     "mutagen": "1.48.1",
     "certifi": "2026.10.23",
     "curl_cffi": "0.17.0",
     "websockets": "17.3",
-    "openssl": "3.5.7",
+    "openssl": "3.6.3",
+    "sqlite": "3.53.4",
+    "xz": "5.8.3",
+    "mpdecimal": "4.0.1",
     "zstd": "1.5.7",
     "curl-impersonate": "2.3.1",
     "thirdPartyModulePresence": [
@@ -405,10 +506,14 @@
     ]
   },
   "provenance": {
-    "pythonPins": "yt-dlp pinned commit bundle/requirements/macos.txt and macos-curl_cffi.txt",
-    "nativeCurlPins": "curl-impersonate2.3.1 CMakeLists.txt exact URLs and SHA256",
-    "pythonNativePins": "CPython3.14.7 Mac/BuildScript/build-installer.py; libzstd1.5.7 confirmed in binary",
-    "javascriptPins": "yt-dlp-ejs0.8.0 package.json/package-lock.json",
-    "note": "Unmodified upstream source inputs. System libSystem/libbz2/libffi supplied by macOS are not redistributed source assets."
+    "pythonPins": "Clean yt-dlp source commit bundle/requirements and uv.lock; exact CPython 3.14.7 source, Homebrew formula and sysconfig patch are included.",
+    "nativeCurlPins": "curl-impersonate 2.3.1 exact URLs and SHA256; Homebrew OpenSSL 3.6.3 formula, source and four patches are included.",
+    "pythonNativePins": "CPython 3.14.7 source and formula inputs; embedded SQLite 3.53.4, XZ 5.8.3, mpdecimal 4.0.1 and zstd 1.5.7 sources are pinned.",
+    "javascriptPins": "yt-dlp-ejs 0.8.0 package.json/package-lock.json.",
+    "nodePins": "Node 24.22.1 source archive is included and contains runtime-bundled OpenSSL 3.5.9 source.",
+    "ytDlpSource": "A hash-pinned derivative of upstream commit f264a6cbd1f630894da0f368df00f8aae50140e0 omits only the Shahid extractor source; original source archives are not included.",
+    "runtimeInputPolicy": "Clean yt-dlp binary and source archive are preseeded local-cache inputs. Hosted Runtime packaging fails closed when those exact inputs are unavailable.",
+    "buildEquivalence": "Bit-for-bit rebuild equivalence has not been established.",
+    "note": "System libSystem/libbz2/libffi supplied by macOS are not redistributed source assets."
   }
 }

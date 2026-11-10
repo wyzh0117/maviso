@@ -10,9 +10,11 @@ const fs=require('node:fs');const m=JSON.parse(fs.readFileSync(process.argv[2],'
 if(m.schemaVersion!==1||!/^[a-f0-9]{64}$/.test(m.runtimeSourceFingerprint)||!Array.isArray(m.artifacts)||!m.artifacts.length)throw Error('Invalid source manifest');
 const ids=new Set(),files=new Set();
 for(const a of m.artifacts){
- const u=new URL(a.url);
- if(!/^[a-z0-9][a-z0-9-]+$/.test(a.id)||ids.has(a.id)||!/^[A-Za-z0-9][A-Za-z0-9._-]+$/.test(a.filename)||files.has(a.filename)||!/^[a-f0-9]{64}$/.test(a.sha256)||!Number.isSafeInteger(a.bytes)||a.bytes<=0||!['addendum','separate'].includes(a.scope)||u.protocol!=='https:'||u.username||u.password||/[|\r\n]/.test(a.url))throw Error('Invalid source artifact');
- ids.add(a.id);files.add(a.filename);console.log([a.scope,a.filename,a.sha256,a.bytes,a.url].join('|'));
+ const sourceType=a.sourceType??'https';
+ const u=sourceType==='https'?new URL(a.url):null;
+ const upstream=sourceType==='local-cache'?new URL(a.upstreamUrl):null;
+ if(!/^[a-z0-9][a-z0-9-]+$/.test(a.id)||ids.has(a.id)||!/^[A-Za-z0-9][A-Za-z0-9._-]+$/.test(a.filename)||files.has(a.filename)||!/^[a-f0-9]{64}$/.test(a.sha256)||!Number.isSafeInteger(a.bytes)||a.bytes<=0||!['addendum','separate'].includes(a.scope)||!['https','local-cache'].includes(sourceType)||(sourceType==='https'&&(u.protocol!=='https:'||u.username||u.password||a.upstreamUrl!==undefined||/[|\r\n]/.test(a.url)))||(sourceType==='local-cache'&&(a.url!==undefined||upstream.protocol!=='https:'||upstream.username||upstream.password||/[|\r\n]/.test(a.upstreamUrl))))throw Error('Invalid source artifact');
+ ids.add(a.id);files.add(a.filename);console.log([a.scope,a.filename,a.sha256,a.bytes,sourceType==='local-cache'?'local-cache':a.url].join('|'));
 }
 NODE
 )"
@@ -25,7 +27,18 @@ while IFS='|' read -r SCOPE NAME SHA SIZE URL; do
  if [[ "$MODE" == --verify-* ]]; then
   bash "$ROOT/scripts/runtime-download.sh" --verify "$OUT/$NAME" "$SHA" "$SIZE"
  else
-  bash "$ROOT/scripts/runtime-download.sh" "$URL" "$NAME" "$SHA" "$SIZE" "$OUT" >/dev/null
+  SOURCE_CACHE="$ROOT/dist/runtime-downloads/$NAME"
+  if [[ "$URL" == local-cache || -e "$SOURCE_CACHE" || -L "$SOURCE_CACHE" ]]; then
+   bash "$ROOT/scripts/runtime-download.sh" --verify "$SOURCE_CACHE" "$SHA" "$SIZE"
+   if [[ -e "$OUT/$NAME" || -L "$OUT/$NAME" ]]; then
+    bash "$ROOT/scripts/runtime-download.sh" --verify "$OUT/$NAME" "$SHA" "$SIZE"
+   else
+    cp "$SOURCE_CACHE" "$OUT/$NAME";chmod 444 "$OUT/$NAME"
+    bash "$ROOT/scripts/runtime-download.sh" --verify "$OUT/$NAME" "$SHA" "$SIZE"
+   fi
+  else
+   bash "$ROOT/scripts/runtime-download.sh" "$URL" "$NAME" "$SHA" "$SIZE" "$OUT" >/dev/null
+  fi
  fi
 done <<< "$ROWS"
 [[ "$MODE" != --verify-* ]] || exit 0

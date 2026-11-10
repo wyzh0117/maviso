@@ -10,13 +10,18 @@ test('packaging rejects non-macOS before downloads or output changes',{skip:proc
  const p=spawnSync('bash',['scripts/package-runtime.sh'],{cwd:root,encoding:'utf8'});
  assert.equal(p.status,78);assert.match(p.stderr,/macOS 26.*arm64/);
 });
-test('manifest pins versioned HTTPS artifacts and known upstream checksums',async()=>{
+test('runtime artifacts pin upstream URLs or explicit local-only hashes',async()=>{
  const text=await readFile(path.join(root,'runtime/artifacts.tsv'),'utf8');
  const lines=text.split('\n').filter(s=>s&&!s.startsWith('#'));const ids=new Set<string>();
- for(const line of lines){const [id,file,hash,size,url]=line.split('|');assert.equal(line.split('|').length,5);assert(!ids.has(id));ids.add(id);assert.match(hash,/^[a-f0-9]{64}$/);assert.match(size,/^[0-9]+$/);assert(new URL(url).protocol==='https:');assert(!url.includes('/latest/'));assert.equal(path.basename(new URL(url).pathname),file);}
+ for(const line of lines){const [id,file,hash,size,url]=line.split('|');assert.equal(line.split('|').length,5);assert(!ids.has(id));ids.add(id);assert.match(hash,/^[a-f0-9]{64}$/);assert.match(size,/^[0-9]+$/);if(url==='local-cache'){assert(['ytdlp','ytdlp-source'].includes(id));}else{assert(new URL(url).protocol==='https:');assert(!url.includes('/latest/'));assert.equal(path.basename(new URL(url).pathname),file);}}
  assert.deepEqual([...ids].sort(),['ffmpeg','libreoffice','node','ytdlp','ytdlp-source','ytdlp-licenses'].sort());
+ assert.match(text,/ytdlp\|yt-dlp_macos\|9667d2822ce3bc2e39a4f1097dbae2582b36622c24c08619f07815e7768645f1\|22471296\|local-cache/);
+ assert.match(text,/ytdlp-source\|yt-dlp-2026\.10\.26-no-shahid-source\.tar\.gz\|bfdb583fccec53b665a48066e2a8c2fd6e235c7864b4ff706be6e901cf380cb5\|3164496\|local-cache/);
  assert.match(text,/89c682593d76cd44233fa53b1563264e7de9cbb189cad169135c5b4fadfbc0a7/);
- assert.match(text,/0f922c15ccc0b83eefa1c8bc9104e434318c4bf16e408e1ee93b7745a6efe0aa/);
+ assert.match(text,/9667d2822ce3bc2e39a4f1097dbae2582b36622c24c08619f07815e7768645f1/);
+});
+test('packaging rejects every case-insensitive Shahid extractor name',async()=>{
+ const text=await readFile(path.join(root,'scripts/package-runtime.sh'),'utf8');assert.match(text,/! grep -Fiq 'shahid'/);
 });
 test('verified cache rejects replaced bytes and symlinks without executing downloads',async()=>{
  const dir=await mkdtemp(path.join(tmpdir(),'maviso-runtime-test-'));
