@@ -106,7 +106,8 @@ def safe_members(tar):
             target = member.linkname
             target_parts = target.split("/")
             if (
-                not target
+                mode != 0o755
+                or not target
                 or target.startswith("/")
                 or "\\" in target
                 or "\0" in target
@@ -145,7 +146,8 @@ def inventory(root, archive_hash, archive_bytes):
         relative = path.relative_to(root).as_posix()
         mode = stat.S_IMODE(path.lstat().st_mode)
         if path.is_symlink():
-            row = {"kind": "symlink", "mode": mode, "target": path.readlink().as_posix()}
+            # Symlink mode is not portable; bind the pinned archive's mode instead.
+            row = {"kind": "symlink", "mode": 0o755, "target": path.readlink().as_posix()}
         elif path.is_dir():
             row = {"kind": "directory", "mode": mode}
         elif path.is_file():

@@ -40,7 +40,7 @@ test('verified cache rejects replaced bytes and symlinks without executing downl
  assert.notEqual(run('x'.repeat(64)).status,0);await rm(file);await writeFile(path.join(dir,'target'),'known bytes');await symlink(path.join(dir,'target'),file);assert.notEqual(run(hash).status,0);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
-test('yt-dlp onedir extraction accepts its pinned shape and rejects unsafe tar members',async()=>{
+test('yt-dlp onedir extraction canonicalizes symlink modes and rejects unsafe tar members',async()=>{
  const dir=await mkdtemp(path.join(tmpdir(),'maviso-ytdlp-onedir-test-'));await chmod(dir,0o700);
  const helper=path.join(root,'runtime/extract-ytdlp-onedir.py');
  const python=`import io,json,sys,tarfile
@@ -64,8 +64,8 @@ with tarfile.open(archive,'w:gz',format=tarfile.PAX_FORMAT) as tar:
   {name:'yt-dlp-onedir/Python.framework/Versions',kind:'dir',mode:0o755},
   {name:'yt-dlp-onedir/Python.framework/Versions/3.14',kind:'dir',mode:0o755},
   {name:'yt-dlp-onedir/Python.framework/Versions/3.14/Python',kind:'file',mode:0o755,data:'framework'},
-  {name:'yt-dlp-onedir/Python.framework/Versions/Current',kind:'symlink',target:'3.14'},
-  {name:'yt-dlp-onedir/Python.framework/Python',kind:'symlink',target:'Versions/Current/Python'},
+  {name:'yt-dlp-onedir/Python.framework/Versions/Current',kind:'symlink',mode:0o755,target:'3.14'},
+  {name:'yt-dlp-onedir/Python.framework/Python',kind:'symlink',mode:0o755,target:'Versions/Current/Python'},
  ];
  async function fixture(name:string,rows:any[]){
   const archive=path.join(dir,name),manifest=path.join(dir,`${name}.tsv`);
@@ -76,15 +76,20 @@ with tarfile.open(archive,'w:gz',format=tarfile.PAX_FORMAT) as tar:
   return {archive,manifest};
  }
  try{
-  const valid=await fixture('valid.tar.gz',base),destination=path.join(dir,'valid'),inventory=path.join(dir,'valid-inventory.json');
-  const accepted=spawnSync('python3',[helper,valid.archive,destination,valid.manifest,inventory],{cwd:root,encoding:'utf8'});
-  assert.equal(accepted.status,0,accepted.stderr);assert.equal(await readFile(path.join(destination,'_internal/runtime.dat'),'utf8'),'runtime');
-  assert.equal((await readFile(path.join(destination,'Python.framework/Python'))).toString(),'framework');
-  const receipt=JSON.parse(await readFile(inventory,'utf8'));assert.equal(receipt.regularFiles,3);assert.equal(receipt.symlinks,2);assert.match(receipt.treeSha256,/^[a-f0-9]{64}$/);
-  assert.equal((await stat(inventory)).mode&0o777,0o600);
+  const valid=await fixture('valid.tar.gz',base);
+  async function extract(label:string,mask:string){
+   const destination=path.join(dir,`valid-${label}`),inventory=path.join(dir,`valid-${label}-inventory.json`);
+   const accepted=spawnSync('/bin/sh',['-c',`umask ${mask}; exec python3 "$@"`,'sh',helper,valid.archive,destination,valid.manifest,inventory],{cwd:root,encoding:'utf8'});
+   assert.equal(accepted.status,0,accepted.stderr);assert.equal(await readFile(path.join(destination,'_internal/runtime.dat'),'utf8'),'runtime');
+   assert.equal((await readFile(path.join(destination,'Python.framework/Python'))).toString(),'framework');
+   const receipt=JSON.parse(await readFile(inventory,'utf8'));assert.equal(receipt.regularFiles,3);assert.equal(receipt.symlinks,2);assert.match(receipt.treeSha256,/^[a-f0-9]{64}$/);
+   assert.equal((await stat(inventory)).mode&0o777,0o600);return receipt;
+  }
+  const defaultUmask=await extract('umask-022','022'),privateUmask=await extract('umask-077','077');
+  assert.equal(privateUmask.treeSha256,defaultUmask.treeSha256);
   for(const [name,rows] of [
    ['traversal.tar.gz',[...base,{name:'yt-dlp-onedir/../escape',kind:'file',data:'x'}]],
-   ['escape-link.tar.gz',[...base,{name:'yt-dlp-onedir/escape',kind:'symlink',target:'../../outside'}]],
+   ['escape-link.tar.gz',[...base,{name:'yt-dlp-onedir/escape',kind:'symlink',mode:0o755,target:'../../outside'}]],
    ['hardlink.tar.gz',[...base,{name:'yt-dlp-onedir/hard',kind:'hardlink',target:'yt-dlp-onedir/yt-dlp_macos'}]],
    ['special.tar.gz',[...base,{name:'yt-dlp-onedir/fifo',kind:'fifo'}]],
    ['pax.tar.gz',[...base,{name:'yt-dlp-onedir/pax',kind:'pax'}]],
