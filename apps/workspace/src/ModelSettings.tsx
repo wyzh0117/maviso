@@ -242,12 +242,17 @@ export function ModelHomeSetup({ models, reload, report, active = true }: { mode
 }
 
 export function ModelSettings({ models, reload, report, active = true }: { models: ModelsState; reload: () => Promise<void>; report: (message: string) => void; active?: boolean }) {
-  const [activeId, setActiveId] = useState<string | undefined>(models.defaultId ?? models.connections[0]?.id);
+  const [activeId, setActiveId] = useState<string | null | undefined>(models.defaultId ?? models.connections[0]?.id);
   const [newKey, setNewKey] = useState(0);
-  useEffect(() => { if (activeId && !models.connections.some(item => item.id === activeId)) setActiveId(models.defaultId ?? models.connections[0]?.id); }, [models.connections, models.defaultId, activeId]);
+  useEffect(() => {
+    if (activeId === null) return;
+    if (activeId !== undefined && models.connections.some(item => item.id === activeId)) return;
+    const preferred = models.connections.find(item => item.id === models.defaultId)?.id ?? models.connections[0]?.id;
+    if (activeId !== preferred) setActiveId(preferred);
+  }, [models.connections, models.defaultId, activeId]);
   const selected = models.connections.find(item => item.id === activeId);
   return <div className="settings-page" data-testid="model-settings"><nav className="settings-nav"><span className="eyebrow">设置</span><div className="settings-nav-item"><Icon name="settings"/>模型配置</div></nav><main className="settings-main">
-    <div className="settings-title"><div><span className="eyebrow">连接你的模型服务</span><h1>模型配置</h1><p>连接模型后，可用于资料理解、对话与生成。</p></div><button className="button" onClick={() => { setActiveId(undefined); setNewKey(key => key + 1); }}><Icon name="plus"/>添加连接</button></div>
+    <div className="settings-title"><div><span className="eyebrow">连接你的模型服务</span><h1>模型配置</h1><p>连接模型后，可用于资料理解、对话与生成。</p></div><button className="button" onClick={() => { setActiveId(null); setNewKey(key => key + 1); }}><Icon name="plus"/>添加连接</button></div>
     <div className="settings-columns"><div className="connections-list">{models.connections.map(item => <button key={item.id} className={`connection-card ${activeId === item.id ? 'selected' : ''}`} onClick={() => setActiveId(item.id)}><div><Icon name="web"/><strong>{item.name}</strong>{models.defaultId === item.id && <span className="tag">默认</span>}</div><small>{item.model}</small><small>{credentialLabel(models.credentialStates[item.id])}</small></button>)}{!models.connections.length && <p className="muted">还没有模型配置。可以先导入并编辑本地文档。</p>}</div><div className="connection-editor"><ModelSetupCard key={selected?.id ?? `new-${newKey}`} models={models} connection={selected} reload={reload} report={report} active={active} onSaved={connection => setActiveId(connection.id)} onRemoved={() => setActiveId(undefined)}/></div></div>
   </main></div>;
 }

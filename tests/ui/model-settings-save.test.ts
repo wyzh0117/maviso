@@ -11,14 +11,15 @@ import type { ModelConnection } from '../../packages/models/src/types.ts';
 const connection: ModelConnection = { id: 'native-config', name: 'DeepSeek · OpenAI-compatible · Old model', provider: 'deepseek', protocol: 'openai', baseURL: 'https://api.deepseek.com', model: 'old-model', credentialOrigin: 'https://api.deepseek.com', timeoutMs: 60000, maxOutputTokens: 256 };
 const catalog = [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }, { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' }];
 
-async function mount(t: import('node:test').TestContext, mode: { save: 'ok' | 'cancel' | 'fail' | 'pending'; credentialState?: 'missing' | 'set'; release?: () => void; newConnection?: boolean; delayedReload?: boolean }) {
+async function mount(t: import('node:test').TestContext, mode: { save: 'ok' | 'cancel' | 'fail' | 'pending'; credentialState?: 'missing' | 'set'; release?: () => void; newConnection?: boolean; delayedReload?: boolean; hydrateModels?: boolean; invalidDefault?: boolean }) {
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
   Object.assign(window, { location: { protocol: 'maviso:', href: 'maviso://app/' } });
   Object.defineProperty(window.document, 'oninput', { value: null, configurable: true });
   Object.defineProperty(globalThis, 'MessageChannel', { value: class { port1: { onmessage?: () => void } = {}; port2 = { postMessage: () => setTimeout(() => this.port1.onmessage?.(), 0) }; }, configurable: true, writable: true });
   for (const [name, value] of Object.entries({ window, document: window.document, navigator: window.navigator, HTMLElement: window.HTMLElement, Node: window.Node, Event: window.Event, IS_REACT_ACT_ENVIRONMENT: true })) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
   const requests: Array<{ method: string; params: any }> = [], notices: string[] = [];
-  let server: any = mode.newConnection ? {connections:[],credentialStates:{}} : { connections: [structuredClone(connection)], defaultId: connection.id, credentialStates: { [connection.id]: mode.credentialState ?? 'missing' } };
+  let server: any = mode.newConnection ? {connections:[],credentialStates:{}} : { connections: [structuredClone(connection)], defaultId: mode.invalidDefault ? 'missing-connection' : connection.id, credentialStates: { [connection.id]: mode.credentialState ?? 'missing' } };
+  const initial = mode.hydrateModels ? { connections: [], credentialStates: {} } : server;
   Object.assign(window, { maviso: { request: async (method: string, params: any = {}) => {
     requests.push({ method, params });
     if (method === 'models.discoverDraft') return { status: 'ready', models: structuredClone(catalog), credentialReady: true, leasePending: true, manualFallbackAllowed: false };
@@ -34,16 +35,18 @@ async function mount(t: import('node:test').TestContext, mode: { save: 'ok' | 'c
     if (method === 'models.list') return structuredClone(server);
     throw new Error(`Unexpected native method: ${method}`);
   } } });
-  const bundle = await build({ stdin: { contents: `import React,{act,useState} from 'react';import {createRoot} from 'react-dom/client';import {ModelSettings} from './apps/workspace/src/ModelSettings.tsx';export {act};function Harness({initial,read,report,delayedReload}){const [models,setModels]=useState(initial);return React.createElement(ModelSettings,{models,reload:async()=>{if(delayedReload)await new Promise(resolve=>setTimeout(resolve,30));setModels(read())},report})}export function mount(el,initial,read,report,delayedReload){const root=createRoot(el);root.render(React.createElement(Harness,{initial,read,report,delayedReload}));return root}`, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'esm', platform: 'browser', define: { 'process.env.NODE_ENV': '"development"' } });
+  const bundle = await build({ stdin: { contents: `import React,{act,useState} from 'react';import {createRoot} from 'react-dom/client';import {ModelSettings} from './apps/workspace/src/ModelSettings.tsx';export {act};function Harness({initial,read,report,delayedReload,assign}){const [models,setModels]=useState(initial);assign(setModels);return React.createElement(ModelSettings,{models,reload:async()=>{if(delayedReload)await new Promise(resolve=>setTimeout(resolve,30));setModels(read())},report})}export function mount(el,initial,read,report,delayedReload,assign){const root=createRoot(el);root.render(React.createElement(Harness,{initial,read,report,delayedReload,assign}));return root}`, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'esm', platform: 'browser', define: { 'process.env.NODE_ENV': '"development"' } });
   const dir = await mkdtemp(join(tmpdir(), 'maviso-model-save-')), modulePath = join(dir, 'test.mjs'); await writeFile(modulePath, bundle.outputFiles[0].text);
   const ui = await import(pathToFileURL(modulePath).href); let root: any;
   t.after(async () => { if (root) await ui.act(async () => root.unmount()); await rm(dir, { recursive: true, force: true }); });
-  await ui.act(async () => { root = ui.mount(window.document.getElementById('root'), server, () => structuredClone(server), (notice: string) => notices.push(notice), mode.delayedReload); });
+  let updateModels: ((models: any) => void) | undefined;
+  await ui.act(async () => { root = ui.mount(window.document.getElementById('root'), initial, () => structuredClone(server), (notice: string) => notices.push(notice), mode.delayedReload, (update: (models: any) => void) => { updateModels = update; }); });
   const button = (text: string) => Array.from(window.document.querySelectorAll('button')).find(node => node.textContent?.trim() === text) as any;
   const field = (label: string) => window.document.querySelector(`[aria-label="${label}"]`) as any;
   const set = async (label: string, value: string) => ui.act(async () => { const element = field(label); assert.ok(element, `missing ${label}`); if (!element.getAttribute('type') && element.tagName === 'INPUT') element.setAttribute('type', 'text'); Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set?.call(element, value); element.dispatchEvent(new window.Event('input', { bubbles: true })); element.dispatchEvent(new window.Event('change', { bubbles: true })); });
   const click = async (name: string) => ui.act(async () => { const element = button(name); assert.ok(element, `missing button ${name}`); element.click(); await new Promise(resolve => setTimeout(resolve, 5)); });
-  return { window, ui, requests, notices, button, field, set, click, get server() { return server; } };
+  const hydrateModels = async () => ui.act(async () => { assert.ok(updateModels); updateModels!(structuredClone(server)); await new Promise(resolve => setTimeout(resolve, 0)); });
+  return { window, ui, requests, notices, button, field, set, click, hydrateModels, get server() { return server; } };
 }
 
 for (const saveMode of ['ok', 'fail', 'cancel'] as const) test(`model setup ${saveMode === 'ok' ? 'uses native-confirmed normalized settings' : `${saveMode} save preserves the selected draft`}`, async t => {
@@ -121,4 +124,25 @@ test('new connection remains selected when native list reload resolves in a late
   assert.ok(view.button('更换 API Key'),'saved connection editor must replace the transient new-connection draft');
   assert.ok(view.window.document.querySelector('.connection-card.selected'),'the newly saved connection stays selected');
   assert.equal(view.button('放弃此连接'),undefined);
+});
+
+test('settings selects a hydrated saved connection while preserving a chosen connection or new draft', async t => {
+  const view = await mount(t, { save: 'ok', credentialState: 'set', hydrateModels: true, invalidDefault: true });
+  const second = { ...connection, id: 'second-config', name: 'Second model' };
+  view.server.connections.push(second);
+  await view.hydrateModels();
+  const cards = Array.from(view.window.document.querySelectorAll('.connection-card')) as any[];
+  assert.equal(cards.find(card => card.classList.contains('selected'))?.textContent.includes(connection.model), true, 'an invalid default falls back to the first saved connection after async hydration');
+  assert.ok(view.button('更换 API Key'), 'the hydrated saved connection exposes its credential action');
+
+  await view.ui.act(async () => { cards.find(card => card.textContent.includes(second.model)).click(); });
+  view.server.defaultId = connection.id;
+  await view.hydrateModels();
+  assert.equal(Array.from(view.window.document.querySelectorAll('.connection-card')).find(card => card.classList.contains('selected'))?.textContent.includes(second.model), true, 'a still-valid user selection survives a model-list update');
+
+  await view.click('添加连接');
+  await view.hydrateModels();
+  assert.equal(view.window.document.querySelector('.connection-card.selected'), null, 'a deliberate Add Connection draft is not replaced by the saved default');
+  assert.ok(view.button('输入 API Key 并获取模型'));
+  assert.equal(view.button('更换 API Key'), undefined);
 });
