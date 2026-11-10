@@ -1179,3 +1179,22 @@ These are bounded checkpoints, not a release decision.
 | Public release | Held | Pinned yt-dlp 2026.10.26 upstream material remains a blocker. A disposable arm64 binary/source proof with Shahid omitted is clean for tested boolean-only patterns, but public-media smoke, pinned Runtime integration, and release provenance are incomplete; the current candidate still uses the original pin. |
 
 See [`docs/native-local-handoff.md`](native-local-handoff.md#2026-11-10-final-local-qa-and-safety-checkpoint) for receipt digests, package scan, Actions cleanup, and GitHub ref readback.
+
+
+### 2026-11-10 acceptance matrix delta — combined candidate
+
+| Acceptance area | Latest evidence | Current status |
+|---|---|---|
+| Document roundtrip | `NATIVE-UI-DOCUMENT-ACCEPTANCE-20261110.json`, SHA `12aa2f84…`; edit, PNG insert, save, reopen | Pass for the exact local candidate only |
+| Menu update / restore | Exact target and Worker installed; manual swap restored and reopened `0.1.2/2`; backup and sentinel checked | Pass for the bounded local flow |
+| Bad-signature rejection | Latest package refused before helper or swap; old app, backup, sentinel unchanged | Pass for the tested invalid package |
+| Data isolation | CUA-launched ordinary process lacked private `CFFIXED_USER_HOME`/argument overrides; login HOME and Worker outside synthetic profile; badge 13 not opened. No key input/document open/generation/discovery/observed Keychain op; app exited. May have read startup metadata. Explicit isolated mode worked in separate document acceptance. | Invalid isolation attempt; ordinary isolation not proven |
+| Formal bridge/model boundary | Harness click dispatched no bridge request; zero real model calls | No provider/model acceptance claim |
+| Media | HLS playlist 4 / missing segment 3 rejected, same-playlist recovery; focused download 3/3 after warm-up. Final serial suite: 444/456, 3 failed, 9 skipped; focused retries pass, but three failures remain. | Not green; see dated delivery checkpoint |
+
+Candidate provenance is App source `6dc8aaf`, main `9d730915…`, ZIP `d4e251de…`, manifest `4bfc3d15…`, Runtime `7e889c6b…`; strict signatures checked. Native receipt and cleanup are final. Engineering’s test-only fixes in `tests/native/model-discovery-boundary.test.mjs` and `tests/ui/workspace.test.ts` passed 6/6. Final isolated serial suite on the copied signed candidate is 444/456 passed, 3 failed, 9 skipped: HLS missing-fragment `missingRequests` at 60.3s, proxy/private-segment media-tool timeout at 62.0s, and Worker-descendant SIGTERM marker not ready at 5.1s. Focused clean-Runtime HLS retry passed 3/3 after warm-up (60.03s), proxy/private-segment passed in the earlier serial run (93.5s), and focused isolated SIGTERM passed 2/2. Full suite remains non-green. No release or remote synchronization is authorized by these local results.
+Native updater receipt: `.maviso-acceptance-evidence/20261110-history-sanitation/NATIVE-UPDATER-ACCEPTANCE-20261110.json`, SHA-256 `22aa02b3cff17fd93b7a63ec74f06fdce0f0bf8abb09edea9c7f44f434befed8`; exact isolated app/Worker/helper/staging cleanup confirmed.
+
+### 2026-11-10 final serial test readback
+
+Engineering’s isolated serial suite on the copied signed candidate completed in 142s: 456 total, 444 passed, 3 failed, 9 skipped. Remaining failures: HLS missing-fragment request absent at 60.3s; authenticated proxy/private-segment media tool timed out at 62.0s; Worker-descendant SIGTERM child-start marker missed at 5.1s. The two test-only assertion fixes passed 6/6. Focused clean-Runtime HLS retry passed 3/3 after warm-up (actual 404/recovery), the proxy/private-segment case passed in an earlier serial run (93.5s), and focused isolated SIGTERM passed 2/2. Full-run timing cause is unconfirmed; no production timeout was changed and no further full retry is planned. The full suite is not green.
