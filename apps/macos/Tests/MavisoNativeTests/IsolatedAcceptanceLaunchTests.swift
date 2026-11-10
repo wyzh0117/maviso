@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 @testable import MavisoNative
 
 final class IsolatedAcceptanceLaunchTests:XCTestCase {
@@ -272,6 +273,50 @@ final class IsolatedAcceptanceLaunchTests:XCTestCase {
         XCTAssertFalse(session.resourcesAreSafe(in:session.outputRoot,allowedOutputFiles:allowed.union([saved.path,linked.path])))
         try Data("tampered".utf8).write(to:session.syntheticImage)
         XCTAssertFalse(session.resourcesAreSafe(in:session.syntheticDocumentsRoot),"the fixed synthetic seed image must not silently change")
+    }
+
+    func testDocumentAcceptanceAllowsOnlyHashPinnedSyntheticDOCXInItsOwnedInputDirectory()throws{
+        let temp=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-document-docx-acceptance-tests-\(UUID())",isDirectory:true)
+        try FileManager.default.createDirectory(at:temp,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        defer{try? FileManager.default.removeItem(at:temp)}
+        let root=temp.appendingPathComponent("Maviso-Isolated-Acceptance-\(UUID())",isDirectory:true)
+        let session=try IsolatedAcceptanceSession.create(at:root,temporaryDirectory:temp,acceptsSyntheticDocuments:true)
+        defer{if !session.didClean{_=session.cleanup(workerStopped:true)}}
+
+        let sourceFile=URL(fileURLWithPath:#filePath)
+        let packageRoot=sourceFile.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let repositoryRoot=packageRoot.deletingLastPathComponent().deletingLastPathComponent()
+        let fixtures=repositoryRoot.appendingPathComponent("tests/fixtures/documents",isDirectory:true)
+        let fixture=fixtures.appendingPathComponent("complex.docx")
+        let source=try Data(contentsOf:fixture)
+        let unknown=try Data(contentsOf:fixtures.appendingPathComponent("unknown.docx"))
+        XCTAssertEqual(SHA256.hash(data:source).map{String(format:"%02x",$0)}.joined(),"aa3561ac98ced1a3662cfad456291289c8f4aa135f7e86d78edb8da1f458e4b1")
+        XCTAssertEqual(SHA256.hash(data:unknown).map{String(format:"%02x",$0)}.joined(),"64ea0ad1f86dc55f91630b923bd78b53eef49493e370a345927483827cf91093")
+        XCTAssertEqual(IsolatedAcceptanceSession.syntheticDOCXFixtureDigests["A04-no-title-complex.docx"],"4ff927ede50ce1f32076eba108adbc062fc9b3c74e4800c78524156108be3eaa")
+
+        let staged=session.syntheticDocumentsRoot.appendingPathComponent("A05-complex.docx")
+        let unknownStaged=session.syntheticDocumentsRoot.appendingPathComponent("A04-unknown-extension.docx")
+        try source.write(to:staged);try unknown.write(to:unknownStaged)
+        XCTAssertEqual(session.canonicalDocumentInput(staged,outputFiles:[]),staged)
+        XCTAssertEqual(session.canonicalDocumentInput(unknownStaged,outputFiles:[]),unknownStaged)
+        XCTAssertTrue(session.resourcesAreSafe(in:session.syntheticDocumentsRoot))
+
+        let outside=temp.appendingPathComponent("A05-complex.docx")
+        try source.write(to:outside)
+        XCTAssertNil(session.canonicalDocumentInput(outside,outputFiles:[]),"matching bytes outside the session root are not accepted")
+        let unlisted=session.syntheticDocumentsRoot.appendingPathComponent("complex.docx")
+        try source.write(to:unlisted)
+        XCTAssertNil(session.canonicalDocumentInput(unlisted,outputFiles:[]),"a matching digest under an unlisted filename is not accepted")
+        XCTAssertFalse(session.resourcesAreSafe(in:session.syntheticDocumentsRoot),"unlisted siblings invalidate the synthetic input directory")
+        try FileManager.default.removeItem(at:unlisted)
+
+        try Data("tampered fixture".utf8).write(to:staged)
+        XCTAssertNil(session.canonicalDocumentInput(staged,outputFiles:[]),"the pinned filename does not bypass its digest")
+        XCTAssertFalse(session.resourcesAreSafe(in:session.syntheticDocumentsRoot))
+        try FileManager.default.removeItem(at:staged)
+        try FileManager.default.createSymbolicLink(at:staged,withDestinationURL:fixture)
+        XCTAssertNil(session.canonicalDocumentInput(staged,outputFiles:[]),"a symlink to the tracked fixture is not an owned staged copy")
+        XCTAssertFalse(session.resourcesAreSafe(in:session.syntheticDocumentsRoot))
     }
 
     private func systemAlias(of path:String)->String?{

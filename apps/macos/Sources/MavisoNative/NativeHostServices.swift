@@ -227,7 +227,7 @@ import Darwin
     }
     public func handle(_ method:String,params p:[String:Any])async throws->Any{
         if isolatedAcceptance {
-            guard Self.permitsIsolatedAcceptanceMethod(method,documents:documentAcceptanceSession != nil) else{throw HostError.denied(documentAcceptanceSession == nil ? "隔离验收模式只允许本地读取模型列表；文档、文件、网络和任务操作均已关闭":"文档隔离验收仅允许合成 HTML、合成图片和本次输出；网络、任务及其他文件操作均已关闭")}
+            guard Self.permitsIsolatedAcceptanceMethod(method,documents:documentAcceptanceSession != nil) else{throw HostError.denied(documentAcceptanceSession == nil ? "隔离验收模式只允许本地读取模型列表；文档、文件、网络和任务操作均已关闭":"文档隔离验收仅允许合成 HTML、受限合成 DOCX、合成图片和本次输出；网络、任务及其他文件操作均已关闭")}
         }
         let panelMethods:Set<String>=["document.open","document.save","files.chooseDirectory","files.open","files.openResource","files.preview","files.preview.discard","media.import","outputs.save","models.discoverDraft","models.save","models.credential","models.delete"]
         let interactive=panelMethods.contains(method)
@@ -239,12 +239,12 @@ import Darwin
             var input:URL
             if let ref=p["fileRef"] as? String{input=try grants.resolve(ref)}else{guard let choice=await NativeDialogs.chooseFiles(window:window,initialDirectory:documentAcceptanceSession?.syntheticDocumentsRoot)?.first else{return NSNull()};input=choice}
             if let documentAcceptanceSession{
-                guard let canonical=documentAcceptanceSession.canonicalDocumentInput(input,outputFiles:acceptedOutputFiles) else{throw HostError.denied("只能打开本次隔离目录中的合成 HTML 或已保存的 HTML")}
+                guard let canonical=documentAcceptanceSession.canonicalDocumentInput(input,outputFiles:acceptedOutputFiles) else{throw HostError.denied("只能打开本次隔离目录中的合成 HTML、固定合成 DOCX 或已保存的 HTML")}
                 input=canonical
             }
             let token=try grants.grant(input);var arguments:[String:Any]=["inputPath":input.path];if let requestID=p["requestId"] as? String,let normalized=UUID(uuidString:requestID){arguments["requestId"]=normalized.uuidString.lowercased()};let opened:Any
             if let documentAcceptanceSession{
-                let resourceRoot=input.path==documentAcceptanceSession.syntheticHTML.path ? documentAcceptanceSession.syntheticDocumentsRoot:documentAcceptanceSession.outputRoot
+                let resourceRoot=input.deletingLastPathComponent().path==documentAcceptanceSession.syntheticDocumentsRoot.path ? documentAcceptanceSession.syntheticDocumentsRoot:documentAcceptanceSession.outputRoot
                 guard documentAcceptanceSession.resourcesAreSafe(in:resourceRoot,allowedOutputFiles:acceptedOutputFiles.union(acceptedOutputResources)) else{throw HostError.denied("隔离验收资源目录包含非合成文件或符号链接")}
                 arguments["resourceRoot"]=resourceRoot.path
                 opened=try await call("document.open",arguments)

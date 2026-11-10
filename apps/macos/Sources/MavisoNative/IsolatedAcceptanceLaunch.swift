@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import CryptoKit
 
 public enum MavisoLaunchMode:Equatable {
     case production
@@ -125,6 +126,12 @@ public final class MemoryModelCredentialStore:ModelCredentialStore {
 public final class IsolatedAcceptanceSession {
     private static let syntheticHTMLData=Data("<!doctype html><html><head><meta charset=\"utf-8\"><title>Maviso 隔离文档验收</title></head><body><h1>本地文档验收</h1><p>这是本次隔离验收生成的合成文档。</p><img src=\"synthetic-image.png\" alt=\"合成图片\"></body></html>".utf8)
     private static let syntheticImageData=Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAG0lEQVR4nGOQq7jz/9M+r/8wmgGZA6IZCKoAALZHK1EtLf3rAAAAAElFTkSuQmCC")!
+    static let syntheticDOCXFixtureDigests=[
+        "A04-no-title-complex.docx":"4ff927ede50ce1f32076eba108adbc062fc9b3c74e4800c78524156108be3eaa",
+        "A04-unknown-extension.docx":"64ea0ad1f86dc55f91630b923bd78b53eef49493e370a345927483827cf91093",
+        "A05-complex.docx":"aa3561ac98ced1a3662cfad456291289c8f4aa135f7e86d78edb8da1f458e4b1"
+    ]
+    private static let maxSyntheticDOCXBytes:Int64=32*1024*1024
     private let token:String
     private let fileManager=FileManager.default
     public let root:URL,applicationRoot:URL,home:URL,temporaryDirectory:URL,workerHome:URL,workerTemporaryDirectory:URL
@@ -202,6 +209,9 @@ public final class IsolatedAcceptanceSession {
     public func canonicalDocumentInput(_ url:URL,outputFiles:Set<String>)->URL?{
         guard acceptsSyntheticDocuments,let canonical=Self.canonicalRegularFile(url) else{return nil}
         if canonical.path==syntheticHTML.path{return canonical}
+        if canonical.deletingLastPathComponent().path==syntheticDocumentsRoot.path,
+           Self.syntheticDOCXFixtureDigests[canonical.lastPathComponent] != nil,
+           Self.matchesPinnedSyntheticDOCX(canonical){return canonical}
         return canonical.deletingLastPathComponent().path==outputRoot.path && canonical.pathExtension.lowercased()=="html" && outputFiles.contains(canonical.path) ? canonical:nil
     }
     public func canonicalImageInput(_ url:URL)->URL?{
@@ -250,7 +260,10 @@ public final class IsolatedAcceptanceSession {
               directory.resolvingSymlinksInPath().standardizedFileURL.path==directory.path,
               (try? directory.resourceValues(forKeys:[.isDirectoryKey]).isDirectory)==true else{return false}
         if directory.path==syntheticDocumentsRoot.path{
-            guard let items=try? FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:[.isSymbolicLinkKey,.isRegularFileKey],options:[]),Set(items.map(\.lastPathComponent))==Set([syntheticHTML.lastPathComponent,syntheticImage.lastPathComponent]) else{return false}
+            guard let items=try? FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:[.isSymbolicLinkKey,.isRegularFileKey],options:[]) else{return false}
+            let required=Set([syntheticHTML.lastPathComponent,syntheticImage.lastPathComponent]),names=Set(items.map(\.lastPathComponent))
+            guard required.isSubset(of:names),names.count==items.count,
+                  items.allSatisfy({required.contains($0.lastPathComponent) || canonicalDocumentInput($0,outputFiles:[]) != nil}) else{return false}
             guard (try? Data(contentsOf:syntheticHTML))==Self.syntheticHTMLData,(try? Data(contentsOf:syntheticImage))==Self.syntheticImageData else{return false}
         }
         var pending=[directory],visited=0
@@ -275,6 +288,13 @@ public final class IsolatedAcceptanceSession {
         guard url.isFileURL,systemAliasPath(url.path,canonical:canonicalPath),url.resolvingSymlinksInPath().standardizedFileURL.path==canonicalPath else{return nil}
         var info=stat();guard lstat(url.path,&info)==0,info.st_mode & mode_t(S_IFMT)==mode_t(S_IFREG) else{return nil}
         return URL(fileURLWithPath:canonicalPath)
+    }
+    private static func matchesPinnedSyntheticDOCX(_ url:URL)->Bool{
+        guard let expected=syntheticDOCXFixtureDigests[url.lastPathComponent],
+              let attributes=try? FileManager.default.attributesOfItem(atPath:url.path),
+              let size=(attributes[.size] as? NSNumber)?.int64Value,size>0,size<=maxSyntheticDOCXBytes,
+              let data=try? Data(contentsOf:url,options:.mappedIfSafe) else{return false}
+        return SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()==expected
     }
     private static func systemAliasPath(_ path:String,canonical:String)->Bool{
         if path==canonical{return true}
