@@ -59,7 +59,49 @@ for EXECUTABLE in Maviso MavisoSelfTest; do
   ditto "$RUNTIME_ROOT" "$APP/Contents/Resources/Runtime"
   if [[ -d dist/notices ]];then ditto dist/notices "$APP/Contents/Resources/Notices";fi
   python3 scripts/native-package-sanitize.py sanitize "$APP"
-  PYTHON_FRAMEWORK="$APP/Contents/Resources/Runtime/bin/yt-dlp-onedir/_internal/Python.framework"
+  RUNTIME_COPY="$APP/Contents/Resources/Runtime"
+  PYTHON_ONEDIR="$RUNTIME_COPY/bin/yt-dlp-onedir"
+  [[ -d "$RUNTIME_COPY" && ! -L "$RUNTIME_COPY" && -d "$PYTHON_ONEDIR" && ! -L "$PYTHON_ONEDIR" ]] || { echo 'Packaged yt-dlp distribution is missing or not a real directory.' >&2;exit 78; }
+  python3 - "$ROOT/runtime/extract-ytdlp-onedir.py" "$ROOT/release/runtime-sources.json" "$RUNTIME_COPY" "$PYTHON_ONEDIR" <<'PY'
+import json
+import os
+import runpy
+import sys
+from pathlib import Path
+
+try:
+    extractor, manifest_path, runtime_path, onedir_path = map(Path, sys.argv[1:])
+    if runtime_path.is_symlink() or onedir_path.is_symlink():
+        raise ValueError
+    runtime = runtime_path.resolve(strict=True)
+    onedir = onedir_path.resolve(strict=True)
+    if not runtime.is_dir() or not onedir.is_dir():
+        raise ValueError
+    if onedir != runtime / "bin" / "yt-dlp-onedir":
+        raise ValueError
+    if os.path.commonpath((str(runtime), str(onedir))) != str(runtime):
+        raise ValueError
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    pins = [
+        row["provenance"]
+        for row in manifest["artifacts"]
+        if isinstance(row, dict)
+        and isinstance(row.get("provenance"), dict)
+        and "distributionTreeSha256" in row["provenance"]
+    ]
+    if len(pins) != 1:
+        raise ValueError
+    pin = pins[0]
+    inventory = runpy.run_path(str(extractor), run_name="maviso_onedir_inventory")["inventory"]
+    actual = inventory(onedir, pin["distributionArchiveSha256"], pin["distributionArchiveBytes"])
+    if actual["treeSha256"] != pin["distributionTreeSha256"]:
+        raise ValueError
+except Exception:
+    print("Packaged yt-dlp distribution does not match its pinned tree inventory.", file=sys.stderr)
+    raise SystemExit(78)
+PY
+  PYTHON_FRAMEWORK="$PYTHON_ONEDIR/_internal/Python.framework"
   [[ -d "$PYTHON_FRAMEWORK" && ! -L "$PYTHON_FRAMEWORK" ]] || { echo 'Packaged yt-dlp Python.framework is missing or not a real directory.' >&2;exit 78; }
   if ! codesign --verify --strict "$PYTHON_FRAMEWORK" 2>/dev/null;then codesign --force --sign - "$PYTHON_FRAMEWORK";fi
   codesign --verify --strict "$PYTHON_FRAMEWORK"

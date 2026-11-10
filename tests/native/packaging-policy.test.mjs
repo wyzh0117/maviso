@@ -17,14 +17,21 @@ test('full package refuses missing components and unsuccessful runtime evidence'
 });
 test('full package strictly signs the bundled yt-dlp Python framework before the outer app',()=>{
  const script=readFileSync(new URL('../../scripts/native-build.sh',import.meta.url),'utf8');
- const framework='PYTHON_FRAMEWORK="$APP/Contents/Resources/Runtime/bin/yt-dlp-onedir/_internal/Python.framework"';
+ const treeGate='runpy.run_path(str(extractor), run_name="maviso_onedir_inventory")["inventory"]';
+ const pinnedTree='pin["distributionTreeSha256"]';
+ const treeCompare='actual["treeSha256"] != pin["distributionTreeSha256"]';
+ const frameworkPath='PYTHON_FRAMEWORK="$PYTHON_ONEDIR/_internal/Python.framework"';
  const signer='codesign --force --sign - "$PYTHON_FRAMEWORK"';
  const verify='codesign --verify --strict "$PYTHON_FRAMEWORK"';
  const outerSign='codesign --force --sign - "$APP"';
  const signerIndex=script.indexOf(signer);
  const verifyIndex=script.indexOf(verify,signerIndex+signer.length);
  const outerSignIndex=script.indexOf(outerSign);
- assert.ok(script.includes(framework));
+ assert.ok(script.includes(frameworkPath));
+ assert.ok(script.includes(treeGate));
+ assert.ok(script.includes(pinnedTree));
+ assert.ok(script.includes(treeCompare));
+ assert.ok(script.indexOf(treeGate)<signerIndex);
  assert.ok(signerIndex>script.indexOf('python3 scripts/native-package-sanitize.py sanitize "$APP"'));
  assert.ok(signerIndex<outerSignIndex);
  assert.ok(verifyIndex>signerIndex);
