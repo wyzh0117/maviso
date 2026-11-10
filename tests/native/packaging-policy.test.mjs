@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,chmodSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,chmodSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -14,4 +14,21 @@ test('full package refuses missing components and unsuccessful runtime evidence'
   writeFileSync(evidence,JSON.stringify({status:'passed'}));assert.equal(validate().status,0,validate().stderr);
   chmodSync(join(root,'dist/runtime/bin/soffice'),0o644);assert.notEqual(validate().status,0);
  }finally{rmSync(root,{recursive:true,force:true})}
+});
+test('full package strictly signs the bundled yt-dlp Python framework before the outer app',()=>{
+ const script=readFileSync(new URL('../../scripts/native-build.sh',import.meta.url),'utf8');
+ const framework='PYTHON_FRAMEWORK="$APP/Contents/Resources/Runtime/bin/yt-dlp-onedir/_internal/Python.framework"';
+ const signer='codesign --force --sign - "$PYTHON_FRAMEWORK"';
+ const verify='codesign --verify --strict "$PYTHON_FRAMEWORK"';
+ const outerSign='codesign --force --sign - "$APP"';
+ const signerIndex=script.indexOf(signer);
+ const verifyIndex=script.indexOf(verify,signerIndex+signer.length);
+ const outerSignIndex=script.indexOf(outerSign);
+ assert.ok(script.includes(framework));
+ assert.ok(signerIndex>script.indexOf('python3 scripts/native-package-sanitize.py sanitize "$APP"'));
+ assert.ok(signerIndex<outerSignIndex);
+ assert.ok(verifyIndex>signerIndex);
+ assert.ok(verifyIndex<outerSignIndex);
+ assert.match(script,/\[\[ -d "\$PYTHON_FRAMEWORK" && ! -L "\$PYTHON_FRAMEWORK" \]\]/);
+ assert.doesNotMatch(script,/^\s*codesign --deep --force/m);
 });

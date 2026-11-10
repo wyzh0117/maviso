@@ -59,6 +59,10 @@ for EXECUTABLE in Maviso MavisoSelfTest; do
   ditto "$RUNTIME_ROOT" "$APP/Contents/Resources/Runtime"
   if [[ -d dist/notices ]];then ditto dist/notices "$APP/Contents/Resources/Notices";fi
   python3 scripts/native-package-sanitize.py sanitize "$APP"
+  PYTHON_FRAMEWORK="$APP/Contents/Resources/Runtime/bin/yt-dlp-onedir/_internal/Python.framework"
+  [[ -d "$PYTHON_FRAMEWORK" && ! -L "$PYTHON_FRAMEWORK" ]] || { echo 'Packaged yt-dlp Python.framework is missing or not a real directory.' >&2;exit 78; }
+  if ! codesign --verify --strict "$PYTHON_FRAMEWORK" 2>/dev/null;then codesign --force --sign - "$PYTHON_FRAMEWORK";fi
+  codesign --verify --strict "$PYTHON_FRAMEWORK"
   # Preserve upstream LibreOffice nested signatures. Never codesign --deep --force.
   for TOOL in node/bin/node bin/ffmpeg bin/ffprobe bin/yt-dlp;do
    FILE="$APP/Contents/Resources/Runtime/$TOOL"
