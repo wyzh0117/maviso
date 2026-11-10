@@ -52,14 +52,13 @@ for EXECUTABLE in Maviso MavisoSelfTest; do
  shasum -a 256 apps/macos/Sources/MavisoNative/Resources/originalLogo.png > "$APP/Contents/Resources/original-logo.sha256"
  cp -R apps/macos/Sources/MavisoNative/Resources "$APP/Contents/Resources/NativeResources"
  cp "$BIN/MavisoRenderPDF" "$APP/Contents/Resources/Helpers/MavisoRenderPDF"
- codesign --force --sign - "$APP/Contents/Resources/Helpers/MavisoRenderPDF"
  cp "$BIN/MavisoUpdateHelper" "$APP/Contents/Resources/Helpers/MavisoUpdateHelper"
- codesign --force --sign - "$APP/Contents/Resources/Helpers/MavisoUpdateHelper"
  if [[ "$PROOF" == false ]];then
   ditto dist/workspace "$APP/Contents/Resources/Workspace"
   ditto dist/worker "$APP/Contents/Resources/Worker"
   ditto "$RUNTIME_ROOT" "$APP/Contents/Resources/Runtime"
   if [[ -d dist/notices ]];then ditto dist/notices "$APP/Contents/Resources/Notices";fi
+  python3 scripts/native-package-sanitize.py sanitize "$APP"
   # Preserve upstream LibreOffice nested signatures. Never codesign --deep --force.
   for TOOL in node/bin/node bin/ffmpeg bin/ffprobe bin/yt-dlp;do
    FILE="$APP/Contents/Resources/Runtime/$TOOL"
@@ -71,8 +70,11 @@ for EXECUTABLE in Maviso MavisoSelfTest; do
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>$EXECUTABLE</string><key>CFBundleIdentifier</key><string>app.maviso.$NAME</string><key>CFBundleName</key><string>$NAME</string><key>CFBundleIconFile</key><string>AppIcon.icns</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>$APP_VERSION</string><key>CFBundleVersion</key><string>$APP_BUILD</string><key>LSMinimumSystemVersion</key><string>26.0</string><key>NSHighResolutionCapable</key><true/><key>MavisoProofOnly</key><$PROOF/><key>NSPrincipalClass</key><string>NSApplication</string></dict></plist>
 PLIST
  { sw_vers;uname -m;xcodebuild -version;xcrun --sdk macosx --show-sdk-version;swift --version; } > "$APP/Contents/Resources/build-toolchain.txt"
+ codesign --force --sign - "$APP/Contents/Resources/Helpers/MavisoRenderPDF"
+ codesign --force --sign - "$APP/Contents/Resources/Helpers/MavisoUpdateHelper"
  codesign --force --sign - "$APP"
  codesign --verify --strict "$APP"
+ if [[ "$PROOF" == false ]];then python3 scripts/native-package-sanitize.py scan "$APP";fi
  # Archives preserve executable modes; raw Actions artifact uploads do not.
  rm -f "$OUTPUT_ROOT/$NAME-macos26-arm64.zip"
  ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUTPUT_ROOT/$NAME-macos26-arm64.zip"
