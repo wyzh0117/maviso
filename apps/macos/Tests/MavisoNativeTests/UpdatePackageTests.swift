@@ -70,6 +70,23 @@ final class UpdatePackageTests:XCTestCase {
         XCTAssertEqual(MavisoUpdateStatusFile.read(from:control.root)?.state,"ready")
     }
 
+    func testRollbackReverseSwapFailurePreservesBundlesAndReportsRecoveryPaths()throws{
+        let root=try makeRoot(),current=root.appendingPathComponent("Install/Maviso.app",isDirectory:true),backup=root.appendingPathComponent("Backup/Maviso.app",isDirectory:true),control=try MavisoUpdateControl.create()
+        defer{MavisoUpdateControl.remove(control.root)}
+        try makeDirectory(current);try makeDirectory(backup)
+        let restored=MavisoUpdateHelperRunner.recordRollbackRecoveryIfReverseSwapFails(currentBundleURL:current,backupBundleURL:backup,controlRoot:control.root,version:"0.1.1",build:"1"){
+            try MavisoAtomicBundleSwap.exchange(current,with:backup,expectedCurrent:MavisoFileIdentity(device:UInt64.max,inode:UInt64.max))
+        }
+        XCTAssertFalse(restored)
+        let status=try XCTUnwrap(MavisoUpdateStatusFile.read(from:control.root))
+        XCTAssertEqual(status.state,"recoveryRequired")
+        XCTAssertEqual(status.version,"0.1.1");XCTAssertEqual(status.build,"1")
+        XCTAssertTrue(status.message?.contains(current.path)==true)
+        XCTAssertTrue(status.message?.contains(backup.path)==true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath:current.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath:backup.path))
+    }
+
     func testIsolatedLaunchRootIsAbsentBeforeLaunchAndAfterParentCleanup()throws {
         let base=FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL
         let root=base.appendingPathComponent("Maviso-Isolated-Acceptance-\(UUID().uuidString)",isDirectory:true)

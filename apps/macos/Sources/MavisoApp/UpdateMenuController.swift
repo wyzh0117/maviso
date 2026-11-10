@@ -102,7 +102,9 @@ final class MavisoUpdateMenuController:NSObject,NSMenuItemValidation {
             let alert=NSAlert();alert.messageText="Maviso \(update.manifest.version) (build \(update.manifest.build)) 已通过验证。";alert.informativeText="现在退出应用并安装。若启动健康检查失败，更新器会原子恢复旧版本。";alert.addButton(withTitle:"退出并安装");alert.addButton(withTitle:"稍后")
             if alert.runModal() == .alertFirstButtonReturn{NSApp.terminate(nil)}else{try? MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"cancel"),to:controlRoot)}
         case "verifying","installing":if busyPanel==nil{setBusy("正在安全解压更新包并验证应用签名…")}
-        case "failed","rolledBack","rollbackFailed","recoveryRequired","succeededRollbackAt":
+        case "recoveryRequired":
+            stopPolling();closeBusy();recoveryRequired=true;showError(status.message ?? status.state)
+        case "failed","rolledBack","rollbackFailed","succeededRollbackAt":
             stopPolling();closeBusy();showError(status.message ?? status.state);cleanupControl()
         case "succeeded":stopPolling();closeBusy();cleanupControl()
         default:break

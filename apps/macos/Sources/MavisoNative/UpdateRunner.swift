@@ -249,7 +249,10 @@ public enum MavisoUpdateHelperRunner {
         } catch {
             if exchanged {
                 if terminateLaunchedMaviso(at:currentBundleURL,limit:8) {
-                    try? MavisoAtomicBundleSwap.exchange(currentBundleURL,with:info.bundleURL,expectedCurrent:info.bundleIdentity,expectedCurrentParent:MavisoFileIdentity(device:info.currentIdentity.parentDevice,inode:info.currentIdentity.parentInode),expectedStaged:MavisoFileIdentity(device:info.currentIdentity.bundleDevice,inode:info.currentIdentity.bundleInode))
+                    let restored=recordRollbackRecoveryIfReverseSwapFails(currentBundleURL:currentBundleURL,backupBundleURL:info.bundleURL,controlRoot:control.root,version:info.version,build:info.build){
+                        try MavisoAtomicBundleSwap.exchange(currentBundleURL,with:info.bundleURL,expectedCurrent:info.bundleIdentity,expectedCurrentParent:MavisoFileIdentity(device:info.currentIdentity.parentDevice,inode:info.currentIdentity.parentInode),expectedStaged:MavisoFileIdentity(device:info.currentIdentity.bundleDevice,inode:info.currentIdentity.bundleInode))
+                    }
+                    guard restored else{return}
                     exchanged=false
                     if isolatedRoot == nil{try? launchWithLaunchServices(currentBundleURL,arguments:[])}
                 } else {
@@ -258,6 +261,15 @@ public enum MavisoUpdateHelperRunner {
                 }
             }
             try? MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:exchanged ? "rollbackFailed":"failed",message:error.localizedDescription),to:control.root)
+        }
+    }
+
+    @discardableResult
+    static func recordRollbackRecoveryIfReverseSwapFails(currentBundleURL:URL,backupBundleURL:URL,controlRoot:URL,version:String,build:String,reverseSwap:()throws->Void)->Bool{
+        do{try reverseSwap();return true}catch{
+            let message="回退后的应用未通过启动检查，无法恢复更新前的包。当前应用包：\(currentBundleURL.path)；另一份应用包：\(backupBundleURL.path)。两份应用包均保留。恢复错误：\(error.localizedDescription)"
+            try? MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"recoveryRequired",message:message,version:version,build:build),to:controlRoot)
+            return false
         }
     }
 
