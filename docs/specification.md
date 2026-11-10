@@ -1213,4 +1213,4 @@ Engineering’s isolated serial suite on the copied signed candidate completed i
 See docs/native-local-handoff.md for the full evidence and remaining gates.
 
 
-| Runtime startup feasibility | Incomplete | Disposable onedir first --version output 34.5 seconds; later loopback fixtures 1.0–2.1 seconds. Not integrated or release evidence; final privacy/license/hash checks pending. |
+| Runtime startup feasibility | Incomplete | Disposable onedir first --version output 34.5 seconds; later loopback fixtures 1.0–2.1 seconds. Owner-only preview archive SHA-256 cfe751dc881f0c3d29d3a1b55fecb98260d2f9197afb19606017a88fad33dbc9 and receipt SHA-256 136d5a95238326036bce0a47dac11b7c103e9c36263d728e006a12684bcfcf82 passed tree/mode/symlink roundtrip, clean-path, license-parity, and 107/0 closure checks; still not integrated or release evidence. |

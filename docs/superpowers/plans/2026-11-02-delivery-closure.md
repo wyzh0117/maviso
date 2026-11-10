@@ -226,4 +226,4 @@ Engineering’s isolated serial suite on the copied signed candidate completed i
 Detailed receipts, render limitations, Runtime source provenance, timing evidence, and the safe eventual sequence are recorded in docs/native-local-handoff.md.
 
 
-The separate relocated onedir feasibility check has not changed product inputs: first --version output was 34.5 seconds, subsequent loopback checks were 1.0–2.1 seconds, and final privacy/license/hash checks remain pending. Do not use that disposable result as candidate or release evidence.
+The separate relocated onedir feasibility check has not changed product inputs: first --version output was 34.5 seconds, subsequent loopback checks were 1.0–2.1 seconds, and the owner-only preview archive SHA-256 cfe751dc881f0c3d29d3a1b55fecb98260d2f9197afb19606017a88fad33dbc9 (receipt SHA-256 136d5a95238326036bce0a47dac11b7c103e9c36263d728e006a12684bcfcf82) passed tree/mode/symlink, clean-path, license-parity, and 107/0 closure checks. Do not use that unintegrated disposable result as candidate or release evidence.
