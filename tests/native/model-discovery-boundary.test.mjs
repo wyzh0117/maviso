@@ -37,10 +37,14 @@ test('native host owns secure first-use key entry, worker catalog call, pending 
   assert.match(host, /cancelledModelDrafts/);
   assert.match(host, /pending\.draftToken != draftToken/);
   assert.match(host, /"manualFallbackAllowed":manualFallback && credentialReady/);
-  assert.match(host, /guard existingEndpointMatches,let storedSecret=try vault\.read/);
+  assert.match(host, /guard existingEndpointMatches,let storedSecret=try await vault\.read/);
+  assert.match(host, /secret=try await credentialOperations\.perform\{[\s\S]*?saved\["baseURL"\] as\? String==baseURL,saved\["credentialOrigin"\] as\? String==origin[\s\S]*?return try await vault\.read/,
+    'saved credentials are reread inside the serialized vault boundary after endpoint revalidation');
   assert.match(host, /guard activeModelDrafts\[id\]==draftToken,cancelledModelDrafts\[draftToken\]==nil/);
   assert.match(host, /case "models\.discardDraft"/);
-  assert.match(host, /vault\.set\(pending\.secret/);
+  assert.match(host, /persistCredentialThenConfiguration\(pending\.secret/);
+  assert.match(host, /try await vault\.set\(secret,connectionID:connectionID,origin:origin\)/,
+    'the saved draft credential is persisted inside the rollback transaction');
   assert.match(host, /cancelModelDraft\(id:id,token:draftToken\)/, 'save failure and cancellation clear the native pending credential');
   assert.match(workerConnection, /status:error\["httpStatus"\] as\? Int/, 'worker keeps only the safe HTTP classification for native fallback decisions');
   assert.match(workerService, /case'models\.catalog\.cancel'/);
