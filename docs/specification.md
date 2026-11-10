@@ -1211,3 +1211,6 @@ Engineering’s isolated serial suite on the copied signed candidate completed i
 | Release attestation | Held | Archive inspector reports sourceBound:false and releaseAccepted:false; no trusted hosted run matches the exact source/package. |
 
 See docs/native-local-handoff.md for the full evidence and remaining gates.
+
+
+| Runtime startup feasibility | Incomplete | Disposable onedir first --version output 34.5 seconds; later loopback fixtures 1.0–2.1 seconds. Not integrated or release evidence; final privacy/license/hash checks pending. |

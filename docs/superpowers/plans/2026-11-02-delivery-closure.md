@@ -224,3 +224,6 @@ Engineering’s isolated serial suite on the copied signed candidate completed i
 - **Stage 3 — release:** strict archive preflight and signing checks pass, but sourceBound:false / releaseAccepted:false. The exact successful hosted application run and other verifier predicates are absent; the local workflow files are not installed remotely. Repository remains private; no CI or remote write occurred. Keep release held and follow the unchanged verifier after final source/package and candidate-bound gates are complete.
 
 Detailed receipts, render limitations, Runtime source provenance, timing evidence, and the safe eventual sequence are recorded in docs/native-local-handoff.md.
+
+
+The separate relocated onedir feasibility check has not changed product inputs: first --version output was 34.5 seconds, subsequent loopback checks were 1.0–2.1 seconds, and final privacy/license/hash checks remain pending. Do not use that disposable result as candidate or release evidence.

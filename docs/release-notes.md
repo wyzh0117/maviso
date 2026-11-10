@@ -138,3 +138,6 @@ Engineering’s isolated serial suite on the copied signed candidate completed i
 The combined local candidate remains 0.1.3/build3, built from App source 6dc8aaf (main 9d730915…, ZIP d4e251de…, manifest 4bfc3d15…, Runtime 7e889c6b…). Native document, normal-menu update/manual rollback, bad-signature rejection, and isolated theme-retention receipts are recorded in docs/native-local-handoff.md. Secure credential cancellation passed, but save/readback did not; A04–A05 remain unverified in the App.
 
 The final isolated serial suite is 444/456 passed, 3 failed, 9 skipped. Focused retries passed, but the full suite is not green. Local render artifact audit supports 54/54 ledger matches only; the raw summary remains failed and exact saved-plan replay still mismatches its input snapshot. The strict local inspector reports sourceBound:false and releaseAccepted:false. No hosted exact-commit application run, tag, Release, or publication exists. Keep this build local; do not describe it as release-ready.
+
+
+A separate relocated onedir feasibility check is not part of this release candidate: first --version output took 34.5 seconds, while subsequent loopback fixtures took 1.0–2.1 seconds. Final privacy/license/hash checks remain pending; no production runtime or package changed.
