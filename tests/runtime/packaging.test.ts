@@ -129,6 +129,16 @@ test('Keychain probe is restricted to one synthetic item and never prints its da
  assert.match(text,/kSecUseAuthenticationUIFail/);assert(!text.includes('kSecMatchLimitAll'));assert.match(text,/SecItemCopyMatching/);assert.match(text,/SecItemDelete/);
  assert(!text.includes('CFShow('));assert(!text.includes('CFDataGetBytePtr(result)'));
 });
+test('Keychain smoke records a private marker before Add and cleans uncertain results exactly',async()=>{
+ const text=await readFile(path.join(root,'tests/runtime/mac-smoke.mjs'),'utf8');
+ const marker=text.indexOf('await marker.writeFile(`${service}\\n`);await marker.sync()');
+ const add=text.indexOf("run(keychainProbe,['create',service],keychainOptions)");
+ assert(marker>=0&&add>marker);assert.match(text,/HOME:userInfo\(\)\.homedir/);assert.match(text,/keychainCreateAttempted&&!keychainDuplicate/);
+ assert.match(text,/created\.status===-25299/);assert.match(text,/run\(keychainProbe,\['delete',service\]/);
+ assert.match(text,/duplicateItem:true,deleteAttempted:false/);assert.match(text,/keychainCleanupVerified\|\|!keychainCreateAttempted\|\|keychainDuplicate/);
+ assert.match(text,/run\(keychainProbe,\['read',service\]/);assert.match(text,/keychainCleanupSidecar=keychainSidecar/);
+ assert(!text.includes('homedir()'));
+});
 test('production fingerprint is stable and changes with path or byte changes',async()=>{
  const dir=await mkdtemp(path.join(tmpdir(),'maviso-fingerprint-'));
  try{await Promise.all([mkdir(path.join(dir,'scripts')),mkdir(path.join(dir,'runtime'))]);

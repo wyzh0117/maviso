@@ -1,9 +1,9 @@
 // All document execution, including synthetic macro controls, stays in the production sandbox.
 import assert from 'node:assert/strict';import path from 'node:path';import {pathToFileURL} from 'node:url';
-import {mkdtemp,mkdir,writeFile,readFile,copyFile,rm,stat,realpath} from 'node:fs/promises';
+import {mkdtemp,mkdir,open,writeFile,readFile,copyFile,rm,stat,realpath} from 'node:fs/promises';
 import { describeProcessResult } from './process-result.ts';
 import { proveSyntheticMacroActivation } from './macro-control.ts';
-import {spawnSync} from 'node:child_process';import net from 'node:net';import {tmpdir,homedir} from 'node:os';import {randomUUID} from 'node:crypto';
+import {spawnSync} from 'node:child_process';import net from 'node:net';import {tmpdir,userInfo} from 'node:os';import {randomUUID} from 'node:crypto';
 if(process.platform!=='darwin'||process.arch!=='arm64')throw new Error('Mac runtime smoke requires real macOS arm64');
 const runtime=await realpath(process.argv[2]),repo=path.resolve(import.meta.dirname,'../..');
 if(process.argv[3]&&process.argv[3]!=='--converter-only')throw new Error('Unknown smoke mode');
@@ -38,19 +38,39 @@ try{
  // Real Keychain API positive/negative control; a missing bootstrap name is not evidence.
  const keychainProbe=path.join(probeOffice,'maviso-keychain-probe'),service=`com.maviso.runtime-smoke.${randomUUID()}`;
  run('/usr/bin/xcrun',['clang','-O2',path.join(import.meta.dirname,'keychain-probe.c'),'-framework','Security','-framework','CoreFoundation','-o',keychainProbe]);
- const keychainOptions={timeout:10000,env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:homedir(),TMPDIR:d,LANG:'en_US.UTF-8'}};
- let keychainCreated=false;
+ const keychainOptions={timeout:10000,env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:userInfo().homedir,TMPDIR:d,LANG:'en_US.UTF-8'}};
+ const keychainSidecarRoot=await mkdtemp(path.join(tmpdir(),'maviso-runtime-keychain-'));
+ const keychainSidecar=path.join(keychainSidecarRoot,'service');
+ let keychainCreateAttempted=false,keychainDuplicate=false,keychainCleanupVerified=false;
  try{
-  const created=JSON.parse(run(keychainProbe,['create',service],keychainOptions));assert.equal(created.status,0);keychainCreated=true;
+  const marker=await open(keychainSidecar,'wx',0o600);
+  try{await marker.writeFile(`${service}\n`);await marker.sync();}finally{await marker.close();}
+  assert.equal((await stat(keychainSidecarRoot)).mode&0o777,0o700);
+  assert.equal((await stat(keychainSidecar)).mode&0o777,0o600);
+  keychainCreateAttempted=true;
+  const created=JSON.parse(run(keychainProbe,['create',service],keychainOptions));
+  if(created.status===-25299){keychainDuplicate=true;evidence.checks.syntheticKeychain={duplicateItem:true,deleteAttempted:false};throw new Error('Synthetic Keychain service collision; refusing to delete an existing item.');}
+  assert.equal(created.status,0);
   const positive=JSON.parse(run(keychainProbe,['read',service],keychainOptions));assert.equal(positive.status,0);assert(positive.syntheticValueMatches);
   const blocked=JSON.parse(sandbox(d,keychainProbe,['read',service],probeOffice,keychainOptions));assert.notEqual(blocked.status,0);assert(!blocked.syntheticValueMatches);
   evidence.checks.syntheticKeychain={positive,blocked};
  }finally{
-  if(keychainCreated){
-   const deleted=JSON.parse(run(keychainProbe,['delete',service],keychainOptions));assert.equal(deleted.status,0);
-   const absent=JSON.parse(run(keychainProbe,['read',service],keychainOptions));assert.equal(absent.status,-25300);assert.equal(absent.syntheticValueMatches,false);
-   evidence.checks.syntheticKeychainCleanup={deleteStatus:deleted.status,absentReadStatus:absent.status};
+  let cleanupError;
+  if(keychainCreateAttempted&&!keychainDuplicate){
+   try{
+    const deleted=JSON.parse(run(keychainProbe,['delete',service],keychainOptions));assert([0,-25300].includes(deleted.status));
+    const absent=JSON.parse(run(keychainProbe,['read',service],keychainOptions));assert.equal(absent.status,-25300);assert.equal(absent.syntheticValueMatches,false);
+    evidence.checks.syntheticKeychainCleanup={deleteStatus:deleted.status,absentReadStatus:absent.status};
+    keychainCleanupVerified=true;
+   }catch(error){cleanupError=error;}
   }
+  if(keychainCleanupVerified||!keychainCreateAttempted||keychainDuplicate){
+   await rm(keychainSidecarRoot,{recursive:true,force:true});
+  }else{
+   evidence.keychainCleanupPending=true;
+   evidence.keychainCleanupSidecar=keychainSidecar;
+  }
+  if(cleanupError)throw cleanupError;
  }
  await copyFile(path.join(repo,'tests/fixtures/documents/complex.doc'),path.join(d,'input.doc'));
  const version=run(path.join(runtime,'bin/soffice'),[...flags(d),'--version'],{cwd:d});assert.match(version,/LibreOffice 26\.8\.1/);evidence.checks.libreofficeVersion=version.trim();
