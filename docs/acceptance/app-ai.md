@@ -214,3 +214,10 @@ On the exact e395 App, whole-bundle deep strict verification exits 0, but standa
 ### 2026-11-10 signer-gated candidate acceptance boundary
 
 The current 0.1.3/build3 ZIP `acece7fdbad8fb0e106504386d11ca8979e00886a721adf92d03d47b2d9834ed` passed package, strict-signature, closure, and 14/14 loopback-media checks. It has no GUI launch, so current App UI, credential, and provider acceptance remain open. The e395 CUA bind failure and 450/0/9 suite apply only to e395. Full candidate identity and staging correction receipt are in docs/native-local-handoff.md.
+
+
+### 2026-11-10 latest rollback-recovery build
+
+The latest local package is 0.1.3/build3 from `e3f37fd`, ZIP `7828a8c0…`, main `c7c0379d…`, manifest `df7fe4ed…`. Exact archive preflight, manifest signature, strict/privacy checks, Runtime smoke/preservation, and focused rollback tests passed. No App UI was bound or interacted with, and the recovery modal was not exercised. Document, secure credential, generation/provider, and source-bound release acceptance remain unverified. The older d279/acece7 candidate is historical and supplies no acceptance evidence for this package. See docs/native-local-handoff.md for receipts.
+
+One isolated startup/exit check on this package passed with exact ready/bundle identity and Worker/session/private-staging cleanup; it did not bind a UI window or exercise the menu/modal. Receipt SHA-256 `445d478d3d194139f668d22e86de35c8e302735bc63416447aba2ac865e262b8`.

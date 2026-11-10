@@ -228,6 +228,16 @@ Detailed receipts, render limitations, Runtime source provenance, timing evidenc
 
 The separate relocated onedir feasibility check has not changed product inputs: first --version output was 34.5 seconds, subsequent loopback checks were 1.0–2.1 seconds, and the owner-only preview archive SHA-256 cfe751dc881f0c3d29d3a1b55fecb98260d2f9197afb19606017a88fad33dbc9 (receipt SHA-256 136d5a95238326036bce0a47dac11b7c103e9c36263d728e006a12684bcfcf82) passed tree/mode/symlink, clean-path, license-parity, and 107/0 closure checks. Do not use that unintegrated disposable result as candidate or release evidence.
 
+## 2026-11-10 rollback-recovery build checkpoint
+
+- **Stage 1 — plan/render:** unchanged; no current-candidate one-shot or exact saved-plan replay was established.
+- **Stage 2 — App/regression:** latest local candidate is e3f37fd / 0.1.3/build3, ZIP `7828a8c0…`, main `c7c0379d…`, manifest `df7fe4ed…`. Package, exact-ZIP preflight, manifest/trust-anchor, privacy, and Runtime smoke checks passed; focused rollback tests passed 6/6. Isolated startup/exit passed with cleanup, but no App UI was bound/interacted with and no recovery-modal test occurred. d279/acece7 receipts remain historical.
+- **Stage 3 — release:** inspector reports `sourceBound=false` and `releaseAccepted=false`. No provider call, paid request, CI run, tag, Release, or remote mutation occurred. Keep release held until current-candidate acceptance gates are complete.
+
+Exact hashes and receipt IDs are recorded in docs/native-local-handoff.md.
+
+One isolated startup/exit check also passed for this exact package with Worker/session/private-staging cleanup; it did not bind a UI window or exercise menu/modal behavior. Receipt SHA-256 `445d478d3d194139f668d22e86de35c8e302735bc63416447aba2ac865e262b8`.
+
 ## 2026-11-10 exact c099 package closure update
 
 - **Stage 1 — plan/render:** historical STAGE1-RENDER-20261107-R1 remains supporting artifact evidence only (54/54 ledger hashes and five format events). Its raw SUMMARY failed; exact saved-plan replay failed on the unavailable original snapshot. No current-candidate one-shot/replay was run.

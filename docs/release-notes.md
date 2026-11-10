@@ -162,3 +162,10 @@ On the exact e395 App, whole-bundle deep strict verification exits 0, but standa
 ### 2026-11-10 signer-gated package checkpoint
 
 The 0.1.3/build3 candidate ZIP `acece7fdbad8fb0e106504386d11ca8979e00886a721adf92d03d47b2d9834ed` passed preflight, signed-manifest verification, strict signature/closure checks, and 14/14 loopback media checks. It has no GUI acceptance; source-bound release acceptance is false. The local signature is ad hoc and not notarized. This remains an internal candidate, not a release; see docs/native-local-handoff.md for exact hashes and the staging correction receipt.
+
+
+### 2026-11-10 rollback-recovery candidate
+
+Latest local 0.1.3/build3 is source `e3f37fd`, ZIP `7828a8c0…`, main `c7c0379d…`, and manifest `df7fe4ed…`. Package/preflight/signature/Runtime checks passed, including 6/6 focused rollback tests; no App UI was bound or interacted with, and the recovery modal was not exercised. The older d279/acece7 candidate remains historical. Source-bound release acceptance is false; release remains held. Exact hashes and receipts are in docs/native-local-handoff.md.
+
+One isolated startup/exit check passed on this exact package with Worker/session and private-staging cleanup confirmed; no UI binding, menu, or modal was tested. Receipt SHA-256 `445d478d3d194139f668d22e86de35c8e302735bc63416447aba2ac865e262b8`.
