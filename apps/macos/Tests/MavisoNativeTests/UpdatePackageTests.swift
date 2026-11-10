@@ -74,15 +74,34 @@ final class UpdatePackageTests:XCTestCase {
         let root=try makeRoot(),current=root.appendingPathComponent("Install/Maviso.app",isDirectory:true),backup=root.appendingPathComponent("Backup/Maviso.app",isDirectory:true),control=try MavisoUpdateControl.create()
         defer{MavisoUpdateControl.remove(control.root)}
         try makeDirectory(current);try makeDirectory(backup)
-        let restored=MavisoUpdateHelperRunner.recordRollbackRecoveryIfReverseSwapFails(currentBundleURL:current,backupBundleURL:backup,controlRoot:control.root,version:"0.1.1",build:"1"){
+        let recovery=MavisoUpdateHelperRunner.recordRollbackRecoveryIfReverseSwapFails(currentBundleURL:current,backupBundleURL:backup,controlRoot:control.root,version:"0.1.1",build:"1"){
             try MavisoAtomicBundleSwap.exchange(current,with:backup,expectedCurrent:MavisoFileIdentity(device:UInt64.max,inode:UInt64.max))
         }
-        XCTAssertFalse(restored)
+        let returned=try XCTUnwrap(recovery)
+        XCTAssertEqual(returned.state,"recoveryRequired")
+        XCTAssertTrue(returned.message?.contains(current.path)==true)
+        XCTAssertTrue(returned.message?.contains(backup.path)==true)
         let status=try XCTUnwrap(MavisoUpdateStatusFile.read(from:control.root))
         XCTAssertEqual(status.state,"recoveryRequired")
         XCTAssertEqual(status.version,"0.1.1");XCTAssertEqual(status.build,"1")
         XCTAssertTrue(status.message?.contains(current.path)==true)
         XCTAssertTrue(status.message?.contains(backup.path)==true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath:current.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath:backup.path))
+    }
+
+    func testRollbackRecoveryStatusIsReturnedWhenControlWriteFails()throws{
+        let root=try makeRoot(),current=root.appendingPathComponent("Install/Maviso.app",isDirectory:true),backup=root.appendingPathComponent("Backup/Maviso.app",isDirectory:true),control=try MavisoUpdateControl.create()
+        defer{MavisoUpdateControl.remove(control.root)}
+        try makeDirectory(current);try makeDirectory(backup);try makeDirectory(control.status)
+        let recovery=MavisoUpdateHelperRunner.recordRollbackRecoveryIfReverseSwapFails(currentBundleURL:current,backupBundleURL:backup,controlRoot:control.root,version:"0.1.1",build:"1"){
+            try MavisoAtomicBundleSwap.exchange(current,with:backup,expectedCurrent:MavisoFileIdentity(device:UInt64.max,inode:UInt64.max))
+        }
+        let returned=try XCTUnwrap(recovery)
+        XCTAssertEqual(returned.state,"recoveryRequired")
+        XCTAssertTrue(returned.message?.contains(current.path)==true)
+        XCTAssertTrue(returned.message?.contains(backup.path)==true)
+        XCTAssertNil(MavisoUpdateStatusFile.read(from:control.root))
         XCTAssertTrue(FileManager.default.fileExists(atPath:current.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath:backup.path))
     }

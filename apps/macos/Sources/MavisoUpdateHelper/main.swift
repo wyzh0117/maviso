@@ -1,8 +1,9 @@
+import AppKit
 import Foundation
 import MavisoNative
 
 @main enum MavisoUpdateHelperMain {
-    static func main(){
+    @MainActor static func main(){
         let args=Array(CommandLine.arguments.dropFirst())
         do {
             switch args.first ?? "" {
@@ -18,10 +19,11 @@ import MavisoNative
                 try bootstrap(manifest:URL(fileURLWithPath:args[1]),app:URL(fileURLWithPath:args[2]),isolatedRoot:URL(fileURLWithPath:args[3]))
             case "--rollback" where args.count==8:
                 guard let target=targetIdentity(args,4) else{throw MavisoUpdateError.invalid("回退目录身份参数无效")}
-                try MavisoUpdateHelperRunner.rollback(currentBundleURL:URL(fileURLWithPath:args[1]),controlRoot:URL(fileURLWithPath:args[2]),parentPID:Int32(args[3]) ?? -1,expectedTargetIdentity:target)
+                let recovery=try MavisoUpdateHelperRunner.rollback(currentBundleURL:URL(fileURLWithPath:args[1]),controlRoot:URL(fileURLWithPath:args[2]),parentPID:Int32(args[3]) ?? -1,expectedTargetIdentity:target)
+                if ProcessInfo.processInfo.environment["MAVISO_INTERACTIVE_ROLLBACK_ALERT"]=="1",let recovery{presentRecoveryAlert(recovery)}
             case "--rollback-isolated" where args.count==9:
                 guard let target=targetIdentity(args,4) else{throw MavisoUpdateError.invalid("回退目录身份参数无效")}
-                try MavisoUpdateHelperRunner.rollback(currentBundleURL:URL(fileURLWithPath:args[1]),controlRoot:URL(fileURLWithPath:args[2]),parentPID:Int32(args[3]) ?? -1,expectedTargetIdentity:target,isolatedDocumentRoot:URL(fileURLWithPath:args[8]))
+                _=try MavisoUpdateHelperRunner.rollback(currentBundleURL:URL(fileURLWithPath:args[1]),controlRoot:URL(fileURLWithPath:args[2]),parentPID:Int32(args[3]) ?? -1,expectedTargetIdentity:target,isolatedDocumentRoot:URL(fileURLWithPath:args[8]))
             default:
                 fputs("Usage: MavisoUpdateHelper --install <manifest> <Maviso.app> <control-root> <pid> <bundle-dev> <bundle-ino> <parent-dev> <parent-ino> | --install-isolated <manifest> <Maviso.app> <control-root> <pid> <bundle-dev> <bundle-ino> <parent-dev> <parent-ino> <isolated-root> | --bootstrap <manifest> <Maviso.app> | --bootstrap-isolated <manifest> <Maviso.app> <isolated-root> | --rollback <Maviso.app> <control-root> <pid> <bundle-dev> <bundle-ino> <parent-dev> <parent-ino> | --rollback-isolated <Maviso.app> <control-root> <pid> <bundle-dev> <bundle-ino> <parent-dev> <parent-ino> <isolated-root>\n",stderr)
                 exit(64)
@@ -31,6 +33,15 @@ import MavisoNative
             fputs("MAVISO_UPDATE_HELPER_FAILED: \(error.localizedDescription)\n",stderr)
             exit(1)
         }
+    }
+
+    private static func presentRecoveryAlert(_ status:MavisoUpdateStatus){
+        guard status.state=="recoveryRequired" else{return}
+        let application=NSApplication.shared
+        application.setActivationPolicy(.regular)
+        let alert=NSAlert();alert.alertStyle = .critical;alert.messageText="Maviso 回退需要手动恢复";alert.informativeText=status.message ?? "两份应用包均已保留，请检查当前应用包与回退副本。";alert.addButton(withTitle:"好")
+        application.activate(ignoringOtherApps:true)
+        alert.runModal()
     }
 
     private static func targetIdentity(_ args:[String],_ index:Int)->MavisoUpdateTargetIdentity? {

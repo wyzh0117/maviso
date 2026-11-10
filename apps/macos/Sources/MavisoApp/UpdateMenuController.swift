@@ -65,7 +65,7 @@ final class MavisoUpdateMenuController:NSObject,NSMenuItemValidation {
             let identity=identityArguments(info.currentIdentity)
             var arguments=["--rollback",app.path,control.root.path,String(ProcessInfo.processInfo.processIdentifier)]+identity
             if let isolatedRoot=isolatedAcceptanceRoot{arguments=["--rollback-isolated",app.path,control.root.path,String(ProcessInfo.processInfo.processIdentifier)]+identity+[isolatedRoot.path]}
-            let process=try launchHelper(arguments)
+            let process=try launchHelper(arguments,interactiveRollback:isolatedAcceptanceRoot == nil)
             helper=process
             NSApp.terminate(nil)
         } catch {showError(error.localizedDescription)}
@@ -133,12 +133,14 @@ final class MavisoUpdateMenuController:NSObject,NSMenuItemValidation {
         }
     }
 
-    private func launchHelper(_ arguments:[String])throws->Process {
+    private func launchHelper(_ arguments:[String],interactiveRollback:Bool=false)throws->Process {
         guard let app=productBundleURL() else{throw MavisoUpdateError.install("无法确定当前 Maviso 应用包")}
         let executable=app.appendingPathComponent("Contents/Resources/Helpers/MavisoUpdateHelper")
         guard FileManager.default.isExecutableFile(atPath:executable.path) else{throw MavisoUpdateError.install("当前应用不包含受信更新助手")}
         let process=Process();process.executableURL=executable;process.arguments=arguments;process.standardOutput=FileHandle.nullDevice;process.standardError=FileHandle.nullDevice
-        let environment=ProcessInfo.processInfo.environment;process.environment=environment.filter{["HOME","USER","LOGNAME","TMPDIR","LANG"].contains($0.key)}
+        let environment=ProcessInfo.processInfo.environment;var helperEnvironment=environment.filter{["HOME","USER","LOGNAME","TMPDIR","LANG"].contains($0.key)}
+        if interactiveRollback{helperEnvironment["MAVISO_INTERACTIVE_ROLLBACK_ALERT"]="1"}
+        process.environment=helperEnvironment
         try process.run();return process
     }
     private func productBundleURL()->URL? {
