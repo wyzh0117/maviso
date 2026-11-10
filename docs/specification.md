@@ -1198,3 +1198,16 @@ Native updater receipt: `.maviso-acceptance-evidence/20261110-history-sanitation
 ### 2026-11-10 final serial test readback
 
 Engineering’s isolated serial suite on the copied signed candidate completed in 142s: 456 total, 444 passed, 3 failed, 9 skipped. Remaining failures: HLS missing-fragment request absent at 60.3s; authenticated proxy/private-segment media tool timed out at 62.0s; Worker-descendant SIGTERM child-start marker missed at 5.1s. The two test-only assertion fixes passed 6/6. Focused clean-Runtime HLS retry passed 3/3 after warm-up (actual 404/recovery), the proxy/private-segment case passed in an earlier serial run (93.5s), and focused isolated SIGTERM passed 2/2. Full-run timing cause is unconfirmed; no production timeout was changed and no further full retry is planned. The full suite is not green.
+
+
+### 2026-11-10 acceptance matrix delta — theme and release gate
+
+| Area | Result | Boundary |
+|---|---|---|
+| A16 theme retention | Pass | Exact 0.1.3/build3 isolated Light→Dark→Light; synthetic draft and selection retained; receipt SHA 9b9ab28e…. |
+| Secure credential UI | Cancel/cleanup pass; save/readback open | No key submitted or provider call; secure sheet save was not verified. |
+| A04–A05 in App | Open | Current isolated document mode does not provide those App flows. |
+| Regression suite | Not green | 456 total, 444 passed, 3 failed, 9 skipped; see dated handoff. |
+| Release attestation | Held | Archive inspector reports sourceBound:false and releaseAccepted:false; no trusted hosted run matches the exact source/package. |
+
+See docs/native-local-handoff.md for the full evidence and remaining gates.

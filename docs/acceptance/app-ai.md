@@ -182,3 +182,8 @@ The exact menu update and manual restore passed; the latest invalid signature wa
 ### 2026-11-10 final serial test readback
 
 Engineering’s isolated serial suite on the copied signed candidate completed in 142s: 456 total, 444 passed, 3 failed, 9 skipped. Remaining failures: HLS missing-fragment request absent at 60.3s; authenticated proxy/private-segment media tool timed out at 62.0s; Worker-descendant SIGTERM child-start marker missed at 5.1s. The two test-only assertion fixes passed 6/6. Focused clean-Runtime HLS retry passed 3/3 after warm-up (actual 404/recovery), the proxy/private-segment case passed in an earlier serial run (93.5s), and focused isolated SIGTERM passed 2/2. Full-run timing cause is unconfirmed; no production timeout was changed and no further full retry is planned. The full suite is not green.
+
+
+### 2026-11-10 final App AI and UI boundary
+
+On exact package main 9d730915… / ZIP d4e251de…, A16 Light→Dark→Light retained the unsaved synthetic draft sentinel and selected text in isolated mode (receipt NATIVE-A16-THEME-RETENTION-20261110.json, SHA-256 9b9ab28ef61233e1aaaff76c6ce846b9bbade63a57640ef162cbae230f9a88b7). The secure credential sheet was opened and canceled in isolation; no credential was submitted and the exact synthetic item was absent after cleanup (NATIVE-SECURE-CREDENTIAL-UI-20261110.json, SHA-256 db918dcd29b4ce2e99ce9b3af8644e266c25b1407cd4ee082071df62d82ceaca). Secure save/readback remains unverified. The separate formal retry timed out before secure-entry dispatch; accepted bridge count stayed at baseline and no provider call occurred. A04–A05 remain not App-verified. See docs/native-local-handoff.md for package and regression boundaries.

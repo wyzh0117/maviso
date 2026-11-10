@@ -215,3 +215,12 @@ Detailed receipt hashes, the owner-only backup manifest, candidate scan scope, a
 ### 2026-11-10 final serial test readback
 
 Engineering’s isolated serial suite on the copied signed candidate completed in 142s: 456 total, 444 passed, 3 failed, 9 skipped. Remaining failures: HLS missing-fragment request absent at 60.3s; authenticated proxy/private-segment media tool timed out at 62.0s; Worker-descendant SIGTERM child-start marker missed at 5.1s. The two test-only assertion fixes passed 6/6. Focused clean-Runtime HLS retry passed 3/3 after warm-up (actual 404/recovery), the proxy/private-segment case passed in an earlier serial run (93.5s), and focused isolated SIGTERM passed 2/2. Full-run timing cause is unconfirmed; no production timeout was changed and no further full retry is planned. The full suite is not green.
+
+
+## 2026-11-10 final three-stage closure checkpoint
+
+- **Stage 1 — plan/render:** the historical STAGE1-RENDER-20261107-R1 artifact audit verifies 54/54 ledger files and five format events, but the original raw summary remains failed and exact saved-plan replay fails its input-snapshot match. Reuse only as render evidence; no source-bound live/replay acceptance is established.
+- **Stage 2 — App/regression:** source-bound local package is 6dc8aaf / 0.1.3/build3, main 9d730915…, ZIP d4e251de…, manifest 4bfc3d15…, Runtime 7e889c6b…. Document roundtrip, menu update/manual rollback, bad-signature refusal, and A16 theme retention passed their bounded isolated flows. Secure sheet cancel passed; secure save/readback and A04–A05 remain open. Final serial suite: 444/456 passed, 3 failed, 9 skipped; no full-green claim.
+- **Stage 3 — release:** strict archive preflight and signing checks pass, but sourceBound:false / releaseAccepted:false. The exact successful hosted application run and other verifier predicates are absent; the local workflow files are not installed remotely. Repository remains private; no CI or remote write occurred. Keep release held and follow the unchanged verifier after final source/package and candidate-bound gates are complete.
+
+Detailed receipts, render limitations, Runtime source provenance, timing evidence, and the safe eventual sequence are recorded in docs/native-local-handoff.md.

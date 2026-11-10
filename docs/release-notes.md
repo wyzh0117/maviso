@@ -131,3 +131,10 @@ A bounded HLS diagnostic observed playlist 4 and missing segment 3, rejected tha
 ### 2026-11-10 final serial test readback
 
 Engineering’s isolated serial suite on the copied signed candidate completed in 142s: 456 total, 444 passed, 3 failed, 9 skipped. Remaining failures: HLS missing-fragment request absent at 60.3s; authenticated proxy/private-segment media tool timed out at 62.0s; Worker-descendant SIGTERM child-start marker missed at 5.1s. The two test-only assertion fixes passed 6/6. Focused clean-Runtime HLS retry passed 3/3 after warm-up (actual 404/recovery), the proxy/private-segment case passed in an earlier serial run (93.5s), and focused isolated SIGTERM passed 2/2. Full-run timing cause is unconfirmed; no production timeout was changed and no further full retry is planned. The full suite is not green.
+
+
+## 2026-11-10 final release-gate status
+
+The combined local candidate remains 0.1.3/build3, built from App source 6dc8aaf (main 9d730915…, ZIP d4e251de…, manifest 4bfc3d15…, Runtime 7e889c6b…). Native document, normal-menu update/manual rollback, bad-signature rejection, and isolated theme-retention receipts are recorded in docs/native-local-handoff.md. Secure credential cancellation passed, but save/readback did not; A04–A05 remain unverified in the App.
+
+The final isolated serial suite is 444/456 passed, 3 failed, 9 skipped. Focused retries passed, but the full suite is not green. Local render artifact audit supports 54/54 ledger matches only; the raw summary remains failed and exact saved-plan replay still mismatches its input snapshot. The strict local inspector reports sourceBound:false and releaseAccepted:false. No hosted exact-commit application run, tag, Release, or publication exists. Keep this build local; do not describe it as release-ready.
