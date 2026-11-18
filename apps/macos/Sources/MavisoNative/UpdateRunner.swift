@@ -324,7 +324,8 @@ public enum MavisoUpdateHelperRunner {
         for running in matches{running.terminate()}
         let deadline=ProcessInfo.processInfo.systemUptime+limit
         while ProcessInfo.processInfo.systemUptime<deadline {
-            if matches.allSatisfy(\.isTerminated){return true};Thread.sleep(forTimeInterval:0.1)
+            if matches.allSatisfy(\.isTerminated){return true}
+            RunLoop.current.run(until:Date().addingTimeInterval(0.1))
         }
         return matches.allSatisfy(\.isTerminated)
     }

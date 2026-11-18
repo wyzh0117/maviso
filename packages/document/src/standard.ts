@@ -77,9 +77,10 @@ export function parseHTML(html:string,title?:string):DocumentSnapshot {
  // If a user removes private data-* attributes while editing/exporting, a clearly labelled
  // media-library footer is still structured context, not ordinary document hyperlinks. Keep
  // its file/online links as collected media (never as SourceRefs or adopted body blocks).
- for(const footer of Array.from(clean.querySelectorAll('footer')) as any[]){
-  if(!Array.from(footer.querySelectorAll('h3')).some((heading:any)=>/素材库/.test(heading.textContent||'')))continue;
-  for(const entry of Array.from(footer.querySelectorAll('li:not([data-media-record])')) as any[]){
+ for(const library of Array.from(clean.querySelectorAll('footer ul[data-media-library],footer h3 + ul')) as Element[]){
+  const heading=library.previousElementSibling?.textContent?.trim()||'';
+  if(!library.hasAttribute('data-media-library')&&!/^素材库(?:\s*[（(]|$)/.test(heading))continue;
+  for(const entry of Array.from(library.querySelectorAll(':scope > li:not([data-media-record])'))){
    const links=Array.from(entry.querySelectorAll('a[href]')) as any[];
    const local=links.map(a=>a.getAttribute('href')).find(h=>h&&safeRelative(h)&&!h.startsWith('#')) as string|undefined;
    const url=links.map(a=>a.getAttribute('href')).find(h=>h&&/^https?:\/\//i.test(h)&&safeHref(h)) as string|undefined;
