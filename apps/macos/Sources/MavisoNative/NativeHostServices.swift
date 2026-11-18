@@ -475,7 +475,12 @@ import Darwin
             if let oldOrigin,oldOrigin != origin{try? await vault.delete(connectionID:id,origin:oldOrigin)}
             return await modelList()
         }
-        case "models.delete":return try await credentialOperations.perform(mutation:true){let id=try string(p,"connectionId"),config=try models.connection(id);try await vault.delete(connectionID:id,origin:config["credentialOrigin"] as! String);try models.delete(id);cancelModelDraft(id:id,token:nil);return await modelList()}
+        case "models.delete":return try await credentialOperations.perform(mutation:true){
+            let id=try string(p,"connectionId"),config=try models.connection(id),origin=config["credentialOrigin"] as! String
+            try await persistCredentialThenConfiguration(nil,connectionID:id,origin:origin){try models.delete(id)}
+            cancelModelDraft(id:id,token:nil)
+            return await modelList()
+        }
         case "models.credential":
             let id=try string(p,"connectionId"),config=try models.connection(id),origin=config["credentialOrigin"] as! String
             let action=try string(p,"action"),mutation=action=="set" || action=="delete"
@@ -504,14 +509,20 @@ import Darwin
         default:throw HostError.denied("此方法没有对网页开放")
         }
     }
-    func persistCredentialThenConfiguration(_ secret:String,connectionID:String,origin:String,beforeCommit:()throws->Void={},persist:()throws->Void)async throws{
+    func persistCredentialThenConfiguration(_ secret:String?,connectionID:String,origin:String,beforeCommit:()throws->Void={},persist:()throws->Void)async throws{
         let previous=try await vault.read(connectionID:connectionID,origin:origin)
         try beforeCommit()
-        try await vault.set(secret,connectionID:connectionID,origin:origin)
+        if let secret{try await vault.set(secret,connectionID:connectionID,origin:origin)}
+        else{try await vault.delete(connectionID:connectionID,origin:origin)}
         do{try beforeCommit();try persist()}
         catch{
-            do{if let previous{try await vault.set(previous,connectionID:connectionID,origin:origin)}else{try await vault.delete(connectionID:connectionID,origin:origin)}}
-            catch{throw HostError.unavailable("模型配置保存失败，且系统钥匙串回滚未完成；请重新检查模型连接和 API Key 后再试。")}
+            do{
+                if let previous{try await vault.set(previous,connectionID:connectionID,origin:origin)}
+                else if secret != nil{try await vault.delete(connectionID:connectionID,origin:origin)}
+            }catch{
+                let operation=secret == nil ? "删除":"保存"
+                throw HostError.unavailable("模型配置\(operation)失败，且系统钥匙串回滚未完成；请重新检查模型连接和 API Key 后再试。")
+            }
             throw error
         }
     }

@@ -31,7 +31,7 @@ private final class InMemoryKeychainItemBackend:KeychainItemBackend,@unchecked S
 
 private final class BlockingKeychainItemBackend:KeychainItemBackend,@unchecked Sendable {
     private let lock=NSLock(),released=DispatchSemaphore(value:0)
-    private var values:[String:Data]=[:],operations=0,active=0,maximumActive=0,blocked=false,blockedOnMain=false,blockNext:String?,failNextUpdate=false
+    private var values:[String:Data]=[:],operations=0,active=0,maximumActive=0,blocked=false,blockedOnMain=false,blockNext:String?,failNextUpdate=false,failNextAdd=false
     private func synchronized<T>(_ body:()->T)->T{lock.lock();defer{lock.unlock()};return body()}
     private func itemKey(_ query:[String:Any])->String?{
         guard let service=query[kSecAttrService as String] as? String,let account=query[kSecAttrAccount as String] as? String else{return nil}
@@ -44,6 +44,7 @@ private final class BlockingKeychainItemBackend:KeychainItemBackend,@unchecked S
     private func end(){synchronized{active-=1}}
     func armBlock(_ operation:String){synchronized{blockNext=operation}}
     func failNextUpdateForTest(){synchronized{failNextUpdate=true}}
+    func failNextAddForTest(){synchronized{failNextAdd=true}}
     func unblock(){released.signal()}
     func waitUntilBlocked(timeout:TimeInterval)async->Bool{
         let deadline=ProcessInfo.processInfo.systemUptime+timeout
@@ -69,7 +70,11 @@ private final class BlockingKeychainItemBackend:KeychainItemBackend,@unchecked S
     func add(_ query:[String:Any])->OSStatus{
         begin("add");defer{end()}
         guard let key=itemKey(query),let data=query[kSecValueData as String] as? Data else{return errSecParam}
-        return synchronized{guard values[key]==nil else{return errSecDuplicateItem};values[key]=data;return errSecSuccess}
+        return synchronized{
+            if failNextAdd{failNextAdd=false;return errSecIO}
+            guard values[key]==nil else{return errSecDuplicateItem}
+            values[key]=data;return errSecSuccess
+        }
     }
     func delete(_ query:[String:Any])->OSStatus{
         begin("delete");defer{end()}
@@ -172,6 +177,102 @@ final class ServiceSecurityTests:XCTestCase {
         let remaining=try await vault.read(connectionID:id,origin:origin)
         XCTAssertTrue(remaining?.hasSuffix("replacement")==true,"The injected backend failure leaves the new synthetic value in place")
     }
+    @MainActor func testDeletingConnectionRollsBackCredentialWhenConfigWriteFails() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-delete-rollback-"+UUID().uuidString,isDirectory:true)
+        let fileManager=FileManager.default
+        defer{try? fileManager.removeItem(at:root)}
+        let store=try PublicModelStore(directory:root)
+        let origin="https://example.invalid"
+        var target:[String:Any]=["id":"target","name":"Target","provider":"openai-compatible","protocol":"openai","baseURL":origin+"/v1","model":"fixture","credentialOrigin":origin,"timeoutMs":1000,"maxOutputTokens":32]
+        try store.save(target,setDefault:true)
+        target["id"]="control";target["name"]="Control"
+        try store.save(target,setDefault:false)
+        let backend=BlockingKeychainItemBackend()
+        let vault=KeychainVault(service:"test.delete-transaction",backend:backend)
+        try await vault.set("synthetic-target",connectionID:"target",origin:origin)
+        try await vault.set("synthetic-control",connectionID:"control",origin:origin)
+        let host=try NativeHostServices(applicationRoot:root,resourceRoot:root.appendingPathComponent("Resources"),credentialStore:vault,credentialStorageDescription:"test store",credentialSaveAction:"test")
+        defer{host.worker.stop()}
+
+        let configuration=root.appendingPathComponent("models.json")
+        let backup=root.appendingPathComponent("original-models.json")
+        let originalData=try Data(contentsOf:configuration)
+        try fileManager.moveItem(at:configuration,to:backup)
+        try fileManager.createDirectory(at:configuration,withIntermediateDirectories:false)
+        backend.armBlock("delete")
+        let deletion=Task{@MainActor in try await host.handle("models.delete",params:["connectionId":"target"])}
+        guard await backend.waitUntilBlocked(timeout:2) else{
+            backend.unblock();_ = try? await deletion.value
+            return XCTFail("Expected the exact delete to reach the fake backend")
+        }
+        let read=Task{@MainActor in try await host.handle("models.list",params:[:]) as? [String:Any]}
+        for _ in 0..<100 where host.credentialOperations.queuedOperations==0{await Task.yield()}
+        XCTAssertEqual(host.credentialOperations.queuedOperations,1)
+        backend.unblock()
+        do{_ = try await deletion.value;XCTFail("Deletion must reject the blocked configuration rename")}
+        catch{XCTAssertEqual((error as NSError).code,Int(EISDIR))}
+        let afterFailure=try await read.value
+        XCTAssertEqual(afterFailure?["defaultId"] as? String,"target")
+        XCTAssertEqual(afterFailure?["credentialStates"] as? [String:String],["target":"set","control":"set"])
+        let restoredTarget=try await vault.read(connectionID:"target",origin:origin)
+        XCTAssertTrue(restoredTarget=="synthetic-target")
+        XCTAssertEqual(try Data(contentsOf:backup),originalData)
+        XCTAssertFalse(try fileManager.contentsOfDirectory(atPath:root.path).contains{$0.hasPrefix(".models-")})
+
+        try fileManager.removeItem(at:configuration)
+        try fileManager.moveItem(at:backup,to:configuration)
+        let retried=try await host.handle("models.delete",params:["connectionId":"target"]) as? [String:Any]
+        XCTAssertEqual(retried?["defaultId"] as? String,"control")
+        XCTAssertEqual(retried?["credentialStates"] as? [String:String],["control":"set"])
+        let remainingTarget=try await vault.has(connectionID:"target",origin:origin)
+        let remainingControl=try await vault.read(connectionID:"control",origin:origin)
+        XCTAssertFalse(remainingTarget)
+        XCTAssertTrue(remainingControl=="synthetic-control")
+        let persisted=try PublicModelStore(directory:root)
+        XCTAssertEqual(persisted.defaultID,"control")
+        XCTAssertThrowsError(try persisted.connection("target"))
+    }
+
+    @MainActor func testDeletingConnectionReportsFailedCredentialRollbackAndCanBeRetried() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-delete-rollback-failure-"+UUID().uuidString,isDirectory:true)
+        let fileManager=FileManager.default
+        defer{try? fileManager.removeItem(at:root)}
+        let origin="https://example.invalid",id="target"
+        let config:[String:Any]=["id":id,"name":"Target","provider":"openai-compatible","protocol":"openai","baseURL":origin+"/v1","model":"fixture","credentialOrigin":origin,"timeoutMs":1000,"maxOutputTokens":32]
+        try PublicModelStore(directory:root).save(config,setDefault:true)
+        let backend=BlockingKeychainItemBackend()
+        let vault=KeychainVault(service:"test.delete-transaction",backend:backend)
+        try await vault.set("synthetic-target",connectionID:id,origin:origin)
+        let host=try NativeHostServices(applicationRoot:root,resourceRoot:root.appendingPathComponent("Resources"),credentialStore:vault,credentialStorageDescription:"test store",credentialSaveAction:"test")
+        defer{host.worker.stop()}
+
+        let configuration=root.appendingPathComponent("models.json")
+        let backup=root.appendingPathComponent("original-models.json")
+        try fileManager.moveItem(at:configuration,to:backup)
+        try fileManager.createDirectory(at:configuration,withIntermediateDirectories:false)
+        backend.failNextAddForTest()
+        do{
+            _ = try await host.handle("models.delete",params:["connectionId":id])
+            XCTFail("A failed rollback must fail the delete")
+        }catch let error as HostError{
+            guard case let .unavailable(message)=error else{return XCTFail("Unexpected host error category")}
+            XCTAssertEqual(message,"模型配置删除失败，且系统钥匙串回滚未完成；请重新检查模型连接和 API Key 后再试。")
+        }catch{XCTFail("Unexpected deletion failure: \(error)")}
+        let afterFailure=try await host.handle("models.list",params:[:]) as? [String:Any]
+        XCTAssertEqual(afterFailure?["defaultId"] as? String,id)
+        XCTAssertEqual(afterFailure?["credentialStates"] as? [String:String],[id:"missing"])
+
+        let operations=backend.operationCount
+        do{_ = try await host.handle("models.delete",params:["connectionId":id]);XCTFail("Configuration should still refuse writing")}
+        catch{XCTAssertEqual((error as NSError).code,Int(EISDIR))}
+        XCTAssertEqual(backend.operationCount-operations,2,"no credential to restore after a failed configuration write")
+        try fileManager.removeItem(at:configuration)
+        try fileManager.moveItem(at:backup,to:configuration)
+        let retried=try await host.handle("models.delete",params:["connectionId":id]) as? [String:Any]
+        XCTAssertEqual(retried?["credentialStates"] as? [String:String],[:])
+        XCTAssertNil(try PublicModelStore(directory:root).defaultID)
+    }
+
     func testPublicModelStoreNeverWritesCredentialFields() throws {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString);defer{try? FileManager.default.removeItem(at:root)}
         let store=try PublicModelStore(directory:root)
