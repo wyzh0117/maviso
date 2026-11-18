@@ -84,7 +84,7 @@ export async function validateLocalEvidence(packet,evidenceRoot){
  fail(evidence.licenseSource?.status==='passed'&&evidence.licenseSource.conclusion==='verified-source-and-license','Source/license conclusion is not verified');fail(evidenceRefs(evidence.licenseSource.evidence),'Source/license evidence missing');requireProof(evidence.licenseSource,receipts,packet.candidate,'license-source','Source/license conclusion',proof=>proof.conclusion==='verified-source-and-license'&&SHA.test(proof.sourceManifestSha256)&&SHA.test(proof.noticesSha256)&&Number.isSafeInteger(proof.reviewedComponentCount)&&proof.reviewedComponentCount>0);
  return{receiptCount:receipts.size,screenshotCount:evidence.screenshots.length,criterionCount:26};
 }
-function command(program,args){const result=spawnSync(program,args,{cwd:ROOT,encoding:'utf8',timeout:120_000,stdio:['ignore','pipe','pipe'],env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:'/tmp',TMPDIR:'/tmp',LANG:'C.UTF-8'}});fail(!result.error&&result.status===0,'Required local verification command failed');return result.stdout.trim();}
+function command(program,args,extraEnv={}){const result=spawnSync(program,args,{cwd:ROOT,encoding:'utf8',timeout:120_000,stdio:['ignore','pipe','pipe'],env:{...extraEnv,PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:'/tmp',TMPDIR:'/tmp',LANG:'C.UTF-8'}});fail(!result.error&&result.status===0,'Required local verification command failed');return result.stdout.trim();}
 async function zipInfo(archive){
  const source=`import json,posixpath,stat,sys,zipfile,plistlib
 p=sys.argv[1]
@@ -164,7 +164,7 @@ async function verifyCandidate(candidate){
  fail(candidate.version?.shortVersion===pkg.version&&String(candidate.version?.build)===sourceBuild,'Candidate version/build does not match source');
  const productionInputFingerprint=command(process.execPath,[path.join(ROOT,'scripts/runtime-fingerprint.mjs')]);fail(SHA.test(productionInputFingerprint)&&candidate.productionInputFingerprint===productionInputFingerprint,'Production input fingerprint mismatch');
  const sourceManifestPath='release/runtime-sources.json',manifestFile=await readFile(path.join(ROOT,sourceManifestPath));fail(candidate.runtimeSourcesManifestSha256===digest(manifestFile),'Runtime source manifest digest mismatch');
- const sourceManifest=JSON.parse(manifestFile.toString('utf8'));fail(sourceManifest.runtimeSourceFingerprint===productionInputFingerprint,'Runtime source fingerprint mismatch');command('/bin/bash',['scripts/release-runtime-sources.sh','--check']);
+ const sourceManifest=JSON.parse(manifestFile.toString('utf8'));fail(sourceManifest.runtimeSourceFingerprint===productionInputFingerprint,'Runtime source fingerprint mismatch');command('/bin/bash',['scripts/release-runtime-sources.sh','--check'],{MAVISO_SOURCE_NODE:process.execPath});
  fail(CANDIDATE_ARCHIVE.test(candidate.archivePath)&&SHA.test(candidate.archiveSha256),'Unexpected candidate archive identity');const inspected=await inspectCandidateArchive(candidate.archivePath);fail(inspected.archiveSha256===candidate.archiveSha256,'Candidate archive digest mismatch');fail(inspected.version===pkg.version&&inspected.build===String(candidate.version.build)&&inspected.proofOnly!==true,'Archive version/build mismatch or proof build');
  const temp=inspected.temp;
  try{

@@ -5,7 +5,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 MODE="${1:---all}"
 case "$MODE" in --all|--addendum-only|--verify-only|--verify-addendum|--check) ;; *) echo 'Usage: release-runtime-sources.sh [--all|--addendum-only|--verify-only|--verify-addendum|--check] [OUTPUT_DIRECTORY]' >&2;exit 64;; esac
 [[ $# -le 2 ]] || exit 64
-ROWS="$(node - "$ROOT/release/runtime-sources.json" <<'NODE'
+SOURCE_NODE="${MAVISO_SOURCE_NODE:-node}"
+ROWS="$("$SOURCE_NODE" - "$ROOT/release/runtime-sources.json" <<'NODE'
 const fs=require('node:fs');const m=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
 if(m.schemaVersion!==1||!/^[a-f0-9]{64}$/.test(m.runtimeSourceFingerprint)||!Array.isArray(m.artifacts)||!m.artifacts.length)throw Error('Invalid source manifest');
 const ids=new Set(),files=new Set();
@@ -42,8 +43,8 @@ while IFS='|' read -r SCOPE NAME SHA SIZE URL; do
  fi
 done <<< "$ROWS"
 [[ "$MODE" != --verify-* ]] || exit 0
-EXPECTED="$(node -p "require(process.argv[1]).runtimeSourceFingerprint" "$ROOT/release/runtime-sources.json")"
-[[ "$(node "$ROOT/scripts/runtime-fingerprint.mjs")" == "$EXPECTED" ]] || { echo 'Source addendum no longer matches accepted runtime source' >&2;exit 65; }
+EXPECTED="$("$SOURCE_NODE" -p "require(process.argv[1]).runtimeSourceFingerprint" "$ROOT/release/runtime-sources.json")"
+[[ "$("$SOURCE_NODE" "$ROOT/scripts/runtime-fingerprint.mjs")" == "$EXPECTED" ]] || { echo 'Source addendum no longer matches accepted runtime source' >&2;exit 65; }
 STAGE="$(mktemp -d "$OUT/.source-addendum.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/runtime-sources/upstream" "$STAGE/runtime-sources/maviso/scripts" "$STAGE/runtime-sources/maviso/runtime"
@@ -58,7 +59,7 @@ for FILE in scripts/runtime-ffmpeg.sh scripts/runtime-download.sh scripts/runtim
 done
 cp "$ROOT/runtime/artifacts.tsv" "$ROOT/runtime/THIRD_PARTY_NOTICES.md" "$ROOT/runtime/extract-ytdlp-onedir.py" "$STAGE/runtime-sources/maviso/runtime/"
 printf '%s\n' "$EXPECTED" > "$STAGE/runtime-sources/packaging-source.sha256"
-node - "$STAGE/runtime-sources" <<'NODE'
+"$SOURCE_NODE" - "$STAGE/runtime-sources" <<'NODE'
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),root=process.argv[2];
 function walk(dir){return fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>{const p=path.join(dir,e.name);if(e.isSymbolicLink())throw Error('Source archive symlink rejected');return e.isDirectory()?walk(p):[p];});}
 const list=walk(root).map(p=>path.relative(root,p)).sort();
