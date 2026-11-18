@@ -41,6 +41,36 @@ jobs:
           gh api "repos/wyzh0117/maviso/actions/runs/$RUN_ID" > release-download/run.json
           gh run download "$RUN_ID" --repo wyzh0117/maviso --name maviso-macos26-arm64-verified --dir release-download/artifact
           node scripts/release-verify.mjs release/publish.json release-download/run.json release-download/artifact > release-download/verified.json
+      - name: Stage clean yt-dlp source from the verified native archive
+        run: |
+          set -euo pipefail
+          CACHE=dist/runtime-downloads
+          NAME=yt-dlp-2026.10.26-no-shahid-source.tar.gz
+          mkdir -p "$CACHE"
+          SOURCE_TMP="$(mktemp "$CACHE/.yt-dlp-source.XXXXXX")"
+          trap 'rm -f -- "$SOURCE_TMP"' EXIT
+          PIN="$(python3 - release-download/artifact/dist/Maviso-macos26-arm64.zip "$SOURCE_TMP" "$NAME" <<'PY'
+          import json, shutil, stat, sys, zipfile
+
+          archive, output, filename = sys.argv[1:]
+          with open('release/runtime-sources.json', encoding='utf-8') as manifest:
+              pin, = [item for item in json.load(manifest)['artifacts']
+                      if item['id'] == 'yt-dlp-clean-source']
+          if pin['filename'] != filename or pin.get('sourceType') != 'local-cache':
+              raise SystemExit('Unexpected clean yt-dlp source manifest entry')
+          member = 'Maviso.app/Contents/Resources/Runtime/licenses/yt-dlp/' + filename
+          with zipfile.ZipFile(archive) as bundle:
+              matches = [entry for entry in bundle.infolist() if entry.filename == member]
+              if len(matches) != 1 or not stat.S_ISREG(matches[0].external_attr >> 16) or matches[0].file_size != pin['bytes']:
+                  raise SystemExit('Expected a single regular pinned yt-dlp source ZIP member')
+              with bundle.open(matches[0]) as source, open(output, 'wb') as staged:
+                  shutil.copyfileobj(source, staged)
+          print(pin['sha256'], pin['bytes'])
+          PY
+          )"
+          read -r SOURCE_SHA SOURCE_BYTES <<< "$PIN"
+          bash scripts/runtime-download.sh --verify "$SOURCE_TMP" "$SOURCE_SHA" "$SOURCE_BYTES"
+          python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$SOURCE_TMP" "$CACHE/$NAME"
       - name: Retain exact covered source alongside the binary
         run: |
           set -euo pipefail
