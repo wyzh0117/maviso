@@ -26,7 +26,13 @@ test('asset resolver rejects escapes, schemes, encoded traversal and only scopes
  assert.equal(browserURL('example.org'),'https://example.org/');assert.equal(browserURL('javascript:alert(1)'),undefined);assert.equal(browserURL('file:///private/a'),undefined);
 });
 test('resizing preserves an usable document and clips browser frames to the web viewport',()=>{
- assert.equal(clampWidth('left',1000,1280,364),420);assert.equal(clampWidth('right',620,900,244),316);
+ assert.equal(clampWidth('left',1000,1280,364),420);assert.equal(clampWidth('right',620,900,244),354);
+ assert.equal(clampWidth('right',419,920,200),418);
+ assert.equal(clampWidth('right',417,920,200),417);
+ assert.equal(clampWidth('left',201,920,418),200);
+ assert.equal(clampWidth('left',199,920,418),200);
+ assert.equal(clampWidth('left',419,1440,620),419);
+ assert.equal(clampWidth('right',571,920,48),570);
  assert.deepEqual(browserFrame({x:-5,y:20,width:400,height:900},800,600),{x:0,y:20,width:395,height:580,visible:true});
  assert.equal(browserFrame({x:1000,y:0,width:200,height:200},800,600).visible,false);
 });
