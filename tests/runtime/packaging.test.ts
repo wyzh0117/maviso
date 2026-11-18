@@ -94,7 +94,7 @@ with tarfile.open(archive,'w:gz',format=tarfile.PAX_FORMAT) as tar:
    ['special.tar.gz',[...base,{name:'yt-dlp-onedir/fifo',kind:'fifo'}]],
    ['pax.tar.gz',[...base,{name:'yt-dlp-onedir/pax',kind:'pax'}]],
    ['duplicate.tar.gz',[...base,{name:'yt-dlp-onedir/_internal/runtime.dat',kind:'file',data:'shadow'}]],
-  ]){
+  ] satisfies [string, unknown[]][]){
    const invalid=await fixture(name,rows),out=path.join(dir,name+'.out'),receiptPath=path.join(dir,name+'.receipt');
    const rejected=spawnSync('python3',[helper,invalid.archive,out,invalid.manifest,receiptPath],{cwd:root,encoding:'utf8'});
    assert.equal(rejected.status,65,name);assert.equal(await readFile(path.join(dir,'outside')).catch(()=>null),null,name);
