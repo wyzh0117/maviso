@@ -64,6 +64,7 @@ import Darwin
     private var saveTargets:[String:(url:URL,hash:String?)]=[:]
     private var pendingModelCredentials:[String:PendingModelCredential]=[:]
     private var activeModelDrafts:[String:String]=[:]
+    private var capabilityJobs:[String:String]=[:]
     private var cancelledModelDrafts:[String:Date]=[:]
     private var panelBusy=false
     static func permitsIsolatedAcceptanceMethod(_ method:String,documents:Bool)->Bool{
@@ -91,7 +92,7 @@ import Darwin
         try FileManager.default.createDirectory(at:dataRoot,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         assets=DocumentAssetRegistry(dataRoot:dataRoot);models=try PublicModelStore(directory:root)
         worker.onEvent={ [weak self] type,payload in self?.onEvent?(type,payload) }
-        worker.onStop={ [weak self] in if self?.acceptancePolicy != nil && self?.acceptanceWorkerLaunched==true{self?.acceptanceWorkerStopped=true};self?.initialization=nil;self?.onEvent?("worker.stopped",["message":"本地任务已停止；恢复稿保留，当前编辑仍在窗口中。下一次操作将重新连接已有会话。"])}
+        worker.onStop={ [weak self] in if self?.acceptancePolicy != nil && self?.acceptanceWorkerLaunched==true{self?.acceptanceWorkerStopped=true};self?.initialization=nil;self?.capabilityJobs.removeAll();self?.onEvent?("worker.stopped",["message":"本地任务已停止；恢复稿保留，当前编辑仍在窗口中。下一次操作将重新连接已有会话。"])}
     }
     public func initialize()async throws->[String:Any]{
         guard !acceptanceWorkerStopped else{throw HostError.denied("本次受限验收的任务进程已停止，禁止重新初始化并重置请求预算。") }
@@ -465,12 +466,13 @@ import Darwin
             if let draftToken,cancelledModelDrafts[draftToken] != nil{throw HostError.denied("此模型设置已取消，请重新获取模型目录")}
             do{
                 if let pending{
-                    try await persistCredentialThenConfiguration(pending.secret,connectionID:id,origin:origin,beforeCommit:{if let draftToken,cancelledModelDrafts[draftToken] != nil{throw HostError.denied("此模型设置已取消，请重新获取模型目录")}},persist:{try models.save(config,setDefault:p["setDefault"] as? Bool ?? false)})
+                    try await persistCredentialThenConfiguration(pending.secret,connectionID:id,origin:origin,beforeCommit:{if let draftToken,cancelledModelDrafts[draftToken] != nil{throw HostError.denied("此模型设置已取消，请重新获取模型目录")}},persist:{try models.save(config,setDefault:p["setDefault"] as? Bool ?? false,credentialChanged:true)})
                 }else{try models.save(config,setDefault:p["setDefault"] as? Bool ?? false)}
             }catch{
                 cancelModelDraft(id:id,token:draftToken)
                 throw error
             }
+            if pending != nil || previous.map({!PublicModelStore.sameCapabilityBinding($0,config)})==true{capabilityJobs.removeValue(forKey:id)}
             cancelModelDraft(id:id,token:draftToken)
             if let oldOrigin,oldOrigin != origin{try? await vault.delete(connectionID:id,origin:oldOrigin)}
             return await modelList()
@@ -478,22 +480,29 @@ import Darwin
         case "models.delete":return try await credentialOperations.perform(mutation:true){
             let id=try string(p,"connectionId"),config=try models.connection(id),origin=config["credentialOrigin"] as! String
             try await persistCredentialThenConfiguration(nil,connectionID:id,origin:origin){try models.delete(id)}
+            capabilityJobs.removeValue(forKey:id)
             cancelModelDraft(id:id,token:nil)
             return await modelList()
         }
         case "models.credential":
-            let id=try string(p,"connectionId"),config=try models.connection(id),origin=config["credentialOrigin"] as! String
-            let action=try string(p,"action"),mutation=action=="set" || action=="delete"
+            let id=try string(p,"connectionId"),action=try string(p,"action"),mutation=action=="set" || action=="delete"
             return try await credentialOperations.perform(mutation:mutation){
+                let config=try models.connection(id),origin=config["credentialOrigin"] as! String
                 switch action{
-                case "set":guard let secret=await NativeDialogs.alert(window:window,title:"设置模型 API Key",message:"密钥只保存到\(credentialStorageDescription)，并仅发送到：\(origin)\n网页和普通日志不会收到密钥。",confirm:credentialSaveAction,secure:true) else{return NSNull()};try await vault.set(secret,connectionID:id,origin:origin)
-                case "delete":try await vault.delete(connectionID:id,origin:origin)
+                case "set":
+                    guard let secret=await NativeDialogs.alert(window:window,title:"设置模型 API Key",message:"密钥只保存到\(credentialStorageDescription)，并仅发送到：\(origin)\n网页和普通日志不会收到密钥。",confirm:credentialSaveAction,secure:true) else{return NSNull()}
+                    try await changeCredential(secret,id:id,origin:origin)
+                case "delete":try await changeCredential(nil,id:id,origin:origin)
                 case "status":break
                 default:throw HostError.invalid("不支持的密钥操作")
                 };return ["status":await credentialStatus(id,origin)]
             }
         case "tasks.start":
             let kind=try string(p,"kind");guard ["model.check","discover","chat","generate","media.capture"].contains(kind),var input=p["input"] as? [String:Any] else{throw HostError.invalid("任务类型或输入无效")}
+            if kind=="model.check"{
+                guard input.count==1 else{throw HostError.invalid("验证只接受已保存连接的标识")}
+                return try await startCapabilityCheck(connectionID:string(input,"connectionId"))
+            }
             var arguments:[String:Any]=["kind":kind];if let ref=p["documentRef"]{arguments["documentRef"]=ref}
             if kind != "media.capture" && !(kind=="generate" && input["plan"] != nil){
                 let selection=try await credentialOperations.perform{
@@ -505,8 +514,54 @@ import Darwin
                 input["connectionId"]=selection.0;arguments["connection"]=selection.1;arguments["credential"]=selection.2
             }
             arguments["input"]=input;return try await call(method,arguments)
-        case "tasks.get","tasks.cancel":return try await call(method,["jobId":try string(p,"jobId")])
+        case "tasks.get","tasks.cancel":
+            let jobID=try string(p,"jobId"),result=try await call(method,["jobId":jobID])
+            if let record=result as? [String:Any],record["kind"] as? String=="model.check"{try await finishCapabilityCheck(record,jobID:jobID)}
+            return result
         default:throw HostError.denied("此方法没有对网页开放")
+        }
+    }
+    private func changeCredential(_ value:String?,id:String,origin:String)async throws{
+        if models.capabilityReports[id] != nil{
+            try await persistCredentialThenConfiguration(value,connectionID:id,origin:origin){try models.invalidateCapabilityReport(for:id)}
+        }else if let value{try await vault.set(value,connectionID:id,origin:origin)}
+        else{try await vault.delete(connectionID:id,origin:origin)}
+        capabilityJobs.removeValue(forKey:id)
+    }
+    private func startCapabilityCheck(connectionID id:String)async throws->Any{
+        try await credentialOperations.perform{
+            let configuration=try models.connection(id),origin=configuration["credentialOrigin"] as! String
+            if let current=capabilityJobs[id]{
+                do{
+                    if let record=try await call("tasks.get",["jobId":current]) as? [String:Any],
+                       let status=record["status"] as? String,["queued","running"].contains(status){return record}
+                }catch let failure as WorkerFailure where failure.code=="task_failed"{
+                    // This exact lookup can reject a previously bound ID after the Worker prunes completed jobs.
+                    capabilityJobs.removeValue(forKey:id)
+                }
+            }
+            guard let secret=try await vault.read(connectionID:id,origin:origin) else{throw HostError.unavailable("请先为已保存的连接设置 API Key")}
+            let args:[String:Any]=["kind":"model.check","connection":configuration,"credential":secret,
+                                  "input":["connectionId":id,"id":UUID().uuidString.lowercased()]]
+            _=try await initialize()
+            guard let generation=worker.processGeneration else{throw HostError.unavailable("本地任务进程已停止")}
+            let result=try await worker.request("tasks.start",params:args)
+            guard worker.processGeneration==generation else{throw HostError.unavailable("本地任务进程已停止")}
+            guard let record=result as? [String:Any],let jobID=record["jobId"] as? String,UUID(uuidString:jobID) != nil else{throw HostError.invalid("模型能力任务未返回有效标识")}
+            capabilityJobs[id]=jobID
+            return record
+        }
+    }
+    private func finishCapabilityCheck(_ record:[String:Any],jobID:String)async throws{
+        guard record["jobId"] as? String==jobID,let status=record["status"] as? String,
+              ["succeeded","failed","cancelled"].contains(status),capabilityJobs.values.contains(jobID) else{return}
+        try await credentialOperations.perform(mutation:true){
+            guard let id=capabilityJobs.first(where:{$0.value==jobID})?.key else{return}
+            defer{capabilityJobs.removeValue(forKey:id)}
+            if status=="succeeded"{
+                do{try models.recordCapabilityReport(record["result"],for:id)}
+                catch{throw HostError.unavailable("模型能力已检查，但结果未能保存。请检查本地模型配置后重试。")}
+            }
         }
     }
     func persistCredentialThenConfiguration(_ secret:String?,connectionID:String,origin:String,beforeCommit:()throws->Void={},persist:()throws->Void)async throws{
@@ -540,7 +595,13 @@ import Darwin
         for draftToken in targets{cancelledModelDrafts[draftToken]=Date().addingTimeInterval(NativeDialogs.lifetime);if activeModelDrafts[id]==draftToken{activeModelDrafts.removeValue(forKey:id)};if pendingModelCredentials[id]?.draftToken==draftToken{pendingModelCredentials.removeValue(forKey:id)}}
         if cancelledModelDrafts.count>256{for old in cancelledModelDrafts.sorted(by:{$0.value<$1.value}).prefix(cancelledModelDrafts.count-256){cancelledModelDrafts.removeValue(forKey:old.key)}}
     }
-    private func modelList()async->[String:Any]{var states:[String:String]=[:];for c in models.connections{let id=c["id"] as! String;states[id]=await credentialStatus(id,c["credentialOrigin"] as! String)};var result:[String:Any]=["connections":models.connections,"credentialStates":states];if let id=models.defaultID{result["defaultId"]=id};return result}
+    private func modelList()async->[String:Any]{
+        var states:[String:String]=[:]
+        for connection in models.connections{let id=connection["id"] as! String;states[id]=await credentialStatus(id,connection["credentialOrigin"] as! String)}
+        var result:[String:Any]=["connections":models.connections,"credentialStates":states,"capabilityReports":models.capabilityReports.filter{states[$0.key]=="set"}]
+        if let id=models.defaultID{result["defaultId"]=id}
+        return result
+    }
     private static func hashIfExists(_ url:URL)throws->String?{
         guard FileManager.default.fileExists(atPath:url.path) else{return nil};let file=try FileHandle(forReadingFrom:url);defer{try? file.close()};var hash=SHA256()
         while let chunk=try file.read(upToCount:1024*1024),!chunk.isEmpty{hash.update(data:chunk)};return hash.finalize().map{String(format:"%02x",$0)}.joined()

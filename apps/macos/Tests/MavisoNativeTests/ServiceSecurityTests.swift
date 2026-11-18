@@ -284,4 +284,90 @@ final class ServiceSecurityTests:XCTestCase {
         var bad=config;bad["apiKey"]="should-not-persist";XCTAssertThrowsError(try store.save(bad,setDefault:false))
         let disk=try String(contentsOf:modelFile,encoding:.utf8);XCTAssertFalse(disk.contains("should-not-persist"))
     }
+
+    @MainActor func testBoundCapabilityResultIsDurableAndCannotReturnAfterConnectionChanges() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-capabilities-"+UUID().uuidString,isDirectory:true)
+        let files=FileManager.default
+        defer{try? files.removeItem(at:root)}
+        let resources=root.appendingPathComponent("Resources"),profile=root.appendingPathComponent("Profile")
+        let node=resources.appendingPathComponent("Runtime/node/bin/node"),script=resources.appendingPathComponent("Worker/worker.cjs")
+        try files.createDirectory(at:node.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try files.createDirectory(at:script.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n".write(to:node,atomically:true,encoding:.utf8)
+        try files.setAttributes([.posixPermissions:0o755],ofItemAtPath:node.path)
+        try """
+        import sys,json,uuid,pathlib
+        jobs={}
+        pruning=pathlib.Path(__file__).with_name('prune-next-lookup')
+        def send(value): print(json.dumps(value),flush=True)
+        for line in sys.stdin:
+            request=json.loads(line);p=request['params'];method=request['method']
+            if method=='initialize': result={'recovery':[]}
+            elif method=='tasks.start':
+                assert p['kind']=='model.check' and p['credential']=='synthetic-local-value'
+                assert p['input']['connectionId']==p['connection']['id'] and p.get('documentRef') is None
+                job=str(uuid.uuid4()); report={'model':p['connection']['model'],'checkedAt':'2026-11-19T03:00:00.000Z'}
+                for k,v in zip(['authentication','text','image','structuredOutput'],['verified','verified','unsupported','failed']):
+                    report[k]={'status':v,'detail':'untrusted-result-sentinel'}
+                report['apiKey']='untrusted-result-sentinel'
+                jobs[job]={'jobId':job,'kind':'model.check','status':'succeeded','result':report}
+                send({'type':'job.updated','payload':jobs[job]})
+                result={'jobId':job,'kind':'model.check','status':'queued'}
+            elif method=='tasks.get':
+                if pruning.exists():
+                    pruning.unlink(); del jobs[p['jobId']]
+                    send({'id':request['id'],'error':{'code':'task_failed','message':'synthetic old job was pruned'}})
+                    continue
+                result=jobs[p['jobId']]
+            else: raise AssertionError(method)
+            send({'id':request['id'],'result':result})
+        """.write(to:script,atomically:true,encoding:.utf8)
+        let id="synthetic",origin="https://example.invalid",config:[String:Any]=["id":id,"name":"Test","provider":"openai-compatible","protocol":"openai","baseURL":origin+"/v1","model":"first","credentialOrigin":origin,"timeoutMs":1000,"maxOutputTokens":96]
+        try PublicModelStore(directory:profile).save(config,setDefault:true)
+        let backend=BlockingKeychainItemBackend(),vault=KeychainVault(service:"test.model-capabilities",backend:backend)
+        try await vault.set("synthetic-local-value",connectionID:id,origin:origin)
+        let host=try NativeHostServices(applicationRoot:profile,resourceRoot:resources,credentialStore:vault,credentialStorageDescription:"test store",credentialSaveAction:"test")
+        defer{host.worker.stop()}
+        var earlyTerminal=false
+        host.onEvent={type,record in if type=="job.updated" && record["status"] as? String=="succeeded"{earlyTerminal=true}}
+        func begin()async throws->String{
+            let value=try await host.handle("tasks.start",params:["kind":"model.check","input":["connectionId":id]]) as? [String:Any]
+            return try XCTUnwrap(value?["jobId"] as? String)
+        }
+        func finish(_ job:String)async throws{
+            _=try await host.handle("tasks.get",params:["jobId":job,"result":["model":"forged-renderer-result"]])
+        }
+        func persisted()throws->[String:Any]?{try PublicModelStore(directory:profile).capabilityReports[id]}
+        let first=try await begin()
+        XCTAssertTrue(earlyTerminal)
+        XCTAssertNil(try persisted(),"A job callback is not a stored report until the trusted terminal lookup")
+        try await finish(first)
+        let firstReport=try XCTUnwrap(persisted())
+        XCTAssertEqual(firstReport["model"] as? String,"first")
+        XCTAssertEqual(firstReport["checkedAt"] as? String,"2026-11-19T03:00:00.000Z")
+        XCTAssertEqual(firstReport["image"] as? [String:String],["status":"unsupported"])
+        let state=try await host.handle("models.list",params:[:]) as? [String:Any]
+        XCTAssertEqual((state?["capabilityReports"] as? [String:[String:Any]])?[id]?["model"] as? String,"first")
+        let contents=try String(contentsOf:profile.appendingPathComponent("models.json"),encoding:.utf8)
+        for sentinel in ["untrusted-result-sentinel","synthetic-local-value","forged-renderer-result"]{XCTAssertFalse(contents.contains(sentinel))}
+
+        var renamed=config;renamed["name"]="Renamed"
+        _=try await host.handle("models.save",params:["connection":renamed,"setDefault":true])
+        XCTAssertEqual(try persisted()?["model"] as? String,"first","The label does not change capability identity")
+        let pruned=try await begin()
+        try Data().write(to:script.deletingLastPathComponent().appendingPathComponent("prune-next-lookup"))
+        let old=try await begin()
+        XCTAssertNotEqual(old,pruned,"An explicit retry after an old JobManager record was evicted starts a new check")
+        var updated=renamed;updated["model"]="second"
+        _=try await host.handle("models.save",params:["connection":updated])
+        try await finish(old)
+        XCTAssertNil(try persisted(),"A terminal old job cannot revive a changed model's verification")
+        let current=try await begin()
+        try await finish(current)
+        XCTAssertEqual(try persisted()?["model"] as? String,"second")
+        _=try await host.handle("models.credential",params:["connectionId":id,"action":"delete"])
+        try await finish(current)
+        XCTAssertNil(try persisted(),"Removing the credential clears its public report")
+    }
+
 }

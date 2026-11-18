@@ -73,7 +73,11 @@ public final class KeychainVault:ModelCredentialStore {
 }
 
 public final class PublicModelStore {
+    private static let capabilityKeys=["authentication","text","image","structuredOutput"]
+    private static let capabilityStates:Set<String>=["unverified","verified","unsupported","failed"]
+    private static let bindingKeys:Set<String>=["provider","protocol","baseURL","credentialOrigin","model","timeoutMs","maxOutputTokens","temperature","thinking"]
     private let file:URL
+    private var storedCapabilities:[String:[String:Any]]=[:]
     public private(set) var connections:[[String:Any]]=[]
     public private(set) var defaultID:String?
     public init(directory:URL)throws{
@@ -82,18 +86,60 @@ public final class PublicModelStore {
             guard let data=try JSONSerialization.jsonObject(with:Data(contentsOf:file)) as? [String:Any],let list=data["connections"] as? [[String:Any]] else{throw HostError.invalid("模型配置文件损坏；原文件已保留")}
             connections=try list.map(ModelConfigurationPolicy.validate);defaultID=data["defaultId"] as? String
             if let id=defaultID,!connections.contains(where:{$0["id"] as? String==id}){defaultID=nil}
+            let raw=data["capabilityReports"] as? [String:[String:Any]] ?? [:]
+            for connection in connections{
+                let id=connection["id"] as! String
+                guard let entry=raw[id],let savedBinding=entry["binding"] as? [String:Any],
+                      Self.sameCapabilityBinding(savedBinding,connection),
+                      let report=Self.publicCapabilityReport(entry["report"],model:connection["model"] as! String) else{continue}
+                storedCapabilities[id]=["binding":Self.binding(connection),"report":report]
+            }
         }
     }
     public func connection(_ id:String)throws->[String:Any]{guard let c=connections.first(where:{$0["id"] as? String==id}) else{throw HostError.invalid("模型连接不存在")};return c}
-    public func save(_ input:[String:Any],setDefault:Bool)throws{
-        let value=try ModelConfigurationPolicy.validate(input),id=value["id"] as! String
-        var list=connections;list.removeAll{$0["id"] as? String==id};list.append(value)
-        let defaultID=setDefault || self.defaultID==nil ? id:self.defaultID
-        try persist(list,defaultID:defaultID);connections=list;self.defaultID=defaultID
+    private static func binding(_ connection:[String:Any])->[String:Any]{connection.filter{bindingKeys.contains($0.key)}}
+    static func sameCapabilityBinding(_ first:[String:Any],_ second:[String:Any])->Bool{
+        NSDictionary(dictionary:binding(first)).isEqual(to:binding(second))
     }
-    public func delete(_ id:String)throws{let list=connections.filter{$0["id"] as? String != id};let next=defaultID==id ? list.first?["id"] as? String:defaultID;try persist(list,defaultID:next);connections=list;defaultID=next}
-    private func persist(_ list:[[String:Any]],defaultID:String?)throws{
+    private static func publicCapabilityReport(_ value:Any?,model:String)->[String:Any]?{
+        guard let raw=value as? [String:Any],raw["model"] as? String==model,
+              let date=raw["checkedAt"] as? String,date.utf8.count==24 else{return nil}
+        let iso=ISO8601DateFormatter();iso.formatOptions=[.withInternetDateTime,.withFractionalSeconds]
+        guard let checked=iso.date(from:date),iso.string(from:checked)==date else{return nil}
+        var report:[String:Any]=["model":model,"checkedAt":date]
+        for key in capabilityKeys{
+            guard let item=raw[key] as? [String:Any],let status=item["status"] as? String,capabilityStates.contains(status) else{return nil}
+            report[key]=["status":status]
+        }
+        return report
+    }
+    var capabilityReports:[String:[String:Any]]{storedCapabilities.compactMapValues{$0["report"] as? [String:Any]}}
+    func recordCapabilityReport(_ value:Any?,for id:String)throws{
+        let configuration=try connection(id)
+        guard let report=Self.publicCapabilityReport(value,model:configuration["model"] as! String) else{throw HostError.invalid("模型能力检查回执格式无效")}
+        var next=storedCapabilities;next[id]=["binding":Self.binding(configuration),"report":report]
+        try persist(connections,defaultID:defaultID,reports:next);storedCapabilities=next
+    }
+    func invalidateCapabilityReport(for id:String)throws{
+        var next=storedCapabilities;guard next.removeValue(forKey:id) != nil else{return}
+        try persist(connections,defaultID:defaultID,reports:next);storedCapabilities=next
+    }
+    public func save(_ input:[String:Any],setDefault:Bool,credentialChanged:Bool=false)throws{
+        let value=try ModelConfigurationPolicy.validate(input),id=value["id"] as! String
+        var list=connections,reports=storedCapabilities
+        if let previous=try? connection(id),credentialChanged || !Self.sameCapabilityBinding(previous,value){reports.removeValue(forKey:id)}
+        list.removeAll{$0["id"] as? String==id};list.append(value)
+        let defaultID=setDefault || self.defaultID==nil ? id:self.defaultID
+        try persist(list,defaultID:defaultID,reports:reports);connections=list;self.defaultID=defaultID;storedCapabilities=reports
+    }
+    public func delete(_ id:String)throws{
+        let list=connections.filter{$0["id"] as? String != id},next=defaultID==id ? list.first?["id"] as? String:defaultID
+        var reports=storedCapabilities;reports.removeValue(forKey:id)
+        try persist(list,defaultID:next,reports:reports);connections=list;defaultID=next;storedCapabilities=reports
+    }
+    private func persist(_ list:[[String:Any]],defaultID:String?,reports:[String:[String:Any]])throws{
         var object:[String:Any]=["connections":list];if let defaultID{object["defaultId"]=defaultID}
+        if !reports.isEmpty{object["capabilityReports"]=reports}
         let data=try JSONSerialization.data(withJSONObject:object,options:[.prettyPrinted,.sortedKeys]),staging=file.deletingLastPathComponent().appendingPathComponent(".models-"+UUID().uuidString+".tmp")
         var committed=false;defer{if !committed{try? FileManager.default.removeItem(at:staging)}}
         try data.write(to:staging,options:.atomic)

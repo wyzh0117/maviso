@@ -1,13 +1,28 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { ModelConnection, ModelDescriptor } from '../../../packages/models/src/types.ts';
+import type { Capability, CapabilityReport, ModelConnection, ModelDescriptor } from '../../../packages/models/src/types.ts';
+import type { JobRecord } from '../../../packages/contracts/src/index.ts';
 import { request, messageOf } from './bridge.ts';
 import { validatedConnection, validatedDiscoveryDraft } from './interaction.ts';
 import { Empty, Field, Icon, IconButton } from './ui.tsx';
+
+const capabilityLabels = {
+  authentication: '连接与鉴权', text: '文字请求', image: '图片输入', structuredOutput: '结构化输出',
+} as const;
+const capabilityStatusLabels: Record<Capability['status'], string> = {
+  unverified: '未验证', verified: '已验证', unsupported: '不支持', failed: '验证失败',
+};
+type PublicCapabilities = Pick<CapabilityReport, 'model' | 'checkedAt'> & Record<keyof typeof capabilityLabels, Pick<Capability, 'status'>>;
+export interface CapabilityActions {
+  start: (connectionId: string) => void;
+  activeJob: (connectionId: string) => JobRecord | undefined;
+  cancel: (jobId: string) => Promise<void>;
+}
 
 export interface ModelsState {
   connections: ModelConnection[];
   defaultId?: string;
   credentialStates: Record<string, unknown>;
+  capabilityReports?: Record<string, PublicCapabilities>;
 }
 export const emptyModels: ModelsState = { connections: [], credentialStates: {} };
 interface ModelDiscoveryResult {
@@ -57,13 +72,14 @@ function safeCatalog(value: unknown): ModelDescriptor[] {
   return result;
 }
 
-export function ModelSetupCard({ models, connection, reload, report, compact = false, active = true, onSaved, onRemoved }: {
+export function ModelSetupCard({ models, connection, reload, report, compact = false, active = true, capabilities, onSaved, onRemoved }: {
   models: ModelsState;
   connection?: ModelConnection;
   reload: () => Promise<void>;
   report: (message: string) => void;
   compact?: boolean;
   active?: boolean;
+  capabilities?: CapabilityActions;
   onSaved?: (connection: ModelConnection) => void;
   onRemoved?: (connectionId: string) => void;
 }) {
@@ -228,6 +244,10 @@ export function ModelSetupCard({ models, connection, reload, report, compact = f
   const credential = connection ? models.credentialStates[connection.id] : undefined;
   const existingCredentialMatches = !!connection && connection.baseURL === draft.baseURL && connection.credentialOrigin === draft.credentialOrigin && credential === 'set';
   const credentialReady = credentialReadyForDraft || existingCredentialMatches;
+  const capabilityMatches = existingCredentialMatches && draft.model === connection?.model && draft.provider === connection?.provider &&
+    draft.protocol === connection?.protocol && !pendingCredential;
+  const capability = capabilityMatches && connection ? models.capabilityReports?.[connection.id] : undefined;
+  const capabilityJob = connection && capabilities?.activeJob(connection.id);
   const credentialText = pendingCredential ? 'API Key 已准备；保存模型后由原生安全存储保管' : credentialReadyForDraft ? 'API Key 已验证，可保存当前服务' : existingCredentialMatches ? credentialLabel(credential) : connection ? '此服务地址需要重新输入 API Key' : '尚未输入 API Key';
 
   if (collapsed && compact) return <section className="home-model-summary" data-testid="model-setup-collapsed">
@@ -248,6 +268,18 @@ export function ModelSetupCard({ models, connection, reload, report, compact = f
       {catalog.length > 0 && !manual && <Field label="模型 ID"><input aria-label="模型 ID" spellCheck={false} value={draft.model} readOnly placeholder="从上方搜索并选择模型"/></Field>}
       {draft.model && <Field label="配置名称"><input aria-label="配置名称" value={draft.name} readOnly/></Field>}
       <div className="model-setup-footer"><span className="muted">{draft.model ? '已选择模型' : connection ? `当前模型：${connection.model}` : '尚未保存连接'}</span><div className="button-row">{!connection && <button className="text-button" disabled={busy && !discoveryInFlightToken.current} onClick={() => clearTransientDraft(true, true)}>{busy ? activeDraftToken.current ? '取消目录查询并清除草稿' : '正在取消目录查询…' : '放弃此连接'}</button>}{connection && <button ref={deleteButton} type="button" className="text-button" aria-expanded={confirmingDelete} disabled={busy} onClick={() => setDeleteConnectionId(connection.id)}>删除连接</button>}<button className="button primary" disabled={busy || !draft.model.trim() || !credentialReady} onClick={save}>保存模型配置</button></div></div>
+      {connection && !compact && <section className="model-capabilities" aria-label="模型能力">
+        <h3>模型能力</h3>
+        <div aria-live="polite">
+          <p className="muted">{capability ? <>检查模型：{capability.model} <time dateTime={capability.checkedAt}>{new Date(capability.checkedAt).toLocaleString('zh-CN')}</time></> : `模型：${draft.model || '未选择'}`}</p>
+          <dl>{(Object.keys(capabilityLabels) as (keyof typeof capabilityLabels)[]).map(key => <div key={key}>
+            <dt>{capabilityLabels[key]}</dt><dd>{capabilityStatusLabels[capability?.[key]?.status ?? 'unverified']}</dd>
+          </div>)}</dl>
+        </div>
+        <p className="muted">验证会向已保存的服务地址发送简短的合成请求，可能附带一张测试图片。服务商可能计费。</p>
+        {capabilityJob ? <div className="button-row"><span role="status">正在验证…</span><button type="button" className="button" onClick={() => void capabilities?.cancel(capabilityJob.jobId)}>取消验证</button></div>
+          : <button type="button" className="button" disabled={!capabilities || !active || busy || !capabilityMatches} onClick={() => capabilities?.start(connection.id)}>验证模型能力</button>}
+      </section>}
       {confirmingDelete && <div className="confirm-inline" role="group" aria-labelledby={deletePromptId} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); cancelDelete(); } }}>
         <p id={deletePromptId}>删除「{connection.name}」？此连接已保存的 API Key 也会删除。</p>
         <button type="button" className="button" autoFocus onClick={cancelDelete}>取消</button>
@@ -262,7 +294,7 @@ export function ModelHomeSetup({ models, reload, report, active = true }: { mode
   return <ModelSetupCard key={connection?.id ?? 'home-new-model'} models={models} connection={connection} reload={reload} report={report} compact active={active}/>
 }
 
-export function ModelSettings({ models, reload, report, active = true }: { models: ModelsState; reload: () => Promise<void>; report: (message: string) => void; active?: boolean }) {
+export function ModelSettings({ models, reload, report, active = true, capabilities }: { models: ModelsState; reload: () => Promise<void>; report: (message: string) => void; active?: boolean; capabilities?: CapabilityActions }) {
   const [activeId, setActiveId] = useState<string | null | undefined>(models.defaultId ?? models.connections[0]?.id);
   const [newKey, setNewKey] = useState(0);
   useEffect(() => {
@@ -274,6 +306,6 @@ export function ModelSettings({ models, reload, report, active = true }: { model
   const selected = models.connections.find(item => item.id === activeId);
   return <div className="settings-page" data-testid="model-settings"><nav className="settings-nav"><span className="eyebrow">设置</span><div className="settings-nav-item"><Icon name="settings"/>模型配置</div></nav><main className="settings-main">
     <div className="settings-title"><div><span className="eyebrow">连接你的模型服务</span><h1>模型配置</h1><p>连接模型后，可用于资料理解、对话与生成。</p></div><button className="button" onClick={() => { setActiveId(null); setNewKey(key => key + 1); }}><Icon name="plus"/>添加连接</button></div>
-    <div className="settings-columns"><div className="connections-list">{models.connections.map(item => <button key={item.id} className={`connection-card ${activeId === item.id ? 'selected' : ''}`} onClick={() => setActiveId(item.id)}><div><Icon name="web"/><strong>{item.name}</strong>{models.defaultId === item.id && <span className="tag">默认</span>}</div><small>{item.model}</small><small>{credentialLabel(models.credentialStates[item.id])}</small></button>)}{!models.connections.length && <p className="muted">还没有模型配置。可以先导入并编辑本地文档。</p>}</div><div className="connection-editor"><ModelSetupCard key={selected?.id ?? `new-${newKey}`} models={models} connection={selected} reload={reload} report={report} active={active} onSaved={connection => setActiveId(connection.id)} onRemoved={() => setActiveId(undefined)}/></div></div>
+    <div className="settings-columns"><div className="connections-list">{models.connections.map(item => <button key={item.id} className={`connection-card ${activeId === item.id ? 'selected' : ''}`} onClick={() => setActiveId(item.id)}><div><Icon name="web"/><strong>{item.name}</strong>{models.defaultId === item.id && <span className="tag">默认</span>}</div><small>{item.model}</small><small>{credentialLabel(models.credentialStates[item.id])}</small></button>)}{!models.connections.length && <p className="muted">还没有模型配置。可以先导入并编辑本地文档。</p>}</div><div className="connection-editor"><ModelSetupCard key={selected?.id ?? `new-${newKey}`} models={models} connection={selected} reload={reload} report={report} active={active} capabilities={capabilities} onSaved={connection => setActiveId(connection.id)} onRemoved={() => setActiveId(undefined)}/></div></div>
   </main></div>;
 }
