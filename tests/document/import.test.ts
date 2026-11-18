@@ -26,6 +26,14 @@ test('external relationship is never fetched and becomes a visible source review
 test('cancelled import preserves source and cleans only its staging directory',async t=>{const out=await temp(t);await writeFile(path.join(out,'keep.txt'),'keep');const a=new AbortController();a.abort();await assert.rejects(importDocument(fixture('complex.docx'),out,{signal:a.signal}),/cancel|abort/i);assert.equal(await readFile(path.join(out,'keep.txt'),'utf8'),'keep');assert.deepEqual(await readdir(out),['keep.txt']);});
 test('fake DOC and malformed CFB reject with descriptive errors',async t=>{const out=await temp(t);const f=path.join(out,'fake.doc');await writeFile(f,'not word');await assert.rejects(importDocument(f,path.join(out,'result')),/binary|format|DOC/i);const c=Buffer.from(await readFile(fixture('complex.doc')));c.writeUInt32LE(0xfffffff0,48);await writeFile(f,c);await assert.rejects(importDocument(f,path.join(out,'result')),/CFB|compound|sector/i);});
 test('plain TXT and Markdown import work without a model or office process',async t=>{const out=await temp(t);for(const ext of ['txt','md','html']){const f=path.join(out,'source.'+ext);await writeFile(f,ext==='html'?'<h1>plain</h1><p>hello</p>':'# plain\n\nhello');const r=await importDocument(f,path.join(out,ext),{sofficePath:'/does/not/exist'});assert.match(serializeHTML(r.snapshot),/hello/);assert.equal(r.provenance.detectedFormat,ext);}});
+test('HTML import preserves an explicit body after omitted head tags',async t=>{
+ const root=await temp(t),source=path.join(root,'material.html');
+ await writeFile(source,'<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Maviso QA 交付样例</title><body><h1>核对表</h1><p>合成资料</p><table><tr><td>123.40</td></tr></table></body></html>');
+ const {snapshot}=await importDocument(source,path.join(root,'result'));
+ const blocks=snapshot.sections.flatMap(section=>section.blocks);
+ assert.deepEqual(blocks.map(block=>block.kind),['heading','paragraph','table']);
+ assert.match(blocks[2].html,/<td>123\.40<\/td>/);
+});
 test('HTML anchors stay inline without fetches or source promotion and disclose unavailable local links',async t=>{
  const out=await temp(t),f=path.join(out,'linked.html');
  await writeFile(f,'<p>Before <a href="https://example.com/article">external</a> between <a href="related.html">local</a> after</p>');
