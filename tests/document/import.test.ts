@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {mkdtemp,readFile,writeFile,rm,readdir,stat,cp} from 'node:fs/promises';import path from 'node:path';import os from 'node:os';import {createHash} from 'node:crypto';import AdmZip from 'adm-zip';
-import {importDocument,serializeHTML,parseHTML} from '../../packages/document/src/index.ts';
+import {importDocument,serializeHTML,serializeMarkdown,parseHTML} from '../../packages/document/src/index.ts';
 import {assertDocument} from '../../packages/contracts/src/index.ts';
 const fixture=(n:string)=>path.resolve('tests/fixtures/documents',n);const hash=(b:Buffer)=>createHash('sha256').update(b).digest('hex');
 async function temp(t:any){const p=await mkdtemp(path.join(os.tmpdir(),'maviso-doc-test-'));t.after(()=>rm(p,{recursive:true,force:true}));return p;}
@@ -66,6 +66,55 @@ test('HTML anchors stay inline without fetches or source promotion and disclose 
  assert.equal(block.sourceId,undefined);assert.equal(r.issues.length,1);assert.equal(r.issues[0].code,'local_link_not_copied');assert.equal(r.issues[0].blockId,block.id);
  assert.match(block.html,/Before <a href="https:\/\/example\.com\/article">external<\/a> between <a href="related\.html">local<\/a> after/);
  assert.match(serializeHTML(r.snapshot),/Before <a href="https:\/\/example\.com\/article">external<\/a> between <a href="related\.html">local<\/a> after/);
+});
+test('relocated HTML and Markdown reopen shared media, without making exported figures editable captions',async t=>{
+ const source=await temp(t),moved=await temp(t),output=await temp(t);
+ const image=await readFile(path.resolve('tests/fixtures/generation/poster.png'));
+ const sourceBytes=Buffer.from('Preserved source file.');
+ const doc=parseHTML('<p>Editable body</p>');
+ const sourceID='image-source',mediaID='shared-image';
+ doc.originals.push({relativePath:'source.txt',format:'txt',sha256:hash(sourceBytes)});
+ doc.sources.push({id:sourceID,title:'Picture origin',relativePath:'source.txt',capturedAt:'2026-11-18T00:00:00Z'});
+ doc.media.push({id:mediaID,kind:'image',title:'Poster',relativePath:'poster.png',sourceId:sourceID,state:'unverified'});
+ const caption='<p>Authored caption</p><figure><figcaption>Authored figure</figcaption></figure>';
+ doc.sections[0].blocks.push({id:'with-caption',kind:'image',html:caption,mediaId:mediaID,sourceId:sourceID});
+ doc.sections.push({id:'second',title:'Second section',blocks:[{id:'without-caption',kind:'image',html:'',mediaId:mediaID}]});
+ await writeFile(path.join(source,'poster.png'),image);
+ await writeFile(path.join(source,'source.txt'),sourceBytes);
+ for(const [ext,serialize] of [['html',serializeHTML],['md',serializeMarkdown]] as const){
+  const filename='document.'+ext;
+  await writeFile(path.join(source,filename),serialize(doc));
+  await cp(source,moved,{recursive:true});
+  const input=path.join(moved,filename),dest=path.join(output,ext);
+  await assert.rejects(importDocument(input,dest),{code:'resource_grant_required'});
+  const {snapshot}=await importDocument(input,dest,{resourceRoot:moved});
+  assert.equal(snapshot.media.length,1);
+  const asset=snapshot.media[0],first=snapshot.sections[0].blocks[1],second=snapshot.sections[1].blocks[0];
+  assert.equal(first.mediaId,asset.id);
+  assert.equal(second.mediaId,asset.id);
+  assert.equal(first.sourceId,snapshot.sources.find(s=>s.title==='Picture origin')?.id);
+  assert.equal(first.html,caption);
+  assert.equal(second.html,'');
+  assert.deepEqual(await readFile(path.join(dest,asset.relativePath!)),image);
+  const original=snapshot.originals.find(o=>o.format==='txt')!;
+  assert.deepEqual(await readFile(path.join(dest,original.relativePath)),sourceBytes);
+  const exported=serializeHTML(snapshot);
+  assert.equal((exported.match(/data-media-rendered=/g)??[]).length,2);
+  assert.equal((exported.match(/<img /g)??[]).length,2);
+  assert.equal(parseHTML(exported).sections[0].blocks[1].html,caption);
+ }
+ const olderCopy=parseHTML(serializeHTML(doc).replace(/<footer\b[\s\S]*?<\/footer>/,''));
+ assert.equal(olderCopy.sections[0].blocks[1].mediaId,undefined);
+ assert.match(olderCopy.sections[0].blocks[1].html,/<img src="poster\.png"/);
+ const edited=serializeHTML(doc)
+  .replace('Poster — 图像尚未验证 <a href="poster.png">','Edited figure caption <a href="poster.png">')
+  .replace(/(<figure\b(?=[^>]*data-media-rendered="shared-image")(?=[^>]*data-media-id="shared-image")[^>]*>)[\s\S]*?<\/figure>/,
+   '$1<figcaption>Edited figure without links</figcaption></figure>');
+ const editedDoc=parseHTML(edited);
+ assert.match(editedDoc.sections[0].blocks[1].html,/Edited figure caption <a href="poster\.png">/);
+ assert.match(editedDoc.sections[1].blocks[0].html,/Edited figure without links/);
+ assert.match(serializeHTML(editedDoc),/Edited figure caption <a href="poster\.png">/);
+ assert.match(serializeMarkdown(editedDoc),/Edited figure without links/);
 });
 test('Word external hyperlink stays at its original inline position without source promotion or warning',async t=>{
  const out=await temp(t),z=new AdmZip(await readFile(fixture('complex.docx')));

@@ -48,14 +48,14 @@ export function parseHTML(html:string,title?:string):DocumentSnapshot {
   .filter(node=>node.nodeType===3||(node.nodeType===1&&!documentMetadata.has((node as Element).localName)))
   .map(node=>node.toString()).join('');
  const sanitized=sanitizeContentHTML(content);const clean=new DOMParser().parseFromString(`<html><body>${sanitized}</body></html>`,'text/html');
- let section=result.sections[0];const pendingSources:Array<{block:ContentBlock;oldId:string}>=[];const pendingMedia:Array<{block:ContentBlock;oldId:string}>=[];
+ let section=result.sections[0];const pendingSources:Array<{block:ContentBlock;oldId:string}>=[];const pendingMedia:Array<{block:ContentBlock;oldId:string;element:Element}>=[];
  const add=(element:any)=>{const tag=element.nodeType===1?element.localName?.toLowerCase():undefined;if(!tag){const text=element.textContent?.trim();if(text)section.blocks.push({id:id(),kind:'paragraph',html:`<p>${escapeHTML(text)}</p>`});return;}
   if(tag==='section'&&element.getAttribute('data-maviso-section')!==null){const heading=element.querySelector(':scope > h2');section={id:id(),title:heading?.textContent||'正文',blocks:[]};if(result.sections.length===1&&!result.sections[0].blocks.length)result.sections=[];result.sections.push(section);for(const c of Array.from(element.childNodes))if(c!==heading)add(c);return;}
   if(['article','main','body'].includes(tag)){for(const c of Array.from(element.childNodes))add(c);return;}
   if(tag==='h1'&&element===clean.body.firstElementChild&&clean.querySelector('section[data-maviso-section]'))return;
   if((tag==='header'&&element.getAttribute('data-maviso-title')!==null)||(tag==='footer'&&(element.getAttribute('data-maviso-metadata')!==null||element.querySelector('h2')?.textContent==='来源与原文件')))return;
   const block:ContentBlock={id:id(),kind:kindFor(tag),html:sanitizeContentHTML(element.outerHTML)};
-  if(element.getAttribute('data-review'))block.review=element.getAttribute('data-review');if(element.getAttribute('data-source-id'))pendingSources.push({block,oldId:element.getAttribute('data-source-id')});if(element.getAttribute('data-media-id'))pendingMedia.push({block,oldId:element.getAttribute('data-media-id')});section.blocks.push(block);
+  if(element.getAttribute('data-review'))block.review=element.getAttribute('data-review');if(element.getAttribute('data-source-id'))pendingSources.push({block,oldId:element.getAttribute('data-source-id')});if(element.getAttribute('data-media-id'))pendingMedia.push({block,oldId:element.getAttribute('data-media-id'),element});section.blocks.push(block);
  };
  for(const el of Array.from(clean.body.childNodes))add(el);
  // Core source/original links remain standard HTML even when auxiliary metadata is removed.
@@ -79,7 +79,7 @@ export function parseHTML(html:string,title?:string):DocumentSnapshot {
  }
  for(const pending of pendingSources){const sourceId=byOldId.get(pending.oldId);if(sourceId)pending.block.sourceId=sourceId;}
  for(const item of Array.from(clean.querySelectorAll('footer[data-maviso-metadata] li[data-review-code]')) as any[]){const severity=item.getAttribute('data-review-severity');const originalPath=item.querySelector('a')?.getAttribute('href');const locator=item.getAttribute('data-source-locator');result.issues.push({code:item.getAttribute('data-review-code')||'review',severity:['info','review','error'].includes(severity)?severity:'review',message:item.querySelector('[data-review-message]')?.textContent||item.textContent||'',...(originalPath&&safeRelative(originalPath)?{originalPath}:{}),...(locator?{sourceLocator:locator}:{})});}
- const mediaIds=new Map<string,string>();
+ const exportedMedia=new Map<string,{media:MediaAsset;savedState:MediaAsset['state']|undefined}>();
  for(const entry of Array.from(clean.querySelectorAll('footer [data-media-record]')) as any[]){
   const kind=entry.getAttribute('data-media-kind');if(!['image','video','audio','web'].includes(kind))continue;
   const savedState=entry.getAttribute('data-media-state');const state=['link_only','failed','cancelled','unverified'].includes(savedState)?savedState:'unverified';
@@ -88,7 +88,8 @@ export function parseHTML(html:string,title?:string):DocumentSnapshot {
   const error=entry.querySelector('[data-media-error]')?.textContent;if(error)media.error=error;
   const duration=Number(entry.getAttribute('data-media-duration'));if(Number.isFinite(duration)&&duration>0)media.duration=duration;
   const sourceId=byOldId.get(entry.getAttribute('data-source-id'));if(sourceId)media.sourceId=sourceId;
-  result.media.push(media);const old=entry.getAttribute('data-media-id');if(old)mediaIds.set(old,media.id);
+  result.media.push(media);const old=entry.getAttribute('data-media-id');
+  if(old)exportedMedia.set(old,{media,savedState:(['link_only','resolving','downloading','verifying','verified','unverified','failed','cancelled'] as const).find(known=>known===savedState)});
  }
  // If a user removes private data-* attributes while editing/exporting, a clearly labelled
  // media-library footer is still structured context, not ordinary document hyperlinks. Keep
@@ -109,25 +110,45 @@ export function parseHTML(html:string,title?:string):DocumentSnapshot {
   }
  }
  for(const el of Array.from(clean.querySelectorAll('img[src],video[src],audio[src]')) as any[]){const path=el.getAttribute('src');if(safeRelative(path)&&!result.media.some(x=>x.relativePath===path||x.posterPath===path)){const sourceId=byOldId.get(el.closest('[data-source-id]')?.getAttribute('data-source-id'));result.media.push({id:id(),kind:el.localName==='img'?'image':el.localName,title:el.getAttribute('alt')||path,relativePath:path,state:'unverified',...(sourceId?{sourceId}:{})});}}
- for(const pending of pendingMedia){const mediaId=mediaIds.get(pending.oldId);if(mediaId){pending.block.mediaId=mediaId;const media=result.media.find(m=>m.id===mediaId)!;pending.block.kind=media.kind==='web'?'object':media.kind;pending.block.sourceId??=media.sourceId;}}
+ for(const {block,oldId,element} of pendingMedia){
+  const record=exportedMedia.get(oldId);if(!record)continue;
+  const {media,savedState}=record;
+  block.mediaId=media.id;block.kind=media.kind==='web'?'object':media.kind;block.sourceId??=media.sourceId;
+  // A portable figure is regenerated from the linked media, outside its editable caption.
+  const projection=[element,...element.children].find(child=>child.localName==='figure'&&child.getAttribute('data-media-rendered')===oldId);
+  if(!projection||!savedState)continue;
+  const attributes=['data-media-id','data-source-id','data-review'];
+  const candidate=projection.cloneNode(true) as Element;
+  if(projection===element)for(const attr of attributes)candidate.removeAttribute(attr);
+  const authored=sanitizeContentHTML(candidate.outerHTML);
+  const savedMedia={...media,id:oldId,state:savedState};
+  // A saved state does not carry the original decode evidence for a verified player.
+  const generated=authored===sanitizeContentHTML(mediaFigure(savedMedia))||
+   (savedState==='verified'&&authored===sanitizeContentHTML(mediaFigure(savedMedia,true)));
+  if(!generated)continue;
+  if(projection===element){block.html='';continue;}
+  projection.remove();
+  const wrapper=element.localName==='div'&&onlyAttributes(element,attributes);
+  block.html=sanitizeContentHTML(wrapper?element.innerHTML:element.outerHTML);
+ }
  assertDocument(result);return result;
 }
 function mediaPlayable(media:MediaAsset):boolean {return media.state==='verified'&&media.verification?.decoded===true&&media.verification.fragmentsComplete!==false;}
-function mediaStatus(media:MediaAsset):string {if(media.kind==='image')return media.state==='verified'?'图像已验证（重新打开后需重验）':'图像尚未验证';if(media.kind==='web')return '在线来源链接';return mediaPlayable(media)?'本地媒体已验证（重新打开后需重验）':`${media.state}：尚未验证或未完成，不代表完整媒体`;}
-function mediaFigure(media:MediaAsset):string {
+function mediaStatus(media:MediaAsset,playable=mediaPlayable(media)):string {if(media.kind==='image')return media.state==='verified'?'图像已验证（重新打开后需重验）':'图像尚未验证';if(media.kind==='web')return '在线来源链接';return playable?'本地媒体已验证（重新打开后需重验）':`${media.state}：尚未验证或未完成，不代表完整媒体`;}
+function mediaFigure(media:MediaAsset,playable=mediaPlayable(media)):string {
  const local=media.relativePath&&safeRelative(media.relativePath)?media.relativePath:undefined,poster=media.posterPath&&safeRelative(media.posterPath)?media.posterPath:undefined;
  let visual='';if(media.kind==='image'&&local)visual=`<img src="${escapeHTML(local)}" alt="${escapeHTML(media.title)}">`;
- else if((media.kind==='video'||media.kind==='audio')&&local&&mediaPlayable(media))visual=`<${media.kind} controls src="${escapeHTML(local)}"${media.kind==='video'&&poster?` poster="${escapeHTML(poster)}"`:''}></${media.kind}>`;
+ else if((media.kind==='video'||media.kind==='audio')&&local&&playable)visual=`<${media.kind} controls src="${escapeHTML(local)}"${media.kind==='video'&&poster?` poster="${escapeHTML(poster)}"`:''}></${media.kind}>`;
  else if(poster)visual=`<img src="${escapeHTML(poster)}" alt="${escapeHTML(media.title)}（封面）">`;
  const online=media.url&&/^https?:\/\//i.test(media.url)&&safeHref(media.url)?` <a href="${escapeHTML(media.url)}">在线来源</a>`:'';
- const localLink=local?` <a href="${escapeHTML(local)}">本地资源${media.kind!=='image'&&!mediaPlayable(media)?'（待核验）':''}</a>`:'';
- return `<figure data-media-rendered="${escapeHTML(media.id)}">${visual}<figcaption>${escapeHTML(media.title)} — ${escapeHTML(mediaStatus(media))}${localLink}${online}</figcaption></figure>`;
+ const localLink=local?` <a href="${escapeHTML(local)}">本地资源${media.kind!=='image'&&!playable?'（待核验）':''}</a>`:'';
+ return `<figure data-media-rendered="${escapeHTML(media.id)}">${visual}<figcaption>${escapeHTML(media.title)} — ${escapeHTML(mediaStatus(media,playable))}${localLink}${online}</figcaption></figure>`;
 }
 function serializeBlock(block:ContentBlock,snapshot:DocumentSnapshot):string {
  const doc=new DOMParser().parseFromString(`<html><body>${sanitizeContentHTML(block.html)}</body></html>`,'text/html');
  const media=block.mediaId?snapshot.media.find(m=>m.id===block.mediaId):undefined;
  if(media){
-  const rendered=doc.querySelector('[data-media-rendered]');
+  const rendered=(Array.from(doc.querySelectorAll('figure[data-media-rendered]')) as Element[]).find(node=>node.getAttribute('data-media-rendered')===media.id);
   const represented=Array.from(doc.querySelectorAll('img,video,audio,source')).some((node:any)=>[media.relativePath,media.url,media.posterPath].filter(Boolean).includes(node.getAttribute('src')));
   const unsafePlayer=!mediaPlayable(media)&&['video','audio'].includes(media.kind)?Array.from(doc.querySelectorAll('video,audio')).find((node:any)=>node.getAttribute('src')===media.relativePath):undefined;
   if(rendered||unsafePlayer){const holder=doc.createElement('div',undefined);holder.innerHTML=mediaFigure(media);(rendered||unsafePlayer as any).replaceWith(holder.firstElementChild!);}

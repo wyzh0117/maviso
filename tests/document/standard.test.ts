@@ -58,6 +58,19 @@ test('HTML roundtrip only restores media from the media library list',()=>{
  }
 });
 test('adopted media IDs reconnect on reopen without duplicated materialized media',()=>{let d=parseHTML('<p>intro</p>');d.media=[{id:'img',kind:'image',title:'Picked',relativePath:'assets/picked.png',state:'unverified'}];d.sections[0].blocks.push({id:'picked-block',kind:'image',html:'<p>Picked</p>',mediaId:'img'});for(let i=0;i<3;i++)d=parseHTML(serializeHTML(d));const b=d.sections[0].blocks.find(b=>b.mediaId)!;assert.ok(b);assert.equal(b.mediaId,d.media[0].id);assert.equal((serializeHTML(d).match(/<img/g)||[]).length,1);assert.equal(d.sections[0].blocks.length,2);});
+test('saved verified media reopens without carrying either player or fallback into the caption',()=>{
+ const doc=parseHTML('<p>Intro</p>');
+ doc.media.push({id:'clip',kind:'video',title:'Clip',relativePath:'assets/clip.mp4',state:'verified'});
+ doc.sections[0].blocks.push({id:'clip-block',kind:'video',mediaId:'clip',html:'<p>Caption</p>'});
+ for(const decoded of [false,true]){
+  doc.media[0].verification={checkedAt:'2026-11-18',toolVersions:{ffmpeg:'test'},sha256:'a',decoded,reasons:[]};
+  const html=serializeHTML(doc);
+  assert.equal(html.includes('<video '),decoded);
+  const reopened=parseHTML(html);
+  assert.equal(reopened.media[0].state,'unverified');
+  assert.equal(reopened.sections[0].blocks[1].html,'<p>Caption</p>');
+ }
+});
 test('quoted excerpts and before/after context survive as readable ordinary HTML, including sources without URLs',()=>{let d=parseHTML('<blockquote>Quoted text</blockquote>');d.sources=[{id:'quoted',title:'Page quote',url:'https://example.com/page',capturedAt:'2026-10-27',excerpt:'A <quoted> line\nsecond line',contextBefore:'Before & context',contextAfter:'After context',locator:'paragraph 4'},{id:'offline',title:'Offline quote',capturedAt:'2026-10-27',excerpt:'No URL excerpt'}];d.sections[0].blocks[0].sourceId='quoted';for(let i=0;i<2;i++)d=parseMarkdown(serializeMarkdown(d));assert.equal(d.sources.length,2);assert.equal(d.sources[0].excerpt,'A <quoted> line\nsecond line');assert.equal(d.sources[0].contextBefore,'Before & context');assert.equal(d.sources[0].contextAfter,'After context');assert.equal(d.sources[1].excerpt,'No URL excerpt');const plain=serializeHTML(d).replace(/ data-[\w-]+="[^"]*"/g,'');assert.match(plain,/A &lt;quoted&gt; line/);assert.match(plain,/Before &amp; context/);assert.doesNotMatch(plain,/application\/json/);});
 test('source records preserve cached local path plus original URL and distinct quotes from one page',()=>{let d=parseHTML('<p>Body</p>');d.sources=[{id:'one',title:'First quote',relativePath:'sources/page.html',url:'https://example.com/page',capturedAt:'2026-10-27',excerpt:'First excerpt'},{id:'two',title:'Second quote',url:'https://example.com/page',capturedAt:'2026-10-27',excerpt:'Second excerpt'}];d=parseHTML(serializeHTML(d));assert.equal(d.sources.length,2);assert.equal(d.sources[0].relativePath,'sources/page.html');assert.equal(d.sources[0].url,'https://example.com/page');assert.equal(d.sources[1].excerpt,'Second excerpt');});
 test('editable HTML cannot resurrect verified video and metadata removal keeps library links outside body',()=>{let d=parseHTML('<p>Body only</p>');d.media=[{id:'video',kind:'video',title:'Saved video',relativePath:'assets/full.mp4',url:'https://example.com/v',state:'verified',verification:{checkedAt:'2026-10-27',toolVersions:{ffmpeg:'test'},sha256:'a',decoded:true,fragmentsComplete:true,reasons:[]}}];const html=serializeHTML(d);const reopened=parseHTML(html);assert.equal(reopened.media[0].state,'unverified');assert.equal(reopened.media[0].verification,undefined);const stripped=parseHTML(html.replace(/ data-[\w-]+="[^"]*"/g,''));assert.ok(stripped.sections.flatMap(s=>s.blocks).every(b=>!b.html.includes('Saved video')));assert.match(serializeHTML(stripped),/assets\/full.mp4/);});

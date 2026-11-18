@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp,readdir,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {safeJobError} from '../../workers/tasks/src/jobs.ts';
+import {WorkerService} from '../../workers/tasks/src/service.ts';
 import {validatePlan} from '../../packages/generation/src/planning.ts';
 import {samplePlan,sampleRequest} from '../fixtures/generation/sample.ts';
 
@@ -35,4 +39,33 @@ test('invalid generation plans produce a readable error without leaking plan det
  assert.match(safe.message,/页面规划不符合要求/);
  assert.match(safe.message,/未生成成品/);
  assert.doesNotMatch(safe.message,/private|response\.json|SECRET_SENTINEL/i);
+});
+
+test('Worker returns an actionable page conflict without publishing partial output',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'maviso-worker-overflow-'));
+ const service=new WorkerService();
+ t.after(async()=>{await service.shutdown();await rm(root,{recursive:true,force:true});});
+ await service.handle('initialize',{dataRoot:root,tools:{sofficePath:'unused',ffmpegPath:'unused',ffprobePath:'unused'}});
+ const document=await service.handle('document.new',{}) as {documentRef:string;snapshot:{id:string}};
+ const request=sampleRequest();
+ request.snapshot.id=document.snapshot.id;
+ request.snapshot.sections[0].blocks[0].html='<p>'+'必须保留数值 123.40。'.repeat(500)+'</p>';
+ request.brief.targetPages=1;
+ const plan=samplePlan();
+ plan.pages=[{...plan.pages[0],blockIds:request.brief.requiredBlockIds}];
+ const job=await service.handle('tasks.start',{kind:'generate',documentRef:document.documentRef,input:{...request,plan}}) as {jobId:string};
+ await assert.rejects(service.jobs.wait(job.jobId),{code:'content_overflow'});
+ const failure=service.jobs.get(job.jobId);
+ assert.equal(failure.status,'failed');
+ assert.equal(failure.result,undefined);
+ assert.match(failure.error!.message,/增加页数或调整页面规划/);
+ const location=await service.handle('document.root',{documentRef:document.documentRef}) as {root:string};
+ assert.deepEqual(await readdir(join(location.root,'outputs')),[]);
+
+ for(const [code,action] of [['title_overflow',/缩短标题/],['source_overflow',/减少单页的来源数量/]] as const){
+  const error=safeJobError(Object.assign(new Error('raw layout detail /private/input'),{code}));
+  assert.equal(error.code,code);
+  assert.match(error.message,action);
+  assert.doesNotMatch(error.message,/raw layout|private\/input/);
+ }
 });
