@@ -37,6 +37,9 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         guard let selection, let url=webView.url, BridgePolicy.permitsBrowserURL(url), selection["navigationGeneration"] as? Int == generation,
               let captured=selection["url"] as? String, let capturedURL=URL(string:captured),
               SelectionSourcePolicy.permits(capturedURL:capturedURL,currentURL:url,frameURL:capturedURL,isLoading:webView.isLoading) else { throw HostError.denied("请先选中网页正文，再停留在选中文字上") }
+        return publishQuote(selection)
+    }
+    private func publishQuote(_ selection:[String:Any])->[String:Any] {
         var result=selection; result.removeValue(forKey:"navigationGeneration")
         // URL is always native WKWebView state, never a URL submitted by webpage JS.
         result["capturedAt"]=ISO8601DateFormatter().string(from:Date())
@@ -48,11 +51,12 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
               SelectionSourcePolicy.permits(capturedURL:url,currentURL:url,frameURL:message.frameInfo.request.url,isLoading:webView.isLoading),
               let payload=message.body as? [String:Any], let type=payload["type"] as? String else { return }
         if type == "clear" { selection=nil; onSelection?(nil); return }
-        if type == "quote" { _=try? quoteSelection(); return }
-        guard type == "selection", let text=payload["text"] as? String, !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,text.count <= 32_000,
+        guard type == "selection" || (type == "keyboard-quote" && !webView.isHidden),
+              let text=payload["text"] as? String, !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,text.count <= 32_000,
               let rects=payload["rects"] as? [[String:Double]], !rects.isEmpty, rects.count <= 200,
               rects.allSatisfy({r in ["x","y","width","height"].allSatisfy({r[$0]?.isFinite == true}) && (r["width"] ?? 0)>0 && (r["height"] ?? 0)>0}) else {return}
         let safe:[String:Any]=["text":text,"rects":rects,"title":String((payload["title"] as? String ?? "网页").prefix(512)),"url":url.absoluteString,"navigationGeneration":generation]
+        if type == "keyboard-quote" { _=publishQuote(safe); return }
         selection=safe;onSelection?(safe)
     }
     public func webView(_ webView:WKWebView,decidePolicyFor navigationAction:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void) {

@@ -2,7 +2,7 @@
   'use strict';
   // Executed only in WKContentWorld("MavisoSelection"). No page-world host bridge.
   const send = value => window.webkit.messageHandlers.selectionCapture.postMessage(value);
-  let armed = false, escaped = false, lastText = '';
+  let armed = false, escaped = false, shortcutStale = false, lastText = '';
   const clear = () => { lastText=''; send({type:'clear'}); };
   const sensitive = () => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') || document.activeElement?.isContentEditable;
   const snapshot = () => {
@@ -18,9 +18,9 @@
     }
     return rects.length ? {type:'selection',text,rects:rects.slice(0,200),title:document.title.slice(0,512)} : null;
   };
-  document.addEventListener('mousedown',e=>{if(e.isTrusted){armed=false;escaped=false;clear();}},true);
+  document.addEventListener('mousedown',e=>{if(e.isTrusted){armed=false;escaped=false;shortcutStale=false;clear();}},true);
   document.addEventListener('mouseup',e=>{if(e.isTrusted){armed=true;}},true);
-  document.addEventListener('selectionchange',()=>{escaped=false;clear();},true);
+  document.addEventListener('selectionchange',()=>{escaped=false;shortcutStale=false;clear();},true);
   document.addEventListener('mousemove',e=>{
     if(!e.isTrusted || e.buttons!==0 || !armed) return;
     const s=snapshot();
@@ -29,10 +29,14 @@
     }
     // Native quote control owns the short transition from selected text to button.
   },true);
-  document.addEventListener('scroll',clear,true);
+  document.addEventListener('scroll',()=>{shortcutStale=true;clear();},true);
   document.addEventListener('keydown',e=>{
     if(!e.isTrusted)return;
     if(e.key==='Escape'){escaped=true;armed=false;clear();}
-    if(e.key==='q' && e.altKey && e.metaKey){const s=snapshot();if(s){send(s);send({type:'quote'});}}
+    // Option can change the character to œ; retain the logical key for other layouts.
+    if((e.code==='KeyQ' || e.key==='q') && e.altKey && e.metaKey && !e.ctrlKey && !e.shiftKey && !e.repeat && !e.isComposing && !shortcutStale){
+      const selected=snapshot();
+      if(selected){e.preventDefault();send({...selected,type:'keyboard-quote'});}
+    }
   },true);
 })();
