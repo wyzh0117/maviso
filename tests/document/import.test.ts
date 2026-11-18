@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {mkdtemp,readFile,writeFile,rm,readdir,stat,cp} from 'node:fs/promises';import path from 'node:path';import os from 'node:os';import {createHash} from 'node:crypto';import AdmZip from 'adm-zip';
-import {importDocument,serializeHTML,serializeMarkdown,parseHTML} from '../../packages/document/src/index.ts';
+import {importDocument,serializeHTML,serializeMarkdown,parseHTML,parseMarkdown} from '../../packages/document/src/index.ts';
 import {assertDocument} from '../../packages/contracts/src/index.ts';
 const fixture=(n:string)=>path.resolve('tests/fixtures/documents',n);const hash=(b:Buffer)=>createHash('sha256').update(b).digest('hex');
 async function temp(t:any){const p=await mkdtemp(path.join(os.tmpdir(),'maviso-doc-test-'));t.after(()=>rm(p,{recursive:true,force:true}));return p;}
@@ -26,6 +26,57 @@ test('external relationship is never fetched and becomes a visible source review
 test('cancelled import preserves source and cleans only its staging directory',async t=>{const out=await temp(t);await writeFile(path.join(out,'keep.txt'),'keep');const a=new AbortController();a.abort();await assert.rejects(importDocument(fixture('complex.docx'),out,{signal:a.signal}),/cancel|abort/i);assert.equal(await readFile(path.join(out,'keep.txt'),'utf8'),'keep');assert.deepEqual(await readdir(out),['keep.txt']);});
 test('fake DOC and malformed CFB reject with descriptive errors',async t=>{const out=await temp(t);const f=path.join(out,'fake.doc');await writeFile(f,'not word');await assert.rejects(importDocument(f,path.join(out,'result')),/binary|format|DOC/i);const c=Buffer.from(await readFile(fixture('complex.doc')));c.writeUInt32LE(0xfffffff0,48);await writeFile(f,c);await assert.rejects(importDocument(f,path.join(out,'result')),/CFB|compound|sector/i);});
 test('plain TXT and Markdown import work without a model or office process',async t=>{const out=await temp(t);for(const ext of ['txt','md','html']){const f=path.join(out,'source.'+ext);await writeFile(f,ext==='html'?'<h1>plain</h1><p>hello</p>':'# plain\n\nhello');const r=await importDocument(f,path.join(out,ext),{sofficePath:'/does/not/exist'});assert.match(serializeHTML(r.snapshot),/hello/);assert.equal(r.provenance.detectedFormat,ext);}});
+for(const [extension,serialize] of [['html',serializeHTML],['md',serializeMarkdown]] as const){
+ test(`saved standard ${extension} reopens its own title when filename differs`,async t=>{
+  const root=await temp(t),file=path.join(root,'Disk label.'+extension);
+  const saved=parseHTML('<h1>Body heading stays</h1><p>Body paragraph</p>','BUILD9-NARROW-NATIVE & 要点');
+  await writeFile(file,serialize(saved));
+  const {snapshot}=await importDocument(file,path.join(root,'reopened'));
+  assert.equal(snapshot.title,saved.title);
+  assert.deepEqual(snapshot.sections[0].blocks.map(block=>block.html),saved.sections[0].blocks.map(block=>block.html));
+ });
+}
+test('plain HTML and Markdown keep the file-based import title and body heading',async t=>{
+ const root=await temp(t);
+ for(const [extension,text] of [['html','<title>External page name</title><h1>Body heading</h1><p>Body paragraph</p>'],['md','# Body heading\n\nBody paragraph']] as const){
+  const file=path.join(root,'Disk label.'+extension);
+  await writeFile(file,text);
+  const {snapshot}=await importDocument(file,path.join(root,extension));
+  assert.equal(snapshot.title,'Disk label');
+  assert.match(snapshot.sections[0].blocks[0].html,/Body heading/);
+ }
+});
+test('unspecified titles and nonstandard wrapper shapes keep their existing fallback',async()=>{
+ assert.equal(parseHTML('<header data-maviso-title="true"><h1></h1></header><article><section data-maviso-section="title-test"><h2>正文</h2></section></article>','Disk label').title,'Disk label');
+ assert.equal(parseHTML('<header data-maviso-title="true"><h1>External page name</h1></header><article><h1>Body heading</h1></article>','Disk label').title,'Disk label');
+});
+test('standard Markdown restores literal title punctuation and escaped entities',async t=>{
+ const root=await temp(t);
+ const punctuation=String.fromCharCode(92,96,42,95,91,93);
+ const titles=['Status #','Notes ~~draft~~','Escaped '+punctuation+' < > & " \' &amp; &#39;'];
+ for(const title of titles){
+  const snapshot=parseHTML('<h1>Body heading</h1><p>Body paragraph</p>',title);
+  const text=serializeMarkdown(snapshot),file=path.join(root,'Disk label.md');
+  await writeFile(file,text);
+  const reopened=await importDocument(file,path.join(root,'restored'));
+  assert.equal(reopened.snapshot.title,title);
+  assert.match(reopened.snapshot.sections[0].blocks[0].html,/Body heading/);
+ }
+ const noncanonical='# Plain &copy;\n\n<section data-maviso-section="authored"><h2>Body</h2>\n\nParagraph\n</section>';
+ assert.equal(parseMarkdown(noncanonical,'Disk label').title,'Disk label');
+});
+test('zero-section standard title recovery requires document structure',()=>{
+ const empty=parseHTML('<p>Example</p>','Archive #');
+ empty.sections=[];
+ assert.equal(parseHTML(serializeHTML(empty),'Disk label').title,'Archive #');
+ assert.equal(parseMarkdown(serializeMarkdown(empty),'Disk label').title,'Disk label');
+ const titleCopy=structuredClone(empty);
+ titleCopy.sources=[{id:'provenance',title:'Fixture origin',capturedAt:'2026-11-19T00:00:00Z'}];
+ const reopened=parseMarkdown(serializeMarkdown(titleCopy),'Disk label');
+ assert.equal(reopened.title,'Archive #');
+ assert.equal(reopened.sections[0].blocks.length,0);
+ assert.equal(reopened.sources[0].title,'Fixture origin');
+});
 test('HTML import preserves an explicit body after omitted head tags',async t=>{
  const root=await temp(t),source=path.join(root,'material.html');
  await writeFile(source,'<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Maviso QA 交付样例</title><body><h1>核对表</h1><p>合成资料</p><table><tr><td>123.40</td></tr></table></body></html>');

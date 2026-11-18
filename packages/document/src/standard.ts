@@ -29,10 +29,12 @@ function kindFor(tag:string):BlockKind {if(/^h[1-6]$/.test(tag))return 'heading'
 const documentMetadata=new Set(['head','title','base','link','meta']);
 const headMetadata=new Set([...documentMetadata,'style','script','noscript','template']);
 export function parseHTML(html:string,title?:string):DocumentSnapshot {
+ return parseStandardHTML(html,title);
+}
+function parseStandardHTML(html:string,title?:string,markdownTitle?:string):DocumentSnapshot {
  if(html.length>32_000_000)throw new Error('HTML exceeds the 32 MB text limit');
  const dom=new DOMParser().parseFromString(html,'text/html');
  const inferred=dom.querySelector('title')?.textContent||dom.querySelector('h1')?.textContent||'未命名文档';
- const result=newDocument(title??inferred);
  // Linkedom does not infer omitted HTML wrappers and may synthesize an empty body.
  const root=dom.documentElement?.localName==='html'?dom.documentElement:dom;
  const body=Array.from(root.children).find(child=>child.localName==='body');
@@ -48,11 +50,19 @@ export function parseHTML(html:string,title?:string):DocumentSnapshot {
   .filter(node=>node.nodeType===3||(node.nodeType===1&&!documentMetadata.has((node as Element).localName)))
   .map(node=>node.toString()).join('');
  const sanitized=sanitizeContentHTML(content);const clean=new DOMParser().parseFromString(`<html><body>${sanitized}</body></html>`,'text/html');
+ const first=clean.body.firstElementChild,following=first?.nextElementSibling;
+ const standardHTML=first?.matches('header[data-maviso-title="true"]')&&following?.localName==='article'&&
+  (following.querySelector(':scope > section[data-maviso-section]')||(!following.childElementCount&&!following.textContent?.trim()));
+ const standardFooter=following?.matches('footer[data-maviso-metadata="true"]')&&!following.nextElementSibling&&
+  following.querySelector(':scope > h2')?.textContent==='来源与原文件';
+ const standardMarkdown=markdownTitle!==undefined&&first?.localName==='h1'&&(following?.matches('section[data-maviso-section]')||standardFooter);
+ const savedTitle=standardHTML?first?.querySelector(':scope > h1')?.textContent:standardMarkdown?markdownTitle:undefined;
+ const result=newDocument(savedTitle?.trim()?savedTitle:title??inferred);
  let section=result.sections[0];const pendingSources:Array<{block:ContentBlock;oldId:string}>=[];const pendingMedia:Array<{block:ContentBlock;oldId:string;element:Element}>=[];
  const add=(element:any)=>{const tag=element.nodeType===1?element.localName?.toLowerCase():undefined;if(!tag){const text=element.textContent?.trim();if(text)section.blocks.push({id:id(),kind:'paragraph',html:`<p>${escapeHTML(text)}</p>`});return;}
   if(tag==='section'&&element.getAttribute('data-maviso-section')!==null){const heading=element.querySelector(':scope > h2');section={id:id(),title:heading?.textContent||'正文',blocks:[]};if(result.sections.length===1&&!result.sections[0].blocks.length)result.sections=[];result.sections.push(section);for(const c of Array.from(element.childNodes))if(c!==heading)add(c);return;}
   if(['article','main','body'].includes(tag)){for(const c of Array.from(element.childNodes))add(c);return;}
-  if(tag==='h1'&&element===clean.body.firstElementChild&&clean.querySelector('section[data-maviso-section]'))return;
+  if(tag==='h1'&&element===first&&(standardMarkdown||clean.querySelector('section[data-maviso-section]')))return;
   if((tag==='header'&&element.getAttribute('data-maviso-title')!==null)||(tag==='footer'&&(element.getAttribute('data-maviso-metadata')!==null||element.querySelector('h2')?.textContent==='来源与原文件')))return;
   const block:ContentBlock={id:id(),kind:kindFor(tag),html:sanitizeContentHTML(element.outerHTML)};
   if(element.getAttribute('data-review'))block.review=element.getAttribute('data-review');if(element.getAttribute('data-source-id'))pendingSources.push({block,oldId:element.getAttribute('data-source-id')});if(element.getAttribute('data-media-id'))pendingMedia.push({block,oldId:element.getAttribute('data-media-id'),element});section.blocks.push(block);
@@ -300,13 +310,18 @@ function expandMarkdownSections(source:string):string {
  const expanded=lexed.replace(/<section data-maviso-section="([^"]+)">\s*<h2>([\s\S]*?)<\/h2>\s*([\s\S]*?)<\/section>/g,(_,sectionId,sectionTitle,body)=>'<section data-maviso-section="'+sectionId+'"><h2>'+sectionTitle+'</h2>'+(marked.parse(restoreCode(body),{async:false,gfm:true}) as string)+'</section>');
  return restoreCode(expanded);
 }
+const escapeMarkdownTitle=(title:string):string=>escapeHTML(title.replace(/[\r\n]/g,' ')).replace(/[\\`*_\[\]]/g,'\\$&');
 export function parseMarkdown(text:string,title?:string):DocumentSnapshot {
  if(text.length>32_000_000)throw new Error('Markdown exceeds the text limit');
- return parseHTML(marked.parse(expandMarkdownSections(text),{async:false,gfm:true}) as string,title);
+ const firstLine=/^# ([^\r\n]*)/.exec(text)?.[1];
+ const decoded=firstLine?.replace(/\\([\\`*_\[\]])/g,'$1').replace(/&(?:amp|lt|gt|quot|#39);/g,
+  entity=>({'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&#39;':"'"}[entity]!));
+ const savedTitle=decoded!==undefined&&escapeMarkdownTitle(decoded)===firstLine?decoded:undefined;
+ return parseStandardHTML(marked.parse(expandMarkdownSections(text),{async:false,gfm:true}) as string,title,savedTitle);
 }
 export function serializeMarkdown(snapshot:DocumentSnapshot):string {
  assertDocument(snapshot);
- const title=escapeHTML(snapshot.title.replace(/[\r\n]/g,' ')).replace(/[\\`*_\[\]]/g,'\\$&');
+ const title=escapeMarkdownTitle(snapshot.title);
  let out=`# ${title}\n\n`;
  // The existing wrapper distinguishes the document title from body H1s; parseMarkdown expands Markdown inside it.
  // Complex tables, source links and media keep their ordinary HTML representations.
