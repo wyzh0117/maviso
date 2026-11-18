@@ -92,6 +92,8 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         root.addSubview(browser.webView)
         root.addSubview(quoteButton)
         quoteButton.isHidden=true;quoteButton.bezelStyle = .rounded
+        quoteButton.tintProminence = .primary
+        quoteButton.bezelColor = NSColor(srgbRed: 37/255, green: 99/255, blue: 235/255, alpha: 1)
         quoteButton.target=self;quoteButton.action=#selector(insertQuote)
         quoteButton.setAccessibilityLabel("引用选定文字；快捷键 Command Option Q")
         workspace.setAccessibilityLabel("可信整理稿编辑工作区")
