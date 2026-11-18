@@ -41,6 +41,17 @@ test('invalid generation plans produce a readable error without leaking plan det
  assert.doesNotMatch(safe.message,/private|response\.json|SECRET_SENTINEL/i);
 });
 
+test('image support failures retain a safe, actionable diagnostic',()=>{
+ const providerDetail='SYNTHETIC_SECRET_SENTINEL: rejected image /private/reference.png';
+ const safe=safeJobError(Object.assign(new Error(providerDetail),{code:'vision_unavailable',status:400}));
+ assert.deepEqual(safe,{
+  code:'vision_unavailable',
+  message:'当前模型无法使用选定的图像参考。请选择支持图像的模型，或取消勾选参考图后重试。未生成新成品。',
+  retryable:false,
+ });
+ assert.doesNotMatch(safe.message,/SYNTHETIC_SECRET_SENTINEL|private|reference\.png/);
+});
+
 test('Worker returns an actionable page conflict without publishing partial output',async t=>{
  const root=await mkdtemp(join(tmpdir(),'maviso-worker-overflow-'));
  const service=new WorkerService();
