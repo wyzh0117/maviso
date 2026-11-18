@@ -26,14 +26,19 @@ export function sanitizeContentHTML(html:string):string {
  });
 }
 function kindFor(tag:string):BlockKind {if(/^h[1-6]$/.test(tag))return 'heading';if(tag==='table')return 'table';if(['ul','ol'].includes(tag))return 'list';if(tag==='blockquote')return 'quote';if(tag==='img')return 'image';if(tag==='video'||tag==='audio')return tag;if(tag==='figure'||tag==='aside')return 'object';return 'paragraph';}
+const headTags=new Set(['head','title','base','link','meta']);
 export function parseHTML(html:string,title?:string):DocumentSnapshot {
  if(html.length>32_000_000)throw new Error('HTML exceeds the 32 MB text limit');
- const dom=new DOMParser().parseFromString(/<html[\s>]/i.test(html)?html:`<!doctype html><html><body>${html}</body></html>`,'text/html');
+ const dom=new DOMParser().parseFromString(html,'text/html');
  const inferred=dom.querySelector('title')?.textContent||dom.querySelector('h1')?.textContent||'未命名文档';
  const result=newDocument(title??inferred);
- // Linkedom can synthesize an empty body before metadata when the head tags are omitted.
- const body=dom.querySelector('html > body')??dom.body;
- const sanitized=sanitizeContentHTML(body.innerHTML);const clean=new DOMParser().parseFromString(`<html><body>${sanitized}</body></html>`,'text/html');
+ // Linkedom does not infer omitted HTML wrappers and may synthesize an empty body.
+ const root=dom.documentElement?.localName==='html'?dom.documentElement:dom;
+ const body=Array.from(root.children).find(child=>child.localName==='body');
+ const content=body?.innerHTML??Array.from(root.childNodes)
+  .filter(node=>node.nodeType===3||(node.nodeType===1&&!headTags.has((node as Element).localName)))
+  .map(node=>node.toString()).join('');
+ const sanitized=sanitizeContentHTML(content);const clean=new DOMParser().parseFromString(`<html><body>${sanitized}</body></html>`,'text/html');
  let section=result.sections[0];const pendingSources:Array<{block:ContentBlock;oldId:string}>=[];const pendingMedia:Array<{block:ContentBlock;oldId:string}>=[];
  const add=(element:any)=>{const tag=element.nodeType===1?element.localName?.toLowerCase():undefined;if(!tag){const text=element.textContent?.trim();if(text)section.blocks.push({id:id(),kind:'paragraph',html:`<p>${escapeHTML(text)}</p>`});return;}
   if(tag==='section'&&element.getAttribute('data-maviso-section')!==null){const heading=element.querySelector(':scope > h2');section={id:id(),title:heading?.textContent||'正文',blocks:[]};if(result.sections.length===1&&!result.sections[0].blocks.length)result.sections=[];result.sections.push(section);for(const c of Array.from(element.childNodes))if(c!==heading)add(c);return;}

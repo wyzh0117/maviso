@@ -34,6 +34,27 @@ test('HTML import preserves an explicit body after omitted head tags',async t=>{
  assert.deepEqual(blocks.map(block=>block.kind),['heading','paragraph','table']);
  assert.match(blocks[2].html,/<td>123\.40<\/td>/);
 });
+test('HTML import preserves implicit body content and still requires permission for local media',async t=>{
+ const root=await temp(t),source=path.join(root,'material.html'),output=path.join(root,'result');
+ const image=await readFile(path.resolve('tests/fixtures/generation/poster.png'));
+ await writeFile(path.join(root,'poster.png'),image);
+ const contents='<p>正文 <a href="https://example.com/reference">资料</a></p><img src="poster.png" alt="合成图">';
+ for(const html of [
+  `<!doctype html><html><head><title>Metadata title</title></head>${contents}</html>`,
+  `<!doctype html><html><meta charset="utf-8"><title>Metadata title</title>${contents}</html>`,
+  `<!-- <html> is only an example in this comment -->${contents}`,
+ ]){
+  await writeFile(source,html);
+  await assert.rejects(importDocument(source,output),{code:'resource_grant_required'});
+  const {snapshot}=await importDocument(source,output,{resourceRoot:root});
+  const blocks=snapshot.sections.flatMap(section=>section.blocks);
+  assert.deepEqual(blocks.map(block=>block.kind),['paragraph','image']);
+  assert.match(blocks[0].html,/<a href="https:\/\/example\.com\/reference">资料<\/a>/);
+  assert.equal(blocks[0].sourceId,undefined);
+  assert.doesNotMatch(blocks.map(block=>block.html).join(''),/Metadata title|an example in this comment/);
+  assert.deepEqual(await readFile(path.join(output,snapshot.media[0].relativePath!)),image);
+ }
+});
 test('HTML anchors stay inline without fetches or source promotion and disclose unavailable local links',async t=>{
  const out=await temp(t),f=path.join(out,'linked.html');
  await writeFile(f,'<p>Before <a href="https://example.com/article">external</a> between <a href="related.html">local</a> after</p>');
