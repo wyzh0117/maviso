@@ -11,7 +11,7 @@ public protocol ModelCredentialStore:AnyObject {
 }
 
 protocol KeychainItemBackend:Sendable {
-    func copyMatching(_ query:[String:Any],result:UnsafeMutablePointer<CFTypeRef?>)->OSStatus
+    func copyMatching(_ query:[String:Any],result:UnsafeMutablePointer<CFTypeRef?>?)->OSStatus
     func update(_ query:[String:Any],attributes:[String:Any])->OSStatus
     func add(_ query:[String:Any])->OSStatus
     func delete(_ query:[String:Any])->OSStatus
@@ -30,7 +30,7 @@ enum KeychainOperationQueue {
 }
 
 private struct SystemKeychainItemBackend:KeychainItemBackend {
-    func copyMatching(_ query:[String:Any],result:UnsafeMutablePointer<CFTypeRef?>)->OSStatus{SecItemCopyMatching(query as CFDictionary,result)}
+    func copyMatching(_ query:[String:Any],result:UnsafeMutablePointer<CFTypeRef?>?)->OSStatus{SecItemCopyMatching(query as CFDictionary,result)}
     func update(_ query:[String:Any],attributes:[String:Any])->OSStatus{SecItemUpdate(query as CFDictionary,attributes as CFDictionary)}
     func add(_ query:[String:Any])->OSStatus{SecItemAdd(query as CFDictionary,nil)}
     func delete(_ query:[String:Any])->OSStatus{SecItemDelete(query as CFDictionary)}
@@ -42,7 +42,15 @@ public final class KeychainVault:ModelCredentialStore {
     public convenience init(service:String="app.maviso.model-credentials"){self.init(service:service,backend:SystemKeychainItemBackend())}
     init(service:String,backend:any KeychainItemBackend){self.service=service;self.backend=backend}
     private static func query(_ service:String,_ id:String,_ origin:String)->[String:Any]{[kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:service,kSecAttrAccount as String:id+"|"+origin]}
-    public func has(connectionID:String,origin:String)async throws->Bool{try await read(connectionID:connectionID,origin:origin) != nil}
+    public func has(connectionID:String,origin:String)async throws->Bool{
+        let service=self.service,backend=self.backend
+        return try await KeychainOperationQueue.run{
+            let status=backend.copyMatching(Self.query(service,connectionID,origin),result:nil)
+            if status==errSecItemNotFound{return false}
+            guard status==errSecSuccess else{throw HostError.unavailable("系统钥匙串当前无法检查凭据状态（\(status)）")}
+            return true
+        }
+    }
     public func read(connectionID:String,origin:String)async throws->String?{
         let service=self.service,backend=self.backend
         return try await KeychainOperationQueue.run{

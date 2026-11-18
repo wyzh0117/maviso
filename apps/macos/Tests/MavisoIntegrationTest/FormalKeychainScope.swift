@@ -43,9 +43,10 @@ final class FormalKeychainScope:KeychainItemBackend,@unchecked Sendable {
   let value:[String:Any]=["service":service,"nonce":nonce,"account":account ?? "","phase":phase]
   try JSONSerialization.data(withJSONObject:value,options:[.sortedKeys]).write(to:directory.appendingPathComponent("keychain-owner.json"),options:.atomic)
  }
- func copyMatching(_ query:[String:Any],result:UnsafeMutablePointer<CFTypeRef?>)->OSStatus{
+ func copyMatching(_ query:[String:Any],result:UnsafeMutablePointer<CFTypeRef?>?)->OSStatus{
   guard valid(query) != nil,owned else{return errSecItemNotFound}
-  reads+=1;var guarded=query;guarded[kSecAttrGeneric as String]=Data(nonce.utf8);return SecItemCopyMatching(guarded as CFDictionary,result)
+  if result != nil && query[kSecReturnData as String] as? Bool==true{reads+=1}
+  var guarded=query;guarded[kSecAttrGeneric as String]=Data(nonce.utf8);return SecItemCopyMatching(guarded as CFDictionary,result)
  }
  func update(_ query:[String:Any],attributes:[String:Any])->OSStatus{
   guard valid(query) != nil else{return errSecParam};guard owned else{return errSecItemNotFound}

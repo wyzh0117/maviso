@@ -5,14 +5,25 @@ import Dispatch
 
 private final class InMemoryKeychainItemBackend:KeychainItemBackend,@unchecked Sendable {
     private var values:[String:Data]=[:]
+    private let statusOnly:Bool
+    init(statusOnly:Bool=false){self.statusOnly=statusOnly}
     var count:Int{values.count}
     private func itemKey(_ query:[String:Any])->String?{
         guard let service=query[kSecAttrService as String] as? String,let account=query[kSecAttrAccount as String] as? String else{return nil}
         return service+"\u{0}"+account
     }
-    func copyMatching(_ query:[String:Any],result:UnsafeMutablePointer<CFTypeRef?>)->OSStatus{
+    func copyMatching(_ query:[String:Any],result:UnsafeMutablePointer<CFTypeRef?>?)->OSStatus{
+        if statusOnly {
+            guard result==nil,Set(query.keys)==[kSecClass as String,kSecAttrService as String,kSecAttrAccount as String],
+                  query[kSecClass as String] as? String==kSecClassGenericPassword as String,
+                  query[kSecAttrService as String] as? String=="test.keychain-status",
+                  let account=query[kSecAttrAccount as String] as? String,
+                  account.hasSuffix("|https://example.invalid") else{return errSecParam}
+            if account=="locked|https://example.invalid"{return errSecAuthFailed}
+            return itemKey(query).flatMap{values[$0]} != nil ? errSecSuccess:errSecItemNotFound
+        }
         guard let key=itemKey(query),let data=values[key] else{return errSecItemNotFound}
-        result.pointee=data as CFTypeRef;return errSecSuccess
+        result?.pointee=data as CFTypeRef;return errSecSuccess
     }
     func update(_ query:[String:Any],attributes:[String:Any])->OSStatus{
         guard let key=itemKey(query),values[key] != nil,let data=attributes[kSecValueData as String] as? Data else{return errSecItemNotFound}
@@ -55,10 +66,10 @@ private final class BlockingKeychainItemBackend:KeychainItemBackend,@unchecked S
     var maximumConcurrentOperations:Int{synchronized{maximumActive}}
     var isBlocked:Bool{synchronized{blocked}}
     var operationBlockedOnMainThread:Bool{synchronized{blockedOnMain}}
-    func copyMatching(_ query:[String:Any],result:UnsafeMutablePointer<CFTypeRef?>)->OSStatus{
+    func copyMatching(_ query:[String:Any],result:UnsafeMutablePointer<CFTypeRef?>?)->OSStatus{
         begin("copy");defer{end()}
         guard let key=itemKey(query),let data=synchronized({values[key]}) else{return errSecItemNotFound}
-        result.pointee=data as CFTypeRef;return errSecSuccess
+        result?.pointee=data as CFTypeRef;return errSecSuccess
     }
     func update(_ query:[String:Any],attributes:[String:Any])->OSStatus{
         begin("update");defer{end()}
@@ -84,6 +95,21 @@ private final class BlockingKeychainItemBackend:KeychainItemBackend,@unchecked S
 }
 
 final class ServiceSecurityTests:XCTestCase {
+    @MainActor func testModelListChecksOnlyScopedCredentialPresence()async throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-keychain-status-"+UUID().uuidString,isDirectory:true)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let store=try PublicModelStore(directory:root),origin="https://example.invalid"
+        for id in ["present","missing","locked"] {
+            try store.save(["id":id,"name":id,"provider":"openai-compatible","protocol":"openai","baseURL":origin+"/v1","model":"fixture","credentialOrigin":origin,"timeoutMs":1000,"maxOutputTokens":32],setDefault:false)
+        }
+        let backend=InMemoryKeychainItemBackend(statusOnly:true),vault=KeychainVault(service:"test.keychain-status",backend:backend)
+        try await vault.set("synthetic-status-fixture",connectionID:"present",origin:origin)
+        let host=try NativeHostServices(applicationRoot:root,resourceRoot:root.appendingPathComponent("Resources"),credentialStore:vault,credentialStorageDescription:"test store",credentialSaveAction:"test")
+        defer{host.worker.stop()}
+        let result=try await host.handle("models.list",params:[:]) as? [String:Any]
+        XCTAssertEqual(result?["credentialStates"] as? [String:String],["present":"set","missing":"missing","locked":"unknown"])
+    }
+
     func testCredentialStoreScopesSecretsByServiceAccountAndOrigin() async throws {
         let id="test-"+UUID().uuidString,origin="https://example.invalid",backend=InMemoryKeychainItemBackend(),vault=KeychainVault(service:"app.maviso.tests",backend:backend)
         let initiallyPresent=try await vault.has(connectionID:id,origin:origin)
