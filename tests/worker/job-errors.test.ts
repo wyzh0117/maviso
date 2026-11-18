@@ -52,6 +52,15 @@ test('image support failures retain a safe, actionable diagnostic',()=>{
  assert.doesNotMatch(safe.message,/SYNTHETIC_SECRET_SENTINEL|private|reference\.png/);
 });
 
+test('changed verified media reports recovery without exposing file details',()=>{
+ const detail='Synthetic media changed: /private/reference.mp4';
+ assert.deepEqual(safeJobError(Object.assign(new Error(detail),{code:'media_hash_mismatch'})),{
+  code:'media_hash_mismatch',
+  message:'媒体文件与核验版本不一致。请重新核验或移除该媒体后再生成。',
+  retryable:false,
+ });
+});
+
 test('Worker returns an actionable page conflict without publishing partial output',async t=>{
  const root=await mkdtemp(join(tmpdir(),'maviso-worker-overflow-'));
  const service=new WorkerService();

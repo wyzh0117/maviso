@@ -14,7 +14,22 @@ export function snapshotRequest(request:GenerationRequest):GenerationRequest {co
 const bindings=new WeakMap<object,string>();
 function fingerprint(request:GenerationRequest):string {return createHash('sha256').update(JSON.stringify({id:request.id,snapshot:request.snapshot,brief:request.brief})).digest('hex');}
 export function checkBinding(plan:GenerationPlan,request:GenerationRequest):void {const bound=bindings.get(plan);if(bound&&bound!==fingerprint(request))fail('stale_snapshot','This plan belongs to a different input snapshot or brief. Revalidate the edited plan against the intended version.');}
-export function adopted(request:GenerationRequest):{blocks:ContentBlock[];media:MediaAsset[];sources:SourceRef[]} {const blocks=request.snapshot.sections.flatMap(s=>s.blocks);const mediaIds=new Set([...blocks.flatMap(b=>b.mediaId?[b.mediaId]:[]),...request.brief.referenceImageIds]);for(const block of blocks){const {document}=parseHTML('<html><body>'+block.html+'</body></html>');for(const node of document.querySelectorAll('img,video,audio,source')){const src=node.getAttribute('src'),id=node.getAttribute('data-media-id');for(const media of request.snapshot.media)if(media.id===id||!!src&&(src===media.relativePath||src===media.url))mediaIds.add(media.id);}}const media=request.snapshot.media.filter(m=>mediaIds.has(m.id));const sourceIds=new Set([...blocks.flatMap(b=>b.sourceId?[b.sourceId]:[]),...media.flatMap(m=>m.sourceId?[m.sourceId]:[])]);return {blocks,media,sources:request.snapshot.sources.filter(s=>sourceIds.has(s.id))};}
+export function localAVForSource(source:SourceRef,media:MediaAsset[]):MediaAsset[] {
+ if(!source.relativePath)return [];
+ return media.filter(item=>(item.kind==='video'||item.kind==='audio')&&item.sourceId===source.id&&item.relativePath===source.relativePath);
+}
+export function mayArchiveLocalMedia(media:MediaAsset):boolean {
+ if(media.kind!=='video'&&media.kind!=='audio')return true;
+ const report=media.verification;
+ return (media.state==='verified'||media.state==='unverified')&&report?.decoded===true&&report.fragmentsComplete!==false&&
+  Boolean(report.checkedAt)&&Object.keys(report.toolVersions??{}).length>0&&/^[a-f0-9]{64}$/.test(report.sha256)&&
+  (media.state!=='verified'||!report.reasons?.length);
+}
+export function adopted(request:GenerationRequest):{blocks:ContentBlock[];media:MediaAsset[];sources:SourceRef[]} {const blocks=request.snapshot.sections.flatMap(s=>s.blocks);const mediaIds=new Set([...blocks.flatMap(b=>b.mediaId?[b.mediaId]:[]),...request.brief.referenceImageIds]);for(const block of blocks){const {document}=parseHTML('<html><body>'+block.html+'</body></html>');for(const node of document.querySelectorAll('img,video,audio,source')){const src=node.getAttribute('src'),id=node.getAttribute('data-media-id');for(const media of request.snapshot.media)if(media.id===id||!!src&&(src===media.relativePath||src===media.url))mediaIds.add(media.id);}}const media=request.snapshot.media.filter(m=>mediaIds.has(m.id));const sourceIds=new Set([...blocks.flatMap(b=>b.sourceId?[b.sourceId]:[]),...media.flatMap(m=>m.sourceId?[m.sourceId]:[])]);const sources=request.snapshot.sources.filter(source=>sourceIds.has(source.id)).map(source=>{
+ const associated=localAVForSource(source,request.snapshot.media);
+ if(!associated.length||associated.some(mayArchiveLocalMedia))return source;
+ const copy={...source};delete copy.relativePath;return copy;
+ });return {blocks,media,sources};}
 function record(v:unknown):v is Record<string,unknown> {return !!v&&typeof v==='object'&&!Array.isArray(v);}
 function exactKeys(v:Record<string,unknown>,keys:string[],optional:string[]=[]):void {if(Object.keys(v).some(k=>!keys.includes(k)&&!optional.includes(k))||keys.some(k=>!(k in v)))fail('invalid_plan','Plan contains missing or unsupported fields. Only declarative content is accepted.');}
 function string(v:unknown,max:number,allowEmpty=false):v is string {return typeof v==='string'&&v.length<=max&&(allowEmpty||!!v.trim())&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(v);}
