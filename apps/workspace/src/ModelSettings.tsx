@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ModelConnection, ModelDescriptor } from '../../../packages/models/src/types.ts';
 import { request, messageOf } from './bridge.ts';
 import { validatedConnection, validatedDiscoveryDraft } from './interaction.ts';
@@ -79,6 +79,10 @@ export function ModelSetupCard({ models, connection, reload, report, compact = f
   const [collapsed, setCollapsed] = useState(compact && !!connection?.model);
   const [pendingCredential, setPendingCredential] = useState(false);
   const [credentialReadyForDraft, setCredentialReadyForDraft] = useState(false);
+  const [deleteConnectionId, setDeleteConnectionId] = useState<string>();
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  const deletePromptId = useId();
+  const confirmingDelete = active && !!connection && deleteConnectionId === connection.id;
   const activeDraftToken = useRef<string | undefined>(undefined);
   const discoveryRevision = useRef(0);
   const discoveryInFlightToken = useRef<string | undefined>(undefined);
@@ -100,7 +104,10 @@ export function ModelSetupCard({ models, connection, reload, report, compact = f
     if (token && reportMessage) report('已请求取消模型目录查询并清除本地草稿；已经发送到服务端的请求无法撤回。重新选择模型前请重新获取目录。');
   }
   useEffect(() => {
-    if (!active) clearTransientDraft(true);
+    if (!active) {
+      clearTransientDraft(true);
+      setDeleteConnectionId(undefined);
+    }
   }, [active]);
   useEffect(() => () => {
     if (activeDraftToken.current) discardLease();
@@ -204,10 +211,14 @@ export function ModelSetupCard({ models, connection, reload, report, compact = f
     catch (error) { report(messageOf(error)); }
     finally { operationInFlight.current = false; setBusy(false); }
   }
+  function cancelDelete() {
+    setDeleteConnectionId(undefined);
+    deleteButton.current?.focus();
+  }
   async function remove() {
-    if (!connection || operationInFlight.current) return;
-    if (!window.confirm(`删除「${connection.name}」模型配置？`)) return;
+    if (!connection || !confirmingDelete || operationInFlight.current) return;
     operationInFlight.current = true;
+    setDeleteConnectionId(undefined);
     setBusy(true);
     try { discardLease(connection.id); await request('models.delete', { connectionId: connection.id }); await reload(); report('模型配置已删除。'); onRemoved?.(connection.id); }
     catch (error) { report(messageOf(error)); }
@@ -226,7 +237,7 @@ export function ModelSetupCard({ models, connection, reload, report, compact = f
   </section>;
 
   return <section className={`model-setup-card ${compact ? 'compact' : ''}`} data-testid="model-setup-card">
-    <div className="model-setup-heading"><div><span className="eyebrow">{connection ? '已配置模型' : '先连接一个模型服务'}</span><h2>{draft.name || '模型配置'}</h2><p>API Key 通过 macOS 安全输入框处理，不进入网页。</p></div>{connection && compact && <IconButton label="收起模型配置" icon="close" onClick={() => setCollapsed(true)}/>}</div>
+    <div className="model-setup-heading"><div><span className="eyebrow">{connection ? '已配置模型' : '先连接一个模型服务'}</span><h2>{draft.name || '模型配置'}</h2><p>API Key 通过 macOS 安全输入框处理，不进入网页。</p></div>{connection && compact && <IconButton label="收起模型配置" icon="close" onClick={() => { setDeleteConnectionId(undefined); setCollapsed(true); }}/>}</div>
     <div className="model-setup-form">
       <Field label="API 协议"><select aria-label="API 协议" value={draft.provider} disabled={busy} onChange={event => updateEndpoint({ provider: event.target.value as ModelConnection['provider'], baseURL: baseFor(event.target.value as ModelConnection['provider']) })}><option value="openai-compatible">OpenAI-compatible</option><option value="deepseek">DeepSeek · OpenAI-compatible</option></select></Field>
       <Field label="Base URL"><input aria-label="Base URL" spellCheck={false} value={draft.baseURL} disabled={busy} onChange={event => updateEndpoint({ baseURL: event.target.value })}/></Field>
@@ -236,7 +247,12 @@ export function ModelSetupCard({ models, connection, reload, report, compact = f
       {manual && <Field label="手动模型 ID"><input aria-label="手动模型 ID" spellCheck={false} maxLength={256} value={draft.model} placeholder="填写服务商提供的模型 ID" onChange={event => { draftRevision.current++; const model = event.target.value; setSelected(undefined); setDraft(current => ({ ...current, model, name: model.trim() ? modelName(current.provider, { id: model.trim() }) : protocolLabel(current.provider) })); }}/></Field>}
       {catalog.length > 0 && !manual && <Field label="模型 ID"><input aria-label="模型 ID" spellCheck={false} value={draft.model} readOnly placeholder="从上方搜索并选择模型"/></Field>}
       {draft.model && <Field label="配置名称"><input aria-label="配置名称" value={draft.name} readOnly/></Field>}
-      <div className="model-setup-footer"><span className="muted">{draft.model ? '已选择模型' : connection ? `当前模型：${connection.model}` : '尚未保存连接'}</span><div className="button-row">{!connection && <button className="text-button" disabled={busy && !discoveryInFlightToken.current} onClick={() => clearTransientDraft(true, true)}>{busy ? activeDraftToken.current ? '取消目录查询并清除草稿' : '正在取消目录查询…' : '放弃此连接'}</button>}{connection && <button className="text-button" disabled={busy} onClick={remove}>删除连接</button>}<button className="button primary" disabled={busy || !draft.model.trim() || !credentialReady} onClick={save}>保存模型配置</button></div></div>
+      <div className="model-setup-footer"><span className="muted">{draft.model ? '已选择模型' : connection ? `当前模型：${connection.model}` : '尚未保存连接'}</span><div className="button-row">{!connection && <button className="text-button" disabled={busy && !discoveryInFlightToken.current} onClick={() => clearTransientDraft(true, true)}>{busy ? activeDraftToken.current ? '取消目录查询并清除草稿' : '正在取消目录查询…' : '放弃此连接'}</button>}{connection && <button ref={deleteButton} type="button" className="text-button" aria-expanded={confirmingDelete} disabled={busy} onClick={() => setDeleteConnectionId(connection.id)}>删除连接</button>}<button className="button primary" disabled={busy || !draft.model.trim() || !credentialReady} onClick={save}>保存模型配置</button></div></div>
+      {confirmingDelete && <div className="confirm-inline" role="group" aria-labelledby={deletePromptId} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); cancelDelete(); } }}>
+        <p id={deletePromptId}>删除「{connection.name}」？此连接已保存的 API Key 也会删除。</p>
+        <button type="button" className="button" autoFocus onClick={cancelDelete}>取消</button>
+        <button type="button" className="button danger" disabled={busy} onClick={remove}>确认删除</button>
+      </div>}
     </div>
   </section>;
 }

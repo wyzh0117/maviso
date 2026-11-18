@@ -11,7 +11,7 @@ import type { ModelConnection } from '../../packages/models/src/types.ts';
 const connection: ModelConnection = { id: 'native-config', name: 'DeepSeek · OpenAI-compatible · Old model', provider: 'deepseek', protocol: 'openai', baseURL: 'https://api.deepseek.com', model: 'old-model', credentialOrigin: 'https://api.deepseek.com', timeoutMs: 60000, maxOutputTokens: 256 };
 const catalog = [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }, { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' }];
 
-async function mount(t: import('node:test').TestContext, mode: { save: 'ok' | 'cancel' | 'fail' | 'pending'; credentialState?: 'missing' | 'set'; credentialResult?: { status?: string } | null; release?: () => void; newConnection?: boolean; delayedReload?: boolean; hydrateModels?: boolean; invalidDefault?: boolean }) {
+async function mount(t: import('node:test').TestContext, mode: { save: 'ok' | 'cancel' | 'fail' | 'pending'; rejectDelete?: boolean; credentialState?: 'missing' | 'set'; credentialResult?: { status?: string } | null; release?: () => void; newConnection?: boolean; delayedReload?: boolean; hydrateModels?: boolean; invalidDefault?: boolean }) {
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
   Object.assign(window, { location: { protocol: 'maviso:', href: 'maviso://app/' } });
   Object.defineProperty(window.document, 'oninput', { value: null, configurable: true });
@@ -31,6 +31,14 @@ async function mount(t: import('node:test').TestContext, mode: { save: 'ok' | 'c
       if (mode.save === 'pending') await new Promise<void>(resolve => { mode.release = resolve; });
       const normalized = { ...params.connection, baseURL: params.connection.baseURL.replace(/\/+$/, ''), model: params.connection.model.trim(), credentialOrigin: new URL(params.connection.baseURL).origin };
       server = { ...server, connections: [normalized], defaultId: params.setDefault ? normalized.id : server.defaultId, credentialStates: { [normalized.id]: 'set' } };
+      return structuredClone(server);
+    }
+    if (method === 'models.delete') {
+      if (mode.rejectDelete) throw new Error('Synthetic deletion refusal');
+      const connections: ModelConnection[] = server.connections.filter((item: ModelConnection) => item.id !== params.connectionId);
+      const credentialStates = { ...server.credentialStates };
+      delete credentialStates[params.connectionId];
+      server = { connections, defaultId: connections.find(item => item.id === server.defaultId)?.id ?? connections[0]?.id, credentialStates };
       return structuredClone(server);
     }
     if (method === 'models.list') return structuredClone(server);
@@ -155,4 +163,47 @@ test('settings selects a hydrated saved connection while preserving a chosen con
   assert.equal(view.window.document.querySelector('.connection-card.selected'), null, 'a deliberate Add Connection draft is not replaced by the saved default');
   assert.ok(view.button('输入 API Key 并获取模型'));
   assert.equal(view.button('更换 API Key'), undefined);
+});
+
+test('connection deletion is confirmed in the workspace and cancellation preserves the connection', async t => {
+  const view = await mount(t, { save: 'ok', credentialState: 'set' });
+  const alternate = { ...connection, id: 'second-config', name: 'Second model' };
+  view.server.connections.push(alternate);
+  await view.hydrateModels();
+  let browserConfirmCalls = 0;
+  Object.assign(view.window, { confirm: () => { browserConfirmCalls++; return false; } });
+
+  await view.click('删除连接');
+  const prompt = view.window.document.querySelector('.confirm-inline');
+  assert.ok(prompt?.textContent?.includes(connection.name), 'the workspace identifies the saved connection in the confirmation');
+  assert.equal(browserConfirmCalls, 0);
+  await view.click('取消');
+  assert.equal(view.window.document.querySelector('.confirm-inline'), null);
+  assert.equal(view.requests.filter(item => item.method === 'models.delete').length, 0);
+  assert.equal(view.server.credentialStates[connection.id], 'set');
+
+  await view.click('删除连接');
+  const confirm = view.button('确认删除');
+  assert.ok(confirm);
+  await view.ui.act(async () => { confirm.click(); confirm.click(); });
+  assert.deepEqual(view.requests.filter(item => item.method === 'models.delete').map(item => item.params), [{ connectionId: connection.id }]);
+  assert.deepEqual(view.server.connections, [alternate]);
+  assert.equal(view.notices.at(-1), '模型配置已删除。');
+});
+
+test('a refused deletion leaves the connection available for a newly confirmed retry', async t => {
+  const mode = { save: 'ok' as const, credentialState: 'set' as const, rejectDelete: true };
+  const view = await mount(t, mode);
+  await view.click('删除连接');
+  await view.click('确认删除');
+  assert.equal(view.notices.at(-1), 'Synthetic deletion refusal');
+  assert.equal(view.server.credentialStates[connection.id], 'set');
+  assert.equal(view.button('删除连接').disabled, false);
+  assert.equal(view.button('确认删除'), undefined);
+
+  mode.rejectDelete = false;
+  await view.click('删除连接');
+  await view.click('确认删除');
+  assert.deepEqual(view.server.connections, []);
+  assert.equal(view.notices.at(-1), '模型配置已删除。');
 });
