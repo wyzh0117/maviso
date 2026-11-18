@@ -41,18 +41,21 @@ test('HTML import preserves implicit body content and still requires permission 
  const contents='<p>正文 <a href="https://example.com/reference">资料</a></p><img src="poster.png" alt="合成图">';
  for(const html of [
   `<!doctype html><html><head><title>Metadata title</title></head>${contents}</html>`,
+  `<!doctype html><html><head><title>Metadata title</title><template><p>Hidden template</p></template>${contents}</html>`,
+  `<head><title>Metadata title</title>${contents}`,
   `<!doctype html><html><meta charset="utf-8"><title>Metadata title</title>${contents}</html>`,
   `<!-- <html> is only an example in this comment -->${contents}`,
  ]){
   await writeFile(source,html);
   await assert.rejects(importDocument(source,output),{code:'resource_grant_required'});
-  const {snapshot}=await importDocument(source,output,{resourceRoot:root});
+  const {snapshot,provenance}=await importDocument(source,output,{resourceRoot:root});
   const blocks=snapshot.sections.flatMap(section=>section.blocks);
   assert.deepEqual(blocks.map(block=>block.kind),['paragraph','image']);
   assert.match(blocks[0].html,/<a href="https:\/\/example\.com\/reference">资料<\/a>/);
   assert.equal(blocks[0].sourceId,undefined);
-  assert.doesNotMatch(blocks.map(block=>block.html).join(''),/Metadata title|an example in this comment/);
+  assert.doesNotMatch(blocks.map(block=>block.html).join(''),/Metadata title|Hidden template|an example in this comment/);
   assert.deepEqual(await readFile(path.join(output,snapshot.media[0].relativePath!)),image);
+  assert.equal(await readFile(path.join(output,provenance.originalPath),'utf8'),html);
  }
 });
 test('HTML anchors stay inline without fetches or source promotion and disclose unavailable local links',async t=>{

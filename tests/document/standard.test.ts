@@ -16,6 +16,13 @@ test('ordinary HTML hyperlinks stay inline without being promoted into source re
  assert.match(doc.sections[0].blocks[0].html,/Before <a href="https:\/\/example\.com\/article">external link<\/a> between <a href="related\.html">local link<\/a> after/);
  assert.match(serializeHTML(doc),/Before <a href="https:\/\/example\.com\/article">external link<\/a> between <a href="related\.html">local link<\/a> after/);
 });
+test('blank or metadata-only HTML stays blank without exposing head template content',()=>{
+ const blank=parseHTML('');
+ const metadata=parseHTML('<!doctype html><html><head>\n<title>Document title</title><meta charset="utf-8"><template><p>Head template</p></template>\n</html>');
+ assert.equal(metadata.title,'Document title');
+ assert.deepEqual(blank.sections[0].blocks,[]);
+ assert.deepEqual(metadata.sections[0].blocks,[]);
+});
 test('sanitizer removes executable schemes, active content, external media and file paths',()=>{
  const html=sanitizeContentHTML('<p onclick="evil()">ok<script>evil()</script></p><iframe src="https://x"></iframe><img src="file:///etc/passwd"><img src="https://evil/a"><img src="../secret"><a href="javascript:evil()">bad</a><a href="https://example.com">link</a><video src="assets/movie.mp4" controls></video>');
  assert.doesNotMatch(html,/onclick|script|iframe|file:|evil\/a|\.\.\/|javascript:/);assert.match(html,/https:\/\/example.com/);assert.match(html,/assets\/movie.mp4/);
