@@ -173,6 +173,33 @@ final class UpdatePackageTests:XCTestCase {
         XCTAssertTrue(helper.contains("exit(1)"))
     }
 
+    func testAutomaticRollbackOutcomeReachesOnlyTheInteractiveInstallHelper()throws{
+        let packageRoot=URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let runner=try String(contentsOf:packageRoot.appendingPathComponent("Sources/MavisoNative/UpdateRunner.swift"),encoding:.utf8)
+        XCTAssertFalse(runner.contains("discard(verified)\n                return nil"))
+        XCTAssertFalse(runner.contains("discard(update)\n                return nil"))
+        let helper=try String(contentsOf:packageRoot.appendingPathComponent("Sources/MavisoUpdateHelper/main.swift"),encoding:.utf8)
+        let start=try XCTUnwrap(helper.range(of:"case \"--install\"")).lowerBound
+        let end=try XCTUnwrap(helper.range(of:"case \"--rollback\"")).lowerBound
+        let install=helper[start..<end]
+        XCTAssertEqual(install.components(separatedBy:"presentUpdateOutcomeAlert").count,2)
+        XCTAssertTrue(install.contains("if ProcessInfo.processInfo.environment[\"MAVISO_INTERACTIVE_RECOVERY_ALERT\"]==\"1\",let outcome{presentUpdateOutcomeAlert(outcome)}"))
+        XCTAssertTrue(helper.contains("case \"rolledBack\":"))
+
+        let root=try makeRoot(),current=root.appendingPathComponent("Install/Maviso.app",isDirectory:true),staged=root.appendingPathComponent("Stage/Maviso.app",isDirectory:true),control=try MavisoUpdateControl.create()
+        defer{MavisoUpdateControl.remove(control.root)}
+        try makeDirectory(current);try makeDirectory(staged)
+        let previous=Data("previous version".utf8)
+        try previous.write(to:staged.appendingPathComponent("identity"))
+        let status=MavisoUpdateHelperRunner.finishAutomaticInstallRollback(currentBundleURL:current,stagedBundleURL:staged,controlRoot:control.root,version:"0.1.3",build:"3",isolated:false,rolledBackMessage:"previous version restored",reverseSwap:{try MavisoAtomicBundleSwap.exchange(current,with:staged)},relaunchRestored:{
+            XCTAssertEqual(try Data(contentsOf:current.appendingPathComponent("identity")),previous)
+            XCTAssertNil(MavisoUpdateStatusFile.read(from:control.root))
+        })
+        XCTAssertEqual(status.state,"rolledBack")
+        XCTAssertEqual(MavisoUpdateStatusFile.read(from:control.root)?.message,"previous version restored")
+        XCTAssertNoThrow(try MavisoUpdateHelperRunner.requireNoInstallRecovery(status))
+    }
+
     func testIsolatedLaunchRootIsAbsentBeforeLaunchAndAfterParentCleanup()throws {
         let base=FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL
         let root=base.appendingPathComponent("Maviso-Isolated-Acceptance-\(UUID().uuidString)",isDirectory:true)

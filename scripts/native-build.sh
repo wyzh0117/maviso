@@ -60,6 +60,7 @@ for EXECUTABLE in Maviso MavisoSelfTest; do
   if [[ -d dist/notices ]];then ditto dist/notices "$APP/Contents/Resources/Notices";fi
   python3 scripts/native-package-sanitize.py sanitize "$APP"
   RUNTIME_COPY="$APP/Contents/Resources/Runtime"
+  require_full_native_inputs "$ROOT" "$RUNTIME_COPY" "$EXPECTED_RUNTIME_FINGERPRINT"
   PYTHON_ONEDIR="$RUNTIME_COPY/bin/yt-dlp-onedir"
   [[ -d "$RUNTIME_COPY" && ! -L "$RUNTIME_COPY" && -d "$PYTHON_ONEDIR" && ! -L "$PYTHON_ONEDIR" ]] || { echo 'Packaged yt-dlp distribution is missing or not a real directory.' >&2;exit 78; }
   python3 - "$ROOT/runtime/extract-ytdlp-onedir.py" "$ROOT/release/runtime-sources.json" "$RUNTIME_COPY" "$PYTHON_ONEDIR" <<'PY'

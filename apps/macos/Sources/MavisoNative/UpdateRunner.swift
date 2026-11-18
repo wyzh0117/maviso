@@ -165,7 +165,7 @@ public enum MavisoUpdateHelperRunner {
                 },relaunchRestored:{try launchWithLaunchServices(currentBundleURL,arguments:[])})
                 guard result.state != "recoveryRequired" else{return result}
                 MavisoUpdatePackage.discard(verified)
-                return nil
+                return result
             }
             do{try MavisoUpdatePackage.savePreviousBundle(candidate,currentBundleURL:currentBundleURL)}catch{
                 let reason=error.localizedDescription
@@ -180,7 +180,7 @@ public enum MavisoUpdateHelperRunner {
                 },relaunchRestored:{try launchWithLaunchServices(currentBundleURL,arguments:[])})
                 guard result.state != "recoveryRequired" else{return result}
                 MavisoUpdatePackage.discard(verified)
-                return nil
+                return result
             }
             exchanged=false
             try MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"succeeded",version:verified.manifest.version,build:verified.manifest.build),to:control.root)
@@ -199,7 +199,7 @@ public enum MavisoUpdateHelperRunner {
                 },relaunchRestored:{try launchWithLaunchServices(currentBundleURL,arguments:[])})
                 guard result.state != "recoveryRequired" else{return result}
                 MavisoUpdatePackage.discard(update)
-                return nil
+                return result
             } else {
                 if let update{MavisoUpdatePackage.discard(update)}
                 try? MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"failed",message:error.localizedDescription),to:control.root)
