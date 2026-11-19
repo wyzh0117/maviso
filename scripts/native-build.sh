@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)";cd "$ROOT"
 [[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ]] || { echo 'macOS 26+ is required.' >&2; exit 78; }
 APP_VERSION="$(node -p 'require("./package.json").version')"
 [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid application version.' >&2; exit 65; }
-APP_BUILD=15
+APP_BUILD=16
 [[ "$APP_BUILD" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid application build number.' >&2; exit 65; }
 MODE="${1:---full}"
 [[ "$MODE" == --full || "$MODE" == --proof-only ]] || { echo 'Usage: native-build.sh [--full|--proof-only]' >&2;exit 64; }
