@@ -164,6 +164,286 @@
       "scope": "addendum"
     },
     {
+      "id": "libreoffice-coinmp",
+      "version": "1.8.4",
+      "filename": "CoinMP-1.8.4.tgz",
+      "bytes": 10778373,
+      "sha256": "3459fb0ccbdd39342744684338984ac4cc153fb0434f4cae8cf74bd67490a38d",
+      "url": "https://dev-www.libreoffice.org/src/CoinMP-1.8.4.tgz",
+      "license": "CPL-1.0 and bundled component terms",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-firebird",
+      "version": "3.0.13.33818",
+      "filename": "Firebird-3.0.13.33818-0.tar.bz2",
+      "bytes": 13343760,
+      "sha256": "bd263c4f685fb8fc3f1dcb8be8a411033cc31c5404d1dfce5d3849aa3f63a64d",
+      "url": "https://dev-www.libreoffice.org/src/Firebird-3.0.13.33818-0.tar.bz2",
+      "license": "IPL-1.0 and IDPL-1.0 with file-specific notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-icu",
+      "version": "78.3",
+      "filename": "icu4c-78.3-sources.tgz",
+      "bytes": 27977255,
+      "sha256": "3a2e7a47604ba702f345878308e6fefeca612ee895cf4a5f222e7955fabfe0c0",
+      "url": "https://dev-www.libreoffice.org/src/icu4c-78.3-sources.tgz",
+      "license": "Unicode-3.0 and included third-party notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-gpgme",
+      "version": "1.24.3",
+      "filename": "gpgme-1.24.3.tar.bz2",
+      "bytes": 1892862,
+      "sha256": "bfc17f5bd1b178c8649fdd918956d277080f33df006a2dc40acdecdce68c50dd",
+      "url": "https://dev-www.libreoffice.org/src/gpgme-1.24.3.tar.bz2",
+      "license": "LGPL-2.1-or-later for the libraries and file-specific terms",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-libassuan",
+      "version": "3.0.2",
+      "filename": "libassuan-3.0.2.tar.bz2",
+      "bytes": 593917,
+      "sha256": "d2931cdad266e633510f9970e1a2f346055e351bb19f9b78912475b8074c36f6",
+      "url": "https://dev-www.libreoffice.org/src/libassuan-3.0.2.tar.bz2",
+      "license": "LGPL-2.1-or-later for the library and file-specific terms",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-libgpg-error",
+      "version": "1.61",
+      "filename": "libgpg-error-1.61.tar.bz2",
+      "bytes": 1124751,
+      "sha256": "7a85413f2bc354f4f8aa832b718af122e48965e9e0eb9012ee659c13c6385c93",
+      "url": "https://dev-www.libreoffice.org/src/libgpg-error-1.61.tar.bz2",
+      "license": "LGPL-2.1-or-later for the library and file-specific terms",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-cairo",
+      "version": "1.18.4",
+      "filename": "cairo-1.18.4.tar.xz",
+      "bytes": 32578804,
+      "sha256": "445ed8208a6e4823de1226a74ca319d3600e83f6369f99b14265006599c32ccb",
+      "url": "https://dev-www.libreoffice.org/src/cairo-1.18.4.tar.xz",
+      "license": "LGPL-2.1-only OR MPL-1.1; see upstream COPYING",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-pixman",
+      "version": "0.46.4",
+      "filename": "pixman-0.46.4.tar.xz",
+      "bytes": 660536,
+      "sha256": "a098c33924754ad43f981b740f6d576c70f9ed1006e12221b1845431ebce1239",
+      "url": "https://dev-www.libreoffice.org/src/pixman-0.46.4.tar.xz",
+      "license": "MIT and included file-specific notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-clucene",
+      "version": "2.3.3.4",
+      "filename": "48d647fbd8ef8889e5a7f422c1bfda94-clucene-core-2.3.3.4.tar.gz",
+      "bytes": 2241498,
+      "sha256": "ddfdc433dd8ad31b5c5819cc4404a8d2127472a3b720d3e744e8c51d79732eab",
+      "url": "https://dev-www.libreoffice.org/src/48d647fbd8ef8889e5a7f422c1bfda94-clucene-core-2.3.3.4.tar.gz",
+      "license": "LGPL-2.1-or-later OR Apache-2.0 for CLucene Core, with file-specific notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-curl",
+      "version": "8.22.0",
+      "filename": "curl-8.22.0.tar.xz",
+      "bytes": 2953092,
+      "sha256": "f7ef3ae8a22e521f289803fe93543eb64c329b58aa73a9e224dfd915a2a5f4f7",
+      "url": "https://dev-www.libreoffice.org/src/curl-8.22.0.tar.xz",
+      "license": "curl license and included file-specific notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-libepoxy",
+      "version": "1.5.10",
+      "filename": "libepoxy-1.5.10.tar.gz",
+      "bytes": 332078,
+      "sha256": "a7ced37f4102b745ac86d6a70a9da399cc139ff168ba6b8002b4d8d43c900c15",
+      "url": "https://dev-www.libreoffice.org/src/libepoxy-1.5.10.tar.gz",
+      "license": "MIT and included file-specific notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-fontconfig",
+      "version": "2.18.3",
+      "filename": "fontconfig-2.18.3.tar.xz",
+      "bytes": 1172016,
+      "sha256": "4f7b554a38cdf78c033f666c8871f3749e14a094f65a07f630c91ed0b43d35e3",
+      "url": "https://dev-www.libreoffice.org/src/fontconfig-2.18.3.tar.xz",
+      "license": "MIT-style; see upstream COPYING",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-lcms2",
+      "version": "2.19.1",
+      "filename": "lcms2-2.19.1.tar.gz",
+      "bytes": 5728743,
+      "sha256": "bfc54f7bab59fbc921012014a8032e4cba4abd46db47d46b76416a8c0b2815c8",
+      "url": "https://dev-www.libreoffice.org/src/lcms2-2.19.1.tar.gz",
+      "license": "MIT and included file-specific notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-liblangtag",
+      "version": "0.6.8",
+      "filename": "liblangtag-0.6.8.tar.bz2",
+      "bytes": 768482,
+      "sha256": "a96975b79ddd8fef6d9295c083fe3f1afa1a8898a57235d4069255ade44e5cf2",
+      "url": "https://dev-www.libreoffice.org/src/liblangtag-0.6.8.tar.bz2",
+      "license": "LGPL-3.0-or-later OR MPL-2.0; see upstream notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-lpsolve",
+      "version": "5.5",
+      "filename": "26b3e95ddf3d9c077c480ea45874b3b8-lp_solve_5.5.tar.gz",
+      "bytes": 769268,
+      "sha256": "171816288f14215c69e730f7a4f1c325739873e21f946ff83884b350574e6695",
+      "url": "https://dev-www.libreoffice.org/src/26b3e95ddf3d9c077c480ea45874b3b8-lp_solve_5.5.tar.gz",
+      "license": "LGPL-2.1-or-later; see upstream notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-nss-nspr",
+      "version": "3.129/4.39",
+      "filename": "nss-3.129-with-nspr-4.39.tar.gz",
+      "bytes": 88707780,
+      "sha256": "d389064d5e5ef09d597f8ae8dadc066f71e97b982bd7418b835686425fc3a189",
+      "url": "https://dev-www.libreoffice.org/src/nss-3.129-with-nspr-4.39.tar.gz",
+      "license": "MPL-2.0 and included file-specific notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-raptor",
+      "version": "2.0.16",
+      "filename": "raptor2-2.0.16.tar.gz",
+      "bytes": 1750726,
+      "sha256": "089db78d7ac982354bdbf39d973baf09581e6904ac4c92a98c5caadb3de44680",
+      "url": "https://dev-www.libreoffice.org/src/raptor2-2.0.16.tar.gz",
+      "license": "See upstream LICENSE and included file-specific notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-rasqal",
+      "version": "0.9.33",
+      "filename": "1f5def51ca0026cd192958ef07228b52-rasqal-0.9.33.tar.gz",
+      "bytes": 1595647,
+      "sha256": "6924c9ac6570bd241a9669f83b467c728a322470bf34f4b2da4f69492ccfd97c",
+      "url": "https://dev-www.libreoffice.org/src/1f5def51ca0026cd192958ef07228b52-rasqal-0.9.33.tar.gz",
+      "license": "See upstream LICENSE and included file-specific notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-redland",
+      "version": "1.0.17",
+      "filename": "e5be03eda13ef68aabab6e42aa67715e-redland-1.0.17.tar.gz",
+      "bytes": 1621566,
+      "sha256": "de1847f7b59021c16bdc72abb4d8e2d9187cd6124d69156f3326dd34ee043681",
+      "url": "https://dev-www.libreoffice.org/src/e5be03eda13ef68aabab6e42aa67715e-redland-1.0.17.tar.gz",
+      "license": "See upstream LICENSE and included file-specific notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-libetonyek",
+      "version": "0.1.13",
+      "filename": "libetonyek-0.1.13.tar.xz",
+      "bytes": 1514256,
+      "sha256": "032b71cb597edd92a0b270b916188281bc35be55296b263f6817b29adbcb1709",
+      "url": "https://dev-www.libreoffice.org/src/libetonyek-0.1.13.tar.xz",
+      "license": "MPL-2.0 and included file-specific notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-libmwaw",
+      "version": "0.3.23",
+      "filename": "libmwaw-0.3.23.tar.xz",
+      "bytes": 1435752,
+      "sha256": "ac3590f691a2904eb8c7dc8b757b8a29f125f592449e421459ae8fa928b399eb",
+      "url": "https://dev-www.libreoffice.org/src/libmwaw-0.3.23.tar.xz",
+      "license": "MPL-2.0 OR LGPL-2.1-or-later; see upstream notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-libodfgen",
+      "version": "0.1.8",
+      "filename": "libodfgen-0.1.8.tar.xz",
+      "bytes": 386156,
+      "sha256": "55200027fd46623b9bdddd38d275e7452d1b0ff8aeddcad6f9ae6dc25f610625",
+      "url": "https://dev-www.libreoffice.org/src/libodfgen-0.1.8.tar.xz",
+      "license": "MPL-2.0 OR LGPL-2.1-or-later; see upstream notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-liborcus",
+      "version": "0.21.0",
+      "filename": "liborcus-0.21.0.tar.xz",
+      "bytes": 2267752,
+      "sha256": "1c6e473d6b8a63d61d0e6874a1762d6f0e0e78338d763e48ac93126ecde19b37",
+      "url": "https://dev-www.libreoffice.org/src/liborcus-0.21.0.tar.xz",
+      "license": "MPL-2.0 and included file-specific notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-librevenge",
+      "version": "0.0.6",
+      "filename": "librevenge-0.0.6.tar.bz2",
+      "bytes": 522546,
+      "sha256": "52a65e904d255dbdd97a8b7bb28d6574e14f999eb01416aff004502406d0904d",
+      "url": "https://dev-www.libreoffice.org/src/librevenge-0.0.6.tar.bz2",
+      "license": "MPL-2.0 OR LGPL-2.1-or-later; see upstream notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-libstaroffice",
+      "version": "0.0.8",
+      "filename": "libstaroffice-0.0.8.tar.xz",
+      "bytes": 716420,
+      "sha256": "bbca92882e96c55bd1527670866d6bc7529ccb12786da55a2398b60a063378da",
+      "url": "https://dev-www.libreoffice.org/src/libstaroffice-0.0.8.tar.xz",
+      "license": "MPL-2.0 OR LGPL-2.1-or-later; see upstream notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-libwpd",
+      "version": "0.10.3",
+      "filename": "libwpd-0.10.3.tar.xz",
+      "bytes": 534712,
+      "sha256": "2465b0b662fdc5d4e3bebcdc9a79027713fb629ca2bff04a3c9251fdec42dd09",
+      "url": "https://dev-www.libreoffice.org/src/libwpd-0.10.3.tar.xz",
+      "license": "MPL-2.0 OR LGPL-2.1-or-later; see upstream notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-libwpg",
+      "version": "0.3.4",
+      "filename": "libwpg-0.3.4.tar.xz",
+      "bytes": 340428,
+      "sha256": "b55fda9440d1e070630eb2487d8b8697cf412c214a27caee9df69cec7c004de3",
+      "url": "https://dev-www.libreoffice.org/src/libwpg-0.3.4.tar.xz",
+      "license": "MPL-2.0 OR LGPL-2.1-or-later; see upstream notices",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-libwps",
+      "version": "0.4.14",
+      "filename": "libwps-0.4.14.tar.xz",
+      "bytes": 719016,
+      "sha256": "365b968e270e85a8469c6b160aa6af5619a4e6c995dbb04c1ecc1b4dd13e80de",
+      "url": "https://dev-www.libreoffice.org/src/libwps-0.4.14.tar.xz",
+      "license": "MPL-2.0 OR LGPL-2.1-or-later; see upstream notices",
+      "scope": "addendum"
+    },
+    {
       "id": "libreoffice-core",
       "version": "26.8.1.1",
       "filename": "libreoffice-26.8.1.1.tar.xz",

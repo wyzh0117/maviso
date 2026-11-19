@@ -1,8 +1,12 @@
 # Runtime source addendum
 
-This additive source package describes production Runtime fingerprint c099008cff054017a4cda1717572eed7102c3d9c32341a34587cbf18aedf212e. Its manifest has 77 addendum-scoped source inputs and one separately scoped LibreOffice 26.8.1.1 core source archive. The additive tar contains the 77 addendum inputs, and the LibreOffice archive is provided separately. The added inputs cover known LibreOffice dependencies and supplementary source materials. The exact arm64 release configuration and full compiled/link-member source correspondence remain open. The addendum build fails closed on missing or mismatched pinned bytes. Earlier c29f21c1… and a5268c4d… records below are historical checkpoints, not the current Runtime identity. A private delivery does not remove third-party source obligations or complete the broader redistribution review.
+This additive source package describes production Runtime fingerprint c099008cff054017a4cda1717572eed7102c3d9c32341a34587cbf18aedf212e. Its manifest has 105 addendum-scoped source inputs and one separately scoped LibreOffice 26.8.1.1 core source archive. The additive tar contains the 105 addendum inputs, and the LibreOffice archive is provided separately. The added inputs cover known LibreOffice dependencies and supplementary source materials. The exact arm64 release configuration and full compiled/link-member source correspondence remain open. The addendum build fails closed on missing or mismatched pinned bytes. Earlier c29f21c1… and a5268c4d… records below are historical checkpoints, not the current Runtime identity. A private delivery does not remove third-party source obligations or complete the broader redistribution review.
 
 The LibreOffice arm64 bundle includes CPython 3.13.15. Its framework retains the Python license text. Its Python extensions contain code from bzip2 1.0.8 and liblzma from XZ Utils 5.8.4. The addendum includes their TDF-pinned source archives. LibreOffice’s Python patches are in the separately provided core archive. The yt-dlp runtime uses separately pinned CPython and XZ versions.
+
+The addendum also includes 28 TDF-pinned sources matching compiled libraries in the macOS arm64 bundle. The ICU 78.3 source archive includes the exact data payload in the bundled ICU library. The separate ICU Windows resource archive is outside this package.
+
+The bundled LibreOffice LICENSE files retain the TDF bzip2 notice with the 1996–2010 copyright dates. The actual bundled Python extension contains bzip2 1.0.8. Its original 1996–2019 copyright and license are provided intact in `upstream/bzip2-1.0.8.tar.gz`, file `bzip2-1.0.8/LICENSE`.
 
 ## Exact yt-dlp inventory and license boundary
 
