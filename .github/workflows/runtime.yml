@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {persist-credentials: false}
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: runtime_cache
         with:
           path: dist/runtime-downloads
@@ -49,9 +49,18 @@ jobs:
             dist/runtime/evidence/
             dist/runtime-diagnostics/
           if-no-files-found: warn
-      - name: Retain hash-reverified input downloads even after diagnostic failure
+      - name: Verify every pinned Runtime input before a cache save
+        id: verify_runtime_cache_inputs
+        if: always() && !cancelled() && steps.runtime_cache.outcome == 'success' && steps.runtime_cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          while IFS='|' read -r ID FILE SHA SIZE URL; do
+            [[ -z "$ID" || "$ID" == \#* ]] && continue
+            bash scripts/runtime-download.sh --verify "dist/runtime-downloads/$FILE" "$SHA" "$SIZE"
+          done < runtime/artifacts.tsv
+      - name: Retain verified complete input downloads even after diagnostic failure
         uses: actions/cache/save@v4
-        if: always() && steps.runtime_cache.outputs.cache-hit != 'true' && hashFiles('dist/runtime-downloads/*') != ''
+        if: always() && !cancelled() && steps.verify_runtime_cache_inputs.outcome == 'success'
         with:
           path: dist/runtime-downloads
           key: runtime-inputs-${{ runner.arch }}-${{ hashFiles('runtime/artifacts.tsv') }}
