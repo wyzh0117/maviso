@@ -69,7 +69,7 @@ with tarfile.open(archive,'r:gz') as source:
 PY
 cp "$CACHE/THIRD_PARTY_LICENSES.txt" "$OUT/licenses/yt-dlp/THIRD_PARTY_LICENSES.txt"
 cp "$YT_DLP_SOURCE" "$OUT/licenses/yt-dlp/yt-dlp-2026.10.26-no-shahid-source.tar.gz"
-node - "$ROOT/release/runtime-sources.json" "$YT_DLP" "$YT_DLP_SOURCE" "$YT_DLP_ARCHIVE" "$OUT/evidence/yt-dlp-onedir-inventory.json" "$OUT/evidence/yt-dlp-build-provenance.json" "$EXTRACTOR_COUNT" <<'NODE'
+"$OUT/node/bin/node" - "$ROOT/release/runtime-sources.json" "$YT_DLP" "$YT_DLP_SOURCE" "$YT_DLP_ARCHIVE" "$OUT/evidence/yt-dlp-onedir-inventory.json" "$OUT/evidence/yt-dlp-build-provenance.json" "$EXTRACTOR_COUNT" <<'NODE'
 const fs=require('node:fs'),crypto=require('node:crypto');
 const [manifestPath,binaryPath,sourcePath,distributionPath,inventoryPath,outPath,count]=process.argv.slice(2);
 const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
