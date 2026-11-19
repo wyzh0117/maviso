@@ -134,6 +134,36 @@
       "scope": "addendum"
     },
     {
+      "id": "libreoffice-cpython",
+      "version": "3.13.15",
+      "filename": "Python-3.13.15.tar.xz",
+      "bytes": 23160540,
+      "sha256": "1e66a7945a48390ee4c2a4268a0e4185884059a13c4aab6d148aa208deea4a76",
+      "url": "https://dev-www.libreoffice.org/src/Python-3.13.15.tar.xz",
+      "license": "PSF License Version 2 and included historical/file-specific terms",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-bzip2",
+      "version": "1.0.8",
+      "filename": "bzip2-1.0.8.tar.gz",
+      "bytes": 810029,
+      "sha256": "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269",
+      "url": "https://dev-www.libreoffice.org/src/bzip2-1.0.8.tar.gz",
+      "license": "bzip2-1.0.6",
+      "scope": "addendum"
+    },
+    {
+      "id": "libreoffice-xz",
+      "version": "5.8.4",
+      "filename": "xz-5.8.4.tar.gz",
+      "bytes": 2799797,
+      "sha256": "0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9",
+      "url": "https://dev-www.libreoffice.org/src/xz-5.8.4.tar.gz",
+      "license": "0BSD for liblzma; see COPYING for other files in the source archive",
+      "scope": "addendum"
+    },
+    {
       "id": "libreoffice-core",
       "version": "26.8.1.1",
       "filename": "libreoffice-26.8.1.1.tar.xz",
