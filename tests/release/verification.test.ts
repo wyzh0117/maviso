@@ -20,8 +20,18 @@ test('release workflow retains verified source addendum beside exact tested bina
  assert(workflow.includes('bash scripts/release-runtime-sources.sh --addendum-only release-download'));
  const publish=workflow.split('gh release create')[1];
  assert(publish.includes('release-download/maviso-runtime-source-addendum.tar.gz'));
- assert(workflow.includes('sha256sum Maviso-macos26-arm64.zip libreoffice-26.8.1.1.tar.xz maviso-runtime-source-addendum.tar.gz native-acceptance.json > SHA256SUMS'));
+ assert(workflow.includes('sha256sum Maviso-macos26-arm64.zip libreoffice-26.8.1.1.tar.xz maviso-runtime-source-addendum.tar.gz native-acceptance.json Maviso-update.json > SHA256SUMS'));
  assert(workflow.indexOf('--addendum-only')<workflow.indexOf('gh release create'));
+});
+
+test('release verifies and includes its client updater metadata before creating the tag',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const workflow=await readFile(new URL('../../.github/workflows/release.yml',import.meta.url),'utf8');
+ const original=workflow.indexOf('node scripts/release-verify.mjs');
+ const sidecar=workflow.indexOf('node scripts/release-update-metadata.mjs release/publish.json release-download/verified.json release-download/Maviso-macos26-arm64.zip');
+ const tag=workflow.indexOf('gh api --method POST');
+ assert(original>=0&&original<sidecar&&sidecar<tag);
+ assert(workflow.split('gh release create')[1].includes('release-download/Maviso-update.json'));
 });
 
 test('native live credentials follow a successful complete secret-free UI baseline',async()=>{
