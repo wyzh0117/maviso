@@ -58,9 +58,9 @@ function parseStandardHTML(html:string,title?:string,markdownTitle?:string):Docu
  const standardMarkdown=markdownTitle!==undefined&&first?.localName==='h1'&&(following?.matches('section[data-maviso-section]')||standardFooter);
  const savedTitle=standardHTML?first?.querySelector(':scope > h1')?.textContent:standardMarkdown?markdownTitle:undefined;
  const result=newDocument(savedTitle?.trim()?savedTitle:title??inferred);
- let section=result.sections[0];const pendingSources:Array<{block:ContentBlock;oldId:string}>=[];const pendingMedia:Array<{block:ContentBlock;oldId:string;element:Element}>=[];
+ const initialSection=result.sections[0];let section=initialSection;const pendingSources:Array<{block:ContentBlock;oldId:string}>=[];const pendingMedia:Array<{block:ContentBlock;oldId:string;element:Element}>=[];
  const add=(element:any)=>{const tag=element.nodeType===1?element.localName?.toLowerCase():undefined;if(!tag){const text=element.textContent?.trim();if(text)section.blocks.push({id:id(),kind:'paragraph',html:`<p>${escapeHTML(text)}</p>`});return;}
-  if(tag==='section'&&element.getAttribute('data-maviso-section')!==null){const heading=element.querySelector(':scope > h2');section={id:id(),title:heading?.textContent||'正文',blocks:[]};if(result.sections.length===1&&!result.sections[0].blocks.length)result.sections=[];result.sections.push(section);for(const c of Array.from(element.childNodes))if(c!==heading)add(c);return;}
+  if(tag==='section'&&element.getAttribute('data-maviso-section')!==null){const heading=element.querySelector(':scope > h2');section={id:id(),title:heading?.textContent||'正文',blocks:[]};if(result.sections.length===1&&result.sections[0]===initialSection&&!initialSection.blocks.length)result.sections=[];result.sections.push(section);for(const c of Array.from(element.childNodes))if(c!==heading)add(c);return;}
   if(['article','main','body'].includes(tag)){for(const c of Array.from(element.childNodes))add(c);return;}
   if(tag==='h1'&&element===first&&(standardMarkdown||clean.querySelector('section[data-maviso-section]')))return;
   if((tag==='header'&&element.getAttribute('data-maviso-title')!==null)||(tag==='footer'&&(element.getAttribute('data-maviso-metadata')!==null||element.querySelector('h2')?.textContent==='来源与原文件')))return;

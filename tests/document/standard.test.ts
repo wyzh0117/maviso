@@ -156,3 +156,22 @@ test('Markdown fenced code keeps literal Maviso section markup as code',()=>{
  const reopened=parseMarkdown(serializeMarkdown(source));
  assert.deepEqual(reopened.sections[0].blocks.map(block=>block.html),source.sections[0].blocks.map(block=>block.html));
 });
+
+test('standard HTML and Markdown preserve explicitly empty leading sections',async t=>{
+ const doc=parseHTML('<p>Retained body</p>','Section headings');
+ doc.sections[0].title='Main content';
+ doc.sections.unshift({id:'empty-one',title:'First section',blocks:[]},{id:'empty-two',title:'Second section',blocks:[]});
+ for(const [format,reopened] of [
+  ['HTML',parseHTML(serializeHTML(doc))],
+  ['Markdown',parseMarkdown(serializeMarkdown(doc))]
+ ] as const){
+  await t.test(format,()=>{
+   assert.deepEqual(reopened.sections.map(section=>[section.title,section.blocks.length]),
+    [['First section',0],['Second section',0],['Main content',1]]);
+   assert.match(reopened.sections[2].blocks[0].html,/Retained body/);
+  });
+ }
+ const prefaced=parseHTML('<p>Original preface</p><section data-maviso-section="explicit"><h2>Empty explicit section</h2></section>');
+ assert.deepEqual(prefaced.sections.map(section=>[section.title,section.blocks.length]),[['正文',1],['Empty explicit section',0]]);
+ assert.match(prefaced.sections[0].blocks[0].html,/Original preface/);
+});
