@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { parseHTML } from 'linkedom';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -28,4 +28,20 @@ test('original preview preserves page boundaries and only navigates rendered ima
   assert.equal(window.document.querySelector('[aria-label="下一页"]')?.hasAttribute('disabled'), true);
   await ui.act(async () => { (Array.from(window.document.querySelectorAll('button')).find(button => button.textContent?.includes('关闭预览')) as HTMLButtonElement).click(); });
   assert.equal(closed, 1);
+});
+
+test('the Office preview toolbar becomes opaque for either reduced-transparency signal', async () => {
+  const css = await readFile(new URL('../../apps/workspace/src/theme.css', import.meta.url), 'utf8');
+  const toolbar = css.indexOf('.original-preview-toolbar{');
+  assert.ok(toolbar >= 0);
+  assert.match(css.slice(toolbar).split('}', 1)[0], /background:var\(--glass\).*backdrop-filter:var\(--reduced-transparency-backdrop,blur\(14px\)\)/);
+
+  const native = css.indexOf(':root[data-reduced-transparency=true]');
+  const media = css.indexOf('@media(prefers-reduced-transparency:reduce)');
+  assert.ok(native > toolbar && media > native, 'opaque overrides must follow the preview base rule');
+  for (const rules of [css.slice(native, media), css.slice(media)]) {
+    assert.match(rules, /--reduced-transparency-backdrop:none/);
+    assert.match(rules, /\.original-preview-toolbar\)?\{background:var\(--raised\)\}/);
+    assert.match(rules, /\.modal-backdrop\{background:var\(--navigation\)\}/);
+  }
 });

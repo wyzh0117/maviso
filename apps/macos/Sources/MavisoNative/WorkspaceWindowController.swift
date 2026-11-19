@@ -3,7 +3,14 @@ import WebKit
 
 struct NativeThemeBootstrap {
     let theme:String
-    init(preference:String?){theme=preference=="dark" ? "dark":"light"}
+    let reducedTransparency:Bool
+    init(preference:String?,reducedTransparency:Bool=false){
+        theme=preference=="dark" ? "dark":"light"
+        self.reducedTransparency=reducedTransparency
+    }
+    static func transparencyAssignment(_ value:Bool)->String {
+        "document.documentElement?.setAttribute(\"data-reduced-transparency\", \"\(value)\");"
+    }
     var userScript:WKUserScript {
         let source="""
         (() => {
@@ -13,6 +20,7 @@ struct NativeThemeBootstrap {
             const root = document.documentElement;
             if (!root) return false;
             root.setAttribute("data-theme", theme);
+            \(Self.transparencyAssignment(reducedTransparency))
             return true;
           };
           if (!apply()) {
@@ -60,8 +68,8 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
     private var browserVisible=false
     private let schemeHandler:BundledSchemeHandler
     public init(workspaceRoot:URL=NativeResources.workspace,browserConfiguration:WKWebViewConfiguration=WKWebViewConfiguration(),applicationRoot:URL?=nil,serviceResources:URL?=nil,hostServices:NativeHostServices?=nil,acceptanceSession:IsolatedAcceptanceSession?=nil,themePreferences:any ThemePreferenceStore=StandardThemePreferences()) {
-        let initialTheme=NativeThemeBootstrap(preference:themePreferences.loadTheme())
         let proof=workspaceRoot.standardizedFileURL==NativeResources.root.appendingPathComponent("Web").standardizedFileURL
+        let initialTheme=NativeThemeBootstrap(preference:themePreferences.loadTheme(),reducedTransparency:!proof && NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
         productMode = !proof
         var service:NativeHostServices?,failure:String?
         if !proof{do{
@@ -111,6 +119,9 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         services?.window=window
         services?.onEvent={ [weak self] type,payload in self?.emit(type,payload:payload) }
         glassHeader.onThemeChange={ [weak self] value in self?.setTheme(value) }
+        if productMode {
+            NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(accessibilityDisplayOptionsChanged(_:)),name:NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,object:nil)
+        }
         setTheme(initialTheme.theme,persist:false)
         layoutViews()
         workspace.load(URLRequest(url:URL(string:"maviso://app/index.html")!))
@@ -132,6 +143,14 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         glassHeader.themeControl.selectedSegment=value=="dark" ? 1:0
         if persist {themePreferences.saveTheme(value)}
         emit("theme.changed",payload:["theme":value])
+    }
+    @objc private func accessibilityDisplayOptionsChanged(_ notification:Notification) {
+        Task { @MainActor [weak self] in self?.applyReducedTransparency() }
+    }
+    private func applyReducedTransparency() {
+        guard productMode,BridgePolicy.permits(url:workspace.url,isMainFrame:true) else{return}
+        let script=NativeThemeBootstrap.transparencyAssignment(glassHeader.isReducedTransparency)
+        workspace.evaluateJavaScript(script,completionHandler:nil)
     }
     public func emit(_ type:String,payload:[String:Any]) { deliver(["type":type,"payload":payload],function:"emit") }
     private func deliver(_ object:[String:Any],function:String) {
@@ -276,5 +295,8 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         if !allowed {rejectedBridgeRequests += 1}
         decisionHandler(allowed ? .allow:.cancel)
     }
-    public func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) { emit("theme.changed",payload:["theme":theme]);emit("host.loaded",payload:[:]) }
+    public func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
+        applyReducedTransparency()
+        emit("theme.changed",payload:["theme":theme]);emit("host.loaded",payload:[:])
+    }
 }
