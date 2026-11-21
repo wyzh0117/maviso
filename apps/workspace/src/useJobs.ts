@@ -3,6 +3,7 @@ import type { JobRecord } from '../../../packages/contracts/src/index.ts';
 import {TaskSlots,acceptJobUpdate,isTerminal} from './jobs.ts';
 import { request,on,messageOf } from './bridge.ts';
 export type JobCompletion=(result:unknown,job:JobRecord)=>void;
+export type JobAccepted=(job:JobRecord)=>void;
 const stoppedMessage='本地任务进程已停止；未完成的结果未应用，输入和草稿已保留，可以重试。';
 export function useJobs(report:(message:string)=>void){
  const [jobs,setJobs]=useState<Record<string,JobRecord>>({});
@@ -44,13 +45,15 @@ export function useJobs(report:(message:string)=>void){
   }).catch(e=>{if(currentEpoch!==epoch.current)return;if(!pollWarnings.current.has(job.jobId)){pollWarnings.current.add(job.jobId);reportRef.current(`暂时无法查询任务状态，尚未确认完成：${messageOf(e)}`)}});},2000);
   return()=>clearInterval(timer);
  },[accept]);
- const run=useCallback(async(kind:string,input:unknown,documentRef:string|undefined,slot:string,complete:JobCompletion)=>{
+ const run=useCallback(async(kind:string,input:unknown,documentRef:string|undefined,slot:string,complete:JobCompletion,onAccepted?:JobAccepted)=>{
   if(!slots.current.reserve(slot))return;const currentEpoch=epoch.current;
   try{
    const job=await request<JobRecord>('tasks.start',{kind,input,documentRef});
    if(currentEpoch!==epoch.current){early.current.delete(job.jobId);throw Object.assign(new Error(stoppedMessage),{code:'worker_stopped'});}
+   const buffered=early.current.get(job.jobId);early.current.delete(job.jobId);const accepted=buffered??job;
    slots.current.bind(slot,job.jobId);callbacks.current.set(job.jobId,complete);
-   const buffered=early.current.get(job.jobId);early.current.delete(job.jobId);accept(buffered??job);return records.current[job.jobId];
+   try{onAccepted?.(accepted)}catch(error){reportRef.current(messageOf(error))}
+   accept(accepted);return records.current[job.jobId];
   }catch(e){if(currentEpoch===epoch.current){slots.current.release(slot);reportRef.current(messageOf(e));}throw e;}
  },[accept]);
  const cancel=useCallback(async(jobId:string)=>{
