@@ -113,6 +113,146 @@ public enum MavisoUpdateStatusFile {
     }
 }
 
+public enum MavisoUpdateDecision:Equatable,Sendable {
+    case cancel
+    case install(deadline:UInt64)
+}
+
+enum MavisoUpdateDecisionRead:Equatable {
+    case missing
+    case decision(MavisoUpdateDecision)
+    case invalid
+}
+
+public enum MavisoUpdateDecisionFile {
+    private static let name="decision"
+    private static let maxBytes=64
+    private static let installWindow:TimeInterval=10
+
+    public static func monotonicNow()->UInt64{mach_continuous_time()}
+    public static func installDeadline()->UInt64{installDeadline(from:monotonicNow())}
+    public static func installDeadline(from now:UInt64)->UInt64 {
+        let window=installWindowTicks
+        return now<=UInt64.max-window ? now+window:UInt64.max
+    }
+
+    static var installWindowTicks:UInt64 {
+        var timebase=mach_timebase_info_data_t()
+        mach_timebase_info(&timebase)
+        let nanoseconds=installWindow*1_000_000_000
+        return UInt64(nanoseconds*Double(timebase.denom)/Double(timebase.numer))
+    }
+
+    static func isFreshInstallDeadline(_ deadline:UInt64,now:UInt64)->Bool {
+        deadline>now && deadline-now<=installWindowTicks
+    }
+
+    @discardableResult public static func publishCancel(to root:URL)throws->Bool {
+        try publish(Data("cancel\n".utf8),to:root)
+    }
+
+    @discardableResult public static func publishInstall(deadline:UInt64,to root:URL)throws->Bool {
+        try publish(Data("install \(deadline)\n".utf8),to:root)
+    }
+
+    static func read(from root:URL)->MavisoUpdateDecisionRead {
+        guard let directory=try? openSecureDirectory(root) else{return .invalid}
+        defer{close(directory)}
+        let file=openat(directory,name,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW)
+        if file<0{return errno==ENOENT ? .missing:.invalid}
+        defer{close(file)}
+        var info=stat()
+        guard fstat(file,&info)==0,validRecordMetadata(type:info.st_mode & mode_t(S_IFMT),owner:info.st_uid,mode:info.st_mode,size:info.st_size,expectedOwner:getuid()) else{return .invalid}
+        var bytes=[UInt8](repeating:0,count:Int(info.st_size)),offset=0
+        let size=bytes.count
+        while offset<size {
+            let count=bytes.withUnsafeMutableBytes{raw in Darwin.read(file,raw.baseAddress!.advanced(by:offset),size-offset)}
+            if count<0 && errno==EINTR{continue}
+            guard count>0 else{return .invalid}
+            offset+=count
+        }
+        var extra:UInt8=0
+        guard Darwin.read(file,&extra,1)==0,let text=String(bytes:bytes,encoding:.ascii) else{return .invalid}
+        if text=="cancel\n"{return .decision(.cancel)}
+        guard text.hasPrefix("install "),text.hasSuffix("\n"),text.filter({$0=="\n"}).count==1 else{return .invalid}
+        let digits=String(text.dropFirst("install ".count).dropLast())
+        guard let deadline=UInt64(digits),String(deadline)==digits else{return .invalid}
+        return .decision(.install(deadline:deadline))
+    }
+
+    static func rootIsAvailable(_ root:URL)->Bool {
+        guard let directory=try? openSecureDirectory(root) else{return false}
+        close(directory)
+        return true
+    }
+
+    static func validRecordMetadata(type:mode_t,owner:uid_t,mode:mode_t,size:off_t,expectedOwner:uid_t)->Bool {
+        validRecordOwner(type:type,owner:owner,mode:mode,expectedOwner:expectedOwner) && size>0 && size<=off_t(maxBytes)
+    }
+
+    private static func openSecureDirectory(_ root:URL)throws->Int32 {
+        let paths=try MavisoUpdateControl.paths(root)
+        let suffix=String(paths.root.lastPathComponent.dropFirst("MavisoUpdateControl-".count))
+        guard paths.root==root.standardizedFileURL,root.isFileURL,
+              paths.root.lastPathComponent.hasPrefix("MavisoUpdateControl-"),UUID(uuidString:suffix) != nil else{throw MavisoUpdateError.invalid("更新控制目录不受信")}
+        let directory=open(paths.root.path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW)
+        guard directory>=0 else{throw MavisoUpdateError.invalid("更新控制目录无法打开")}
+        var info=stat()
+        guard fstat(directory,&info)==0,info.st_mode & mode_t(S_IFMT)==mode_t(S_IFDIR),info.st_uid==getuid(),info.st_mode & 0o7777==0o700 else {
+            close(directory)
+            throw MavisoUpdateError.invalid("更新控制目录不受信")
+        }
+        return directory
+    }
+
+    private static func publish(_ data:Data,to root:URL)throws->Bool {
+        guard data.count<=maxBytes else{throw MavisoUpdateError.invalid("更新决策记录过长")}
+        let directory=try openSecureDirectory(root)
+        defer{close(directory)}
+        let temporary=".decision-\(UUID().uuidString).tmp"
+        let file=openat(directory,temporary,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0o600)
+        guard file>=0 else{throw MavisoUpdateError.install("无法建立更新决策记录")}
+        var removeTemporary=true
+        defer{close(file);if removeTemporary && unlinkat(directory,temporary,0)==0{_ = fsync(directory)}}
+        var info=stat()
+        guard fstat(file,&info)==0,validRecordOwner(type:info.st_mode & mode_t(S_IFMT),owner:info.st_uid,mode:info.st_mode,expectedOwner:getuid()) else{throw MavisoUpdateError.invalid("更新决策暂存文件不受信")}
+        var offset=0
+        let written=data.withUnsafeBytes{raw->Bool in
+            while offset<raw.count {
+                let count=Darwin.write(file,raw.baseAddress!.advanced(by:offset),raw.count-offset)
+                if count<0 && errno==EINTR{continue}
+                guard count>0 else{return false}
+                offset+=count
+            }
+            return true
+        }
+        guard written,fsync(file)==0 else{throw MavisoUpdateError.install("无法安全保存更新决策")}
+        var afterWrite=stat()
+        guard fstat(file,&afterWrite)==0,validRecordMetadata(type:afterWrite.st_mode & mode_t(S_IFMT),owner:afterWrite.st_uid,mode:afterWrite.st_mode,size:afterWrite.st_size,expectedOwner:getuid()) else{throw MavisoUpdateError.invalid("更新决策记录不受信")}
+        let published=linkat(directory,temporary,directory,name,0)==0
+        if !published {
+            guard errno==EEXIST,let expected=decision(forCanonicalData:data),read(from:root) == .decision(expected) else{throw MavisoUpdateError.install("更新决策冲突或发布失败")}
+        }
+        _=fsync(directory)
+        if unlinkat(directory,temporary,0)==0{removeTemporary=false;_ = fsync(directory)}
+        else if errno==ENOENT{removeTemporary=false}
+        return true
+    }
+
+    private static func decision(forCanonicalData data:Data)->MavisoUpdateDecision? {
+        guard let text=String(data:data,encoding:.ascii) else{return nil}
+        if text=="cancel\n"{return .cancel}
+        guard text.hasPrefix("install "),text.hasSuffix("\n") else{return nil}
+        let digits=String(text.dropFirst("install ".count).dropLast())
+        guard let deadline=UInt64(digits),String(deadline)==digits else{return nil}
+        return .install(deadline:deadline)
+    }
+
+    private static func validRecordOwner(type:mode_t,owner:uid_t,mode:mode_t,expectedOwner:uid_t)->Bool {
+        type==mode_t(S_IFREG) && owner==expectedOwner && mode & 0o7777==0o600
+    }
+}
+
 public enum MavisoUpdateHelperRunner {
     @discardableResult
     public static func install(manifestURL:URL,currentBundleURL:URL,controlRoot:URL,parentPID:Int32,expectedTargetIdentity:MavisoUpdateTargetIdentity?=nil,isolatedDocumentRoot:URL?=nil,waitLimit:TimeInterval=180,healthLimit:TimeInterval=45)throws->MavisoUpdateStatus? {
@@ -135,16 +275,23 @@ public enum MavisoUpdateHelperRunner {
             let candidateIdentity=try MavisoUpdatePackage.bundleFileIdentity(at:candidate)
             stagedIdentity=candidateIdentity
             try? FileManager.default.removeItem(at:control.health)
+            if parentPID>1 && getppid() != parentPID{throw MavisoUpdateError.install("应用在更新助手准备就绪前已退出")}
             try MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"ready",version:verified.manifest.version,build:verified.manifest.build),to:control.root)
-            let started=ProcessInfo.processInfo.systemUptime
-            while processIsAlive(parentPID) {
-                if MavisoUpdateStatusFile.read(from:control.root)?.state=="cancel"{throw MavisoUpdateError.install("用户取消了更新")}
-                if ProcessInfo.processInfo.systemUptime-started>waitLimit{throw MavisoUpdateError.install("应用未能正常退出，原应用保持不变")}
-                Thread.sleep(forTimeInterval:0.2)
+            if parentPID != 0 {
+                switch try awaitInstallDecision(controlRoot:control.root,parentPID:parentPID) {
+                case .cancel:
+                    MavisoUpdatePackage.discard(verified)
+                    let cancelled=MavisoUpdateStatus(state:"cancelled",version:verified.manifest.version,build:verified.manifest.build)
+                    try MavisoUpdateStatusFile.write(cancelled,to:control.root)
+                    waitForTerminalHandoff(controlRoot:control.root,stagingRoot:verified.stagingRoot,parentPID:parentPID)
+                    return nil
+                case .install:
+                    try waitForInstallParentExit(parentPID:parentPID,limit:waitLimit)
+                }
             }
             if let isolatedRoot{try requireIsolatedRootAbsent(isolatedRoot)}
             try MavisoUpdatePackage.validateExtractedCandidate(candidate,for:verified,expectedIdentity:candidateIdentity)
-            guard noOtherMavisoProcess(at:currentBundleURL,except:parentPID) else{throw MavisoUpdateError.install("仍有此应用的其它窗口在运行；原应用保持不变")}
+            guard noOtherMavisoProcess(at:currentBundleURL,except:0) else{throw MavisoUpdateError.install("仍有此应用的其它窗口在运行；原应用保持不变")}
             try MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"installing",version:verified.manifest.version,build:verified.manifest.build),to:control.root)
             try MavisoUpdatePackage.requireCurrentTargetUnchanged(verified)
             try MavisoAtomicBundleSwap.exchange(currentBundleURL,with:candidate,expectedCurrent:MavisoFileIdentity(device:verified.targetIdentity.bundleDevice,inode:verified.targetIdentity.bundleInode),expectedCurrentParent:MavisoFileIdentity(device:verified.targetIdentity.parentDevice,inode:verified.targetIdentity.parentInode),expectedStaged:candidateIdentity)
@@ -202,7 +349,14 @@ public enum MavisoUpdateHelperRunner {
                 return result
             } else {
                 if let update{MavisoUpdatePackage.discard(update)}
-                try? MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"failed",message:error.localizedDescription),to:control.root)
+                let failed=MavisoUpdateStatus(state:"failed",message:error.localizedDescription)
+                let statusWritten=(try? MavisoUpdateStatusFile.write(failed,to:control.root)) != nil
+                if parentPID>1,statusWritten {
+                    waitForTerminalHandoff(controlRoot:control.root,stagingRoot:update?.stagingRoot,parentPID:parentPID)
+                } else if parentPID>1 && getppid() != parentPID {
+                    if let update{try? FileManager.default.removeItem(at:update.stagingRoot)}
+                    MavisoUpdateControl.remove(control.root)
+                }
             }
             if exchanged{throw error}
             return nil
@@ -311,6 +465,43 @@ public enum MavisoUpdateHelperRunner {
     private static func processIsAlive(_ pid:Int32)->Bool {
         guard pid>1 else{return false};if kill(pid,0)==0{return true};return errno==EPERM
     }
+
+    static func awaitInstallDecision(controlRoot:URL,parentPID:Int32,now:()->UInt64={MavisoUpdateDecisionFile.monotonicNow()},isDirectParent:(Int32)->Bool={getppid()==$0},pollInterval:TimeInterval=0.2)throws->MavisoUpdateDecision {
+        while true {
+            switch MavisoUpdateDecisionFile.read(from:controlRoot) {
+            case .decision(.cancel):
+                guard isDirectParent(parentPID),MavisoUpdateStatusFile.read(from:controlRoot)?.state=="ready" else{throw MavisoUpdateError.install("更新助手的父进程已退出")}
+                return .cancel
+            case .decision(.install(let deadline)):
+                guard MavisoUpdateDecisionFile.isFreshInstallDeadline(deadline,now:now()),MavisoUpdateStatusFile.read(from:controlRoot)?.state=="ready" else{throw MavisoUpdateError.install("更新许可已过期或无效")}
+                return .install(deadline:deadline)
+            case .invalid:throw MavisoUpdateError.install("更新决策记录无效")
+            case .missing:
+                guard isDirectParent(parentPID) else{throw MavisoUpdateError.install("应用在选择更新操作前已退出")}
+                Thread.sleep(forTimeInterval:pollInterval)
+            }
+        }
+    }
+
+    static func waitForInstallParentExit(parentPID:Int32,limit:TimeInterval,parentIsDirect:(Int32)->Bool={getppid()==$0},uptime:()->TimeInterval={ProcessInfo.processInfo.systemUptime},pollInterval:TimeInterval=0.2)throws {
+        let started=uptime()
+        while parentIsDirect(parentPID) {
+            if uptime()-started>limit{throw MavisoUpdateError.install("应用未能正常退出，原应用保持不变")}
+            Thread.sleep(forTimeInterval:pollInterval)
+        }
+    }
+
+    static func waitForTerminalHandoff(controlRoot:URL,stagingRoot:URL?,parentPID:Int32,parentIsDirect:(Int32)->Bool={getppid()==$0},pollInterval:TimeInterval=0.2) {
+        while MavisoUpdateDecisionFile.rootIsAvailable(controlRoot) {
+            guard parentIsDirect(parentPID) else {
+                if let stagingRoot{try? FileManager.default.removeItem(at:stagingRoot)}
+                MavisoUpdateControl.remove(controlRoot)
+                return
+            }
+            Thread.sleep(forTimeInterval:pollInterval)
+        }
+    }
+
     private static func waitForHealth(_ root:URL,limit:TimeInterval)->Bool {
         let deadline=ProcessInfo.processInfo.systemUptime+limit
         while ProcessInfo.processInfo.systemUptime<deadline {

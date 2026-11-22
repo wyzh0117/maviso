@@ -70,6 +70,158 @@ final class UpdatePackageTests:XCTestCase {
         XCTAssertEqual(MavisoUpdateStatusFile.read(from:control.root)?.state,"ready")
     }
 
+    func testUpdateDecisionPublishesOnePrivateImmutableRecord()throws {
+        let control=try MavisoUpdateControl.create();defer{MavisoUpdateControl.remove(control.root)}
+        try MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"ready"),to:control.root)
+        let deadline=MavisoUpdateDecisionFile.installDeadline()
+        XCTAssertTrue(try MavisoUpdateDecisionFile.publishInstall(deadline:deadline,to:control.root))
+        XCTAssertTrue(try MavisoUpdateDecisionFile.publishInstall(deadline:deadline,to:control.root))
+        XCTAssertEqual(MavisoUpdateDecisionFile.read(from:control.root),.decision(.install(deadline:deadline)))
+        XCTAssertThrowsError(try MavisoUpdateDecisionFile.publishCancel(to:control.root))
+        XCTAssertEqual(try Set(FileManager.default.contentsOfDirectory(atPath:control.root.path)),Set(["decision","state.json"]))
+        XCTAssertEqual(try Data(contentsOf:control.root.appendingPathComponent("decision")),Data("install \(deadline)\n".utf8))
+    }
+
+    func testConcurrentInstallAndCancelHaveOneAtomicWinner()throws {
+        let control=try MavisoUpdateControl.create();defer{MavisoUpdateControl.remove(control.root)}
+        try MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"ready"),to:control.root)
+        let gate=DispatchSemaphore(value:0),group=DispatchGroup(),lock=NSLock()
+        var successes=0
+        for decision in 0..<2 {
+            group.enter()
+            DispatchQueue.global().async {
+                gate.wait()
+                let succeeded:Bool
+                do {
+                    if decision==0{try MavisoUpdateDecisionFile.publishCancel(to:control.root)}
+                    else{try MavisoUpdateDecisionFile.publishInstall(deadline:MavisoUpdateDecisionFile.installDeadline(),to:control.root)}
+                    succeeded=true
+                } catch {succeeded=false}
+                lock.lock();if succeeded{successes+=1};lock.unlock()
+                group.leave()
+            }
+        }
+        gate.signal();gate.signal()
+        XCTAssertEqual(group.wait(timeout:.now()+3),.success)
+        XCTAssertEqual(successes,1)
+        XCTAssertNotEqual(MavisoUpdateDecisionFile.read(from:control.root),.missing)
+        XCTAssertEqual(try Set(FileManager.default.contentsOfDirectory(atPath:control.root.path)),Set(["decision","state.json"]))
+    }
+
+    func testDecisionReaderRejectsUnsafeOrMalformedRecords()throws {
+        try assertInvalidDecision{url in let target=url.deletingLastPathComponent().appendingPathComponent("target");try Data("cancel\n".utf8).write(to:target);XCTAssertEqual(symlink(target.path,url.path),0)}
+        try assertInvalidDecision{url in XCTAssertEqual(mkfifo(url.path,0o600),0)}
+        try assertInvalidDecision{url in try makeDirectory(url)}
+        try assertInvalidDecision(mode:nil){url in try Data("cancel\n".utf8).write(to:url);XCTAssertEqual(chmod(url.path,0o644),0)}
+        try assertInvalidDecision{url in try Data("install 123".utf8).write(to:url)}
+        try assertInvalidDecision{url in try Data(repeating:65,count:65).write(to:url)}
+        try assertInvalidDecision{url in try Data([0xff,0x0a]).write(to:url)}
+        try assertInvalidDecision{url in try Data("cancel".utf8).write(to:url)}
+        let otherUID=getuid()==uid_t.max ? getuid()-1:getuid()+1
+        XCTAssertFalse(MavisoUpdateDecisionFile.validRecordMetadata(type:mode_t(S_IFREG),owner:otherUID,mode:0o600,size:7,expectedOwner:getuid()))
+        XCTAssertTrue(MavisoUpdateDecisionFile.validRecordMetadata(type:mode_t(S_IFREG),owner:getuid(),mode:0o600,size:7,expectedOwner:getuid()))
+        let unsafeRoot=try MavisoUpdateControl.create()
+        defer{_ = chmod(unsafeRoot.root.path,0o700);MavisoUpdateControl.remove(unsafeRoot.root)}
+        XCTAssertEqual(chmod(unsafeRoot.root.path,0o755),0)
+        XCTAssertEqual(MavisoUpdateDecisionFile.read(from:unsafeRoot.root),.invalid)
+        XCTAssertThrowsError(try MavisoUpdateDecisionFile.publishCancel(to:unsafeRoot.root))
+    }
+
+    func testReadyWaitHasNoParentExitTimeoutAndInstallMayBeReadAfterParentExit()throws {
+        let control=try MavisoUpdateControl.create();defer{MavisoUpdateControl.remove(control.root)}
+        try MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"ready"),to:control.root)
+        let now=MavisoUpdateDecisionFile.monotonicNow(),deadline=now+MavisoUpdateDecisionFile.installWindowTicks
+        let gate=DispatchSemaphore(value:0),lock=NSLock()
+        var result:MavisoUpdateDecision?
+        DispatchQueue.global().async {
+            let received=try? MavisoUpdateHelperRunner.awaitInstallDecision(controlRoot:control.root,parentPID:999,now:{now},isDirectParent:{_ in true},pollInterval:0.005)
+            lock.lock();result=received;lock.unlock();gate.signal()
+        }
+        Thread.sleep(forTimeInterval:0.05)
+        XCTAssertEqual(MavisoUpdateStatusFile.read(from:control.root)?.state,"ready")
+        XCTAssertEqual(MavisoUpdateDecisionFile.read(from:control.root),.missing)
+        XCTAssertTrue(try MavisoUpdateDecisionFile.publishInstall(deadline:deadline,to:control.root))
+        XCTAssertEqual(gate.wait(timeout:.now()+2),.success)
+        lock.lock();let accepted=result;lock.unlock()
+        XCTAssertEqual(accepted,.install(deadline:deadline))
+        XCTAssertNoThrow(try MavisoUpdateHelperRunner.waitForInstallParentExit(parentPID:999,limit:0.01,parentIsDirect:{_ in false},uptime:{1}))
+        let afterExit=try MavisoUpdateControl.create();defer{MavisoUpdateControl.remove(afterExit.root)}
+        try MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"ready"),to:afterExit.root)
+        let lateDeadline=MavisoUpdateDecisionFile.installDeadline()
+        try MavisoUpdateDecisionFile.publishInstall(deadline:lateDeadline,to:afterExit.root)
+        XCTAssertEqual(try MavisoUpdateHelperRunner.awaitInstallDecision(controlRoot:afterExit.root,parentPID:999,now:{MavisoUpdateDecisionFile.monotonicNow()},isDirectParent:{_ in false},pollInterval:0),.install(deadline:lateDeadline))
+        var elapsed:TimeInterval=0
+        XCTAssertThrowsError(try MavisoUpdateHelperRunner.waitForInstallParentExit(parentPID:999,limit:0.01,parentIsDirect:{_ in true},uptime:{elapsed+=0.02;return elapsed},pollInterval:0))
+
+        let expired=try MavisoUpdateControl.create();defer{MavisoUpdateControl.remove(expired.root)}
+        try MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"ready"),to:expired.root)
+        try MavisoUpdateDecisionFile.publishInstall(deadline:now-1,to:expired.root)
+        XCTAssertThrowsError(try MavisoUpdateHelperRunner.awaitInstallDecision(controlRoot:expired.root,parentPID:999,now:{now},isDirectParent:{_ in false},pollInterval:0))
+    }
+
+    func testMissingOrCancelDecisionCannotProceedAfterDirectParentExit()throws {
+        let missing=try MavisoUpdateControl.create();defer{MavisoUpdateControl.remove(missing.root)}
+        try MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"ready"),to:missing.root)
+        XCTAssertThrowsError(try MavisoUpdateHelperRunner.awaitInstallDecision(controlRoot:missing.root,parentPID:999,isDirectParent:{_ in false},pollInterval:0))
+
+        let cancelled=try MavisoUpdateControl.create();defer{MavisoUpdateControl.remove(cancelled.root)}
+        try MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"ready"),to:cancelled.root)
+        try MavisoUpdateDecisionFile.publishCancel(to:cancelled.root)
+        XCTAssertEqual(try MavisoUpdateHelperRunner.awaitInstallDecision(controlRoot:cancelled.root,parentPID:999,isDirectParent:{_ in true},pollInterval:0),.cancel)
+        XCTAssertThrowsError(try MavisoUpdateHelperRunner.awaitInstallDecision(controlRoot:cancelled.root,parentPID:999,isDirectParent:{_ in false},pollInterval:0))
+
+        let failed=try MavisoUpdateControl.create();defer{MavisoUpdateControl.remove(failed.root)}
+        try MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"failed"),to:failed.root)
+        try MavisoUpdateDecisionFile.publishInstall(deadline:MavisoUpdateDecisionFile.installDeadline(),to:failed.root)
+        XCTAssertThrowsError(try MavisoUpdateHelperRunner.awaitInstallDecision(controlRoot:failed.root,parentPID:999,isDirectParent:{_ in true},pollInterval:0))
+    }
+
+    func testTerminalHandoffWaitsForConsumptionAndCleansOnlyOwnSession()throws {
+        let consumed=try MavisoUpdateControl.create(),orphaned=try MavisoUpdateControl.create(),other=try MavisoUpdateControl.create()
+        defer{MavisoUpdateControl.remove(consumed.root);MavisoUpdateControl.remove(orphaned.root);MavisoUpdateControl.remove(other.root)}
+        try MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"failed"),to:consumed.root)
+        try MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"cancelled"),to:orphaned.root)
+        let stage=try makeRoot(),otherStage=try makeRoot()
+        let gate=DispatchSemaphore(value:0)
+        DispatchQueue.global().async {
+            MavisoUpdateHelperRunner.waitForTerminalHandoff(controlRoot:consumed.root,stagingRoot:nil,parentPID:999,parentIsDirect:{_ in true},pollInterval:0.005)
+            gate.signal()
+        }
+        Thread.sleep(forTimeInterval:0.03)
+        XCTAssertTrue(MavisoUpdateDecisionFile.rootIsAvailable(consumed.root))
+        XCTAssertEqual(MavisoUpdateStatusFile.read(from:consumed.root)?.state,"failed")
+        MavisoUpdateControl.remove(consumed.root)
+        XCTAssertEqual(gate.wait(timeout:.now()+2),.success)
+
+        MavisoUpdateHelperRunner.waitForTerminalHandoff(controlRoot:orphaned.root,stagingRoot:stage,parentPID:999,parentIsDirect:{_ in false},pollInterval:0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath:stage.path))
+        XCTAssertFalse(MavisoUpdateDecisionFile.rootIsAvailable(orphaned.root))
+        XCTAssertTrue(MavisoUpdateDecisionFile.rootIsAvailable(other.root))
+        XCTAssertTrue(FileManager.default.fileExists(atPath:otherStage.path))
+    }
+
+    func testReadyModalRechecksAndNeverWritesStatus()throws {
+        let packageRoot=URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let app=try String(contentsOf:packageRoot.appendingPathComponent("Sources/MavisoApp/UpdateMenuController.swift"),encoding:.utf8)
+        let runner=try String(contentsOf:packageRoot.appendingPathComponent("Sources/MavisoNative/UpdateRunner.swift"),encoding:.utf8)
+        let start=try XCTUnwrap(app.range(of:"case \"ready\":").map(\.lowerBound)),end=try XCTUnwrap(app.range(of:"case \"verifying\",\"installing\":").map(\.lowerBound))
+        let ready=app[start..<end]
+        let modal=try XCTUnwrap(ready.range(of:"alert.runModal()")),refresh=try XCTUnwrap(ready.range(of:"MavisoUpdateStatusFile.read(from:decisionRoot)"))
+        XCTAssertLessThan(modal.lowerBound,refresh.lowerBound)
+        XCTAssertTrue(ready.contains("decisionHelper.isRunning"))
+        XCTAssertTrue(ready.contains("publishCancel"));XCTAssertTrue(ready.contains("publishInstall"))
+        let publish=try XCTUnwrap(ready.range(of:"publishInstall")),terminate=try XCTUnwrap(ready.range(of:"NSApp.terminate(nil)"))
+        XCTAssertLessThan(publish.lowerBound,terminate.lowerBound)
+        XCTAssertTrue(ready.contains("recoveryRequired=true"))
+        XCTAssertFalse(ready.contains("stopPolling()"));XCTAssertFalse(ready.contains("cleanupControl()"))
+        XCTAssertFalse(app.contains("MavisoUpdateStatusFile.write"))
+        XCTAssertTrue(runner.contains("if parentPID != 0"))
+        XCTAssertTrue(runner.contains("getppid()==$0"))
+        XCTAssertTrue(runner.contains("case .install:\n                    try waitForInstallParentExit"))
+        let rollbackWait=try XCTUnwrap(runner.range(of:"private static func waitForParent"))
+        XCTAssertTrue(runner[rollbackWait.lowerBound...].contains("state==\"cancel\""))
+    }
+
     func testRollbackReverseSwapFailurePreservesBundlesAndReportsRecoveryPaths()throws{
         let root=try makeRoot(),current=root.appendingPathComponent("Install/Maviso.app",isDirectory:true),backup=root.appendingPathComponent("Backup/Maviso.app",isDirectory:true),control=try MavisoUpdateControl.create()
         defer{MavisoUpdateControl.remove(control.root)}
@@ -209,6 +361,14 @@ final class UpdatePackageTests:XCTestCase {
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
         XCTAssertEqual(try MavisoUpdateHelperRunner.validateIsolatedRoot(root),root)
         XCTAssertThrowsError(try MavisoUpdateHelperRunner.requireIsolatedRootAbsent(root))
+    }
+
+    private func assertInvalidDecision(mode:mode_t?=0o600,_ create:(URL)throws->Void)throws {
+        let control=try MavisoUpdateControl.create();defer{MavisoUpdateControl.remove(control.root)}
+        let file=control.root.appendingPathComponent("decision")
+        try create(file)
+        if let mode {var info=stat();if lstat(file.path,&info)==0,info.st_mode & mode_t(S_IFMT)==mode_t(S_IFREG){XCTAssertEqual(chmod(file.path,mode),0)}}
+        XCTAssertEqual(MavisoUpdateDecisionFile.read(from:control.root),.invalid)
     }
 
     private func makeRoot()throws->URL {

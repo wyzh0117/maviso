@@ -98,14 +98,34 @@ final class MavisoUpdateMenuController:NSObject,NSMenuItemValidation {
         guard let status else{return}
         switch status.state {
         case "ready":
-            guard !readyPromptShown,let update=currentUpdate else{return};readyPromptShown=true;closeBusy()
+            guard !readyPromptShown,let update=currentUpdate,let decisionRoot=self.controlRoot,let decisionHelper=helper else{return}
+            readyPromptShown=true;closeBusy()
             let alert=NSAlert();alert.messageText="Maviso \(update.manifest.version) (build \(update.manifest.build)) 已通过验证。";alert.informativeText="现在退出应用并安装。若启动健康检查失败，更新器会原子恢复旧版本。";alert.addButton(withTitle:"退出并安装");alert.addButton(withTitle:"稍后")
-            if alert.runModal() == .alertFirstButtonReturn{NSApp.terminate(nil)}else{try? MavisoUpdateStatusFile.write(MavisoUpdateStatus(state:"cancel"),to:controlRoot)}
+            let install=alert.runModal() == .alertFirstButtonReturn
+            let decisionTime=MavisoUpdateDecisionFile.monotonicNow(),installDeadline=MavisoUpdateDecisionFile.installDeadline(from:decisionTime)
+            let latest=MavisoUpdateStatusFile.read(from:decisionRoot),helperIsRunning=decisionHelper.isRunning
+            guard self.controlRoot==decisionRoot,helper === decisionHelper,latest?.state=="ready",helperIsRunning else{
+                if self.controlRoot==decisionRoot,helper === decisionHelper,!helperIsRunning,
+                   latest==nil || ["ready","verifying","installing"].contains(latest?.state ?? "") {handleUnexpectedHelperExit()}
+                return
+            }
+            do {
+                if install {
+                    try MavisoUpdateDecisionFile.publishInstall(deadline:installDeadline,to:decisionRoot)
+                    NSApp.terminate(nil)
+                } else {
+                    try MavisoUpdateDecisionFile.publishCancel(to:decisionRoot)
+                }
+            } catch {
+                timer?.invalidate();timer=nil;closeBusy();recoveryRequired=true
+                showError("更新操作未能提交（\(error.localizedDescription)），当前应用保持打开；请退出后重新打开再试。")
+            }
         case "verifying","installing":if busyPanel==nil{setBusy("正在安全解压更新包并验证应用签名…")}
         case "recoveryRequired":
             stopPolling();closeBusy();recoveryRequired=true;showError(status.message ?? status.state)
         case "failed","rolledBack","rollbackFailed","succeededRollbackAt":
             stopPolling();closeBusy();showError(status.message ?? status.state);cleanupControl()
+        case "cancelled":stopPolling();closeBusy();cleanupControl()
         case "succeeded":stopPolling();closeBusy();cleanupControl()
         default:break
         }
