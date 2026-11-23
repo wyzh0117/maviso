@@ -116,7 +116,6 @@ def sanitize(app, roots):
     binaries = (
         contents / "MacOS/Maviso",
         contents / "Resources/Helpers/MavisoRenderPDF",
-        contents / "Resources/Helpers/MavisoUpdateHelper",
     )
     for binary in binaries:
         if binary.is_symlink() or not binary.is_file():

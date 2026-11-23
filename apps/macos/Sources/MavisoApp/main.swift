@@ -15,15 +15,12 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         }
         let main=NSMenu();let item=NSMenuItem();main.addItem(item)
         let appMenu=NSMenu()
-        let updateRoot=isolatedSession?.acceptsSyntheticDocuments == true ? isolatedSession?.root:nil
-        MavisoUpdateMenuController.shared.install(in:appMenu,isolatedAcceptanceRoot:updateRoot)
         appMenu.addItem(withTitle:"退出 Maviso",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q");item.submenu=appMenu
         let editItem=NSMenuItem(title:"编辑",action:nil,keyEquivalent:"");main.addItem(editItem)
         let edit=NSMenu(title:"编辑")
         for (title,action,key) in [("撤销","undo:","z"),("剪切","cut:","x"),("复制","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")] {edit.addItem(withTitle:title,action:NSSelectorFromString(action),keyEquivalent:key)}
         editItem.submenu=edit;NSApp.mainMenu=main
         controller=WorkspaceWindowController(acceptanceSession:isolatedSession,themePreferences:isolatedSession == nil ? StandardThemePreferences():VolatileThemePreferences())
-        controller?.onUpdateHealthReady={MavisoUpdateHealth.confirmIfRequested()}
         if let isolatedSession{
             controller?.onAcceptanceReady={ [weak self] in
                 guard let self else{return}

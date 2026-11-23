@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)";cd "$ROOT"
 [[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ]] || { echo 'macOS 26+ is required.' >&2; exit 78; }
 APP_VERSION="$(node -p 'require("./package.json").version')"
 [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid application version.' >&2; exit 65; }
-APP_BUILD=22
+APP_BUILD=23
 [[ "$APP_BUILD" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid application build number.' >&2; exit 65; }
 MODE="${1:---full}"
 [[ "$MODE" == --full || "$MODE" == --proof-only ]] || { echo 'Usage: native-build.sh [--full|--proof-only]' >&2;exit 64; }
@@ -33,7 +33,7 @@ if [[ -n "${MAVISO_NATIVE_SCRATCH_PATH:-}" ]];then
 fi
 # Build shipped products with ordinary compiler settings. The acceptance
 # harness is built separately by native-integration-test.sh with -enable-testing.
-for PRODUCT in Maviso MavisoSelfTest MavisoRenderPDF MavisoUpdateHelper;do
+for PRODUCT in Maviso MavisoSelfTest MavisoRenderPDF;do
  swift build "${SWIFT_BUILD_FLAGS[@]}" "${SWIFT_PREFIX_FLAGS[@]}" --product "$PRODUCT"
 done
 BIN="$(swift build "${SWIFT_BUILD_FLAGS[@]}" "${SWIFT_PREFIX_FLAGS[@]}" --product Maviso --show-bin-path)"
@@ -52,15 +52,16 @@ for EXECUTABLE in Maviso MavisoSelfTest; do
  shasum -a 256 apps/macos/Sources/MavisoNative/Resources/originalLogo.png > "$APP/Contents/Resources/original-logo.sha256"
  cp -R apps/macos/Sources/MavisoNative/Resources "$APP/Contents/Resources/NativeResources"
  cp "$BIN/MavisoRenderPDF" "$APP/Contents/Resources/Helpers/MavisoRenderPDF"
- cp "$BIN/MavisoUpdateHelper" "$APP/Contents/Resources/Helpers/MavisoUpdateHelper"
  if [[ "$PROOF" == false ]];then
   ditto dist/workspace "$APP/Contents/Resources/Workspace"
   ditto dist/worker "$APP/Contents/Resources/Worker"
   ditto "$RUNTIME_ROOT" "$APP/Contents/Resources/Runtime"
   if [[ -d dist/notices ]];then ditto dist/notices "$APP/Contents/Resources/Notices";fi
   python3 scripts/native-package-sanitize.py sanitize "$APP"
+  python3 scripts/native-manual-install-check.py "$APP"
   RUNTIME_COPY="$APP/Contents/Resources/Runtime"
   require_full_native_inputs "$ROOT" "$RUNTIME_COPY" "$EXPECTED_RUNTIME_FINGERPRINT"
+  cp licenses/runtime-third-party-notices.md "$RUNTIME_COPY/licenses/THIRD_PARTY_NOTICES.md"
   PYTHON_ONEDIR="$RUNTIME_COPY/bin/yt-dlp-onedir"
   [[ -d "$RUNTIME_COPY" && ! -L "$RUNTIME_COPY" && -d "$PYTHON_ONEDIR" && ! -L "$PYTHON_ONEDIR" ]] || { echo 'Packaged yt-dlp distribution is missing or not a real directory.' >&2;exit 78; }
   python3 - "$ROOT/runtime/extract-ytdlp-onedir.py" "$ROOT/release/runtime-sources.json" "$RUNTIME_COPY" "$PYTHON_ONEDIR" <<'PY'
@@ -118,7 +119,6 @@ PY
 PLIST
  { sw_vers;uname -m;xcodebuild -version;xcrun --sdk macosx --show-sdk-version;swift --version; } > "$APP/Contents/Resources/build-toolchain.txt"
  codesign --force --sign - "$APP/Contents/Resources/Helpers/MavisoRenderPDF"
- codesign --force --sign - "$APP/Contents/Resources/Helpers/MavisoUpdateHelper"
  codesign --force --sign - "$APP"
  codesign --verify --strict "$APP"
  if [[ "$PROOF" == false ]];then python3 scripts/native-package-sanitize.py scan "$APP";fi
