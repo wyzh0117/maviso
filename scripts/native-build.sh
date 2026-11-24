@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)";cd "$ROOT"
 [[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ]] || { echo 'macOS 26+ is required.' >&2; exit 78; }
 APP_VERSION="$(node -p 'require("./package.json").version')"
 [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid application version.' >&2; exit 65; }
-APP_BUILD=23
+APP_BUILD=24
 [[ "$APP_BUILD" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid application build number.' >&2; exit 65; }
 MODE="${1:---full}"
 [[ "$MODE" == --full || "$MODE" == --proof-only ]] || { echo 'Usage: native-build.sh [--full|--proof-only]' >&2;exit 64; }
@@ -22,7 +22,7 @@ if [[ "$MODE" == --full ]];then
  source scripts/native-package-policy.sh
  require_full_native_inputs "$ROOT" "$RUNTIME_ROOT" "$EXPECTED_RUNTIME_FINGERPRINT"
  [[ "$(uname -m)" == arm64 ]] || { echo 'Complete bundled runtime is macOS arm64 only.' >&2;exit 78; }
- codesign --verify --deep --strict "$RUNTIME_ROOT/LibreOffice.app"
+ require_pinned_libreoffice "$ROOT" "$RUNTIME_ROOT/LibreOffice.app"
 fi
 mkdir -p "$OUTPUT_ROOT"
 SWIFT_PREFIX_FLAGS=(-Xswiftc -debug-prefix-map -Xswiftc "$ROOT=/maviso" -Xswiftc -file-prefix-map -Xswiftc "$ROOT=/maviso")
@@ -61,7 +61,6 @@ for EXECUTABLE in Maviso MavisoSelfTest; do
   python3 scripts/native-manual-install-check.py "$APP"
   RUNTIME_COPY="$APP/Contents/Resources/Runtime"
   require_full_native_inputs "$ROOT" "$RUNTIME_COPY" "$EXPECTED_RUNTIME_FINGERPRINT"
-  cp licenses/runtime-third-party-notices.md "$RUNTIME_COPY/licenses/THIRD_PARTY_NOTICES.md"
   PYTHON_ONEDIR="$RUNTIME_COPY/bin/yt-dlp-onedir"
   [[ -d "$RUNTIME_COPY" && ! -L "$RUNTIME_COPY" && -d "$PYTHON_ONEDIR" && ! -L "$PYTHON_ONEDIR" ]] || { echo 'Packaged yt-dlp distribution is missing or not a real directory.' >&2;exit 78; }
   python3 - "$ROOT/runtime/extract-ytdlp-onedir.py" "$ROOT/release/runtime-sources.json" "$RUNTIME_COPY" "$PYTHON_ONEDIR" <<'PY'
@@ -107,12 +106,12 @@ PY
   [[ -d "$PYTHON_FRAMEWORK" && ! -L "$PYTHON_FRAMEWORK" ]] || { echo 'Packaged yt-dlp Python.framework is missing or not a real directory.' >&2;exit 78; }
   if ! codesign --verify --strict "$PYTHON_FRAMEWORK" 2>/dev/null;then codesign --force --sign - "$PYTHON_FRAMEWORK";fi
   codesign --verify --strict "$PYTHON_FRAMEWORK"
-  # Preserve upstream LibreOffice nested signatures. Never codesign --deep --force.
+  # Preserve the pinned LibreOffice nested signatures.
   for TOOL in node/bin/node bin/ffmpeg bin/ffprobe bin/yt-dlp;do
    FILE="$APP/Contents/Resources/Runtime/$TOOL"
    if ! codesign --verify "$FILE" 2>/dev/null;then codesign --sign - "$FILE";fi
   done
-  codesign --verify --deep --strict "$APP/Contents/Resources/Runtime/LibreOffice.app"
+  require_pinned_libreoffice "$ROOT" "$RUNTIME_COPY/LibreOffice.app"
  fi
  cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>$EXECUTABLE</string><key>CFBundleIdentifier</key><string>app.maviso.$NAME</string><key>CFBundleName</key><string>$NAME</string><key>CFBundleIconFile</key><string>AppIcon.icns</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>$APP_VERSION</string><key>CFBundleVersion</key><string>$APP_BUILD</string><key>LSMinimumSystemVersion</key><string>26.0</string><key>NSHighResolutionCapable</key><true/><key>MavisoProofOnly</key><$PROOF/><key>NSPrincipalClass</key><string>NSApplication</string></dict></plist>

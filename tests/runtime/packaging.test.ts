@@ -14,7 +14,7 @@ test('runtime artifacts pin upstream URLs or explicit local-only hashes',async()
  const text=await readFile(path.join(root,'runtime/artifacts.tsv'),'utf8');
  const lines=text.split('\n').filter(s=>s&&!s.startsWith('#'));const ids=new Set<string>();
  for(const line of lines){const [id,file,hash,size,url]=line.split('|');assert.equal(line.split('|').length,5);assert(!ids.has(id));ids.add(id);assert.match(hash,/^[a-f0-9]{64}$/);assert.match(size,/^[0-9]+$/);if(url==='local-cache'){assert(['ytdlp','ytdlp-source'].includes(id));}else{assert(new URL(url).protocol==='https:');assert(!url.includes('/latest/'));assert.equal(path.basename(new URL(url).pathname),file);}}
- assert.deepEqual([...ids].sort(),['ffmpeg','libreoffice','node','ytdlp','ytdlp-source','ytdlp-licenses'].sort());
+ assert.deepEqual([...ids].sort(),['ffmpeg','node','ytdlp','ytdlp-source','ytdlp-licenses'].sort());
  assert.match(text,/ytdlp\|yt-dlp-onedir-arm64\.tar\.gz\|cfe751dc881f0c3d29d3a1b55fecb98260d2f9197afb19606017a88fad33dbc9\|22311758\|local-cache/);
  assert.match(text,/ytdlp-source\|yt-dlp-2026\.10\.26-no-shahid-source\.tar\.gz\|bfdb583fccec53b665a48066e2a8c2fd6e235c7864b4ff706be6e901cf380cb5\|3164496\|local-cache/);
  assert.match(text,/89c682593d76cd44233fa53b1563264e7de9cbb189cad169135c5b4fadfbc0a7/);
@@ -143,6 +143,7 @@ test('production fingerprint is stable and changes with path or byte changes',as
  const dir=await mkdtemp(path.join(tmpdir(),'maviso-fingerprint-'));
  try{await Promise.all([mkdir(path.join(dir,'scripts')),mkdir(path.join(dir,'runtime'))]);
  await writeFile(path.join(dir,'scripts/runtime-fingerprint.mjs'),await readFile(path.join(root,'scripts/runtime-fingerprint.mjs')));
+ await writeFile(path.join(dir,'scripts/native-package-policy.sh'),'#!/bin/bash\n');
  await writeFile(path.join(dir,'scripts/package-runtime.sh'),'#!/bin/bash\n');await writeFile(path.join(dir,'scripts/publish-runtime.sh'),'#!/bin/bash\n# verify staged and final signature\n');await writeFile(path.join(dir,'runtime/policy.txt'),'deny');
  const run=()=>spawnSync(process.execPath,['scripts/runtime-fingerprint.mjs'],{cwd:dir,encoding:'utf8'});
  const a=run();assert.equal(a.status,0);assert.match(a.stdout.trim(),/^[a-f0-9]{64}$/);assert.equal(run().stdout,a.stdout);

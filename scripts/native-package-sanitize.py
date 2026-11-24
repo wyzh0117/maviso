@@ -121,18 +121,16 @@ def sanitize(app, roots):
         if binary.is_symlink() or not binary.is_file():
             raise PackagePathError
         strip_first_party_binary(binary, roots)
-    for relative in (
-        "Contents/Resources/Runtime/evidence/link-closure.txt",
-        "Contents/Resources/Runtime/evidence/link-closure.json",
-        "Contents/Resources/Runtime/evidence/macho-load-commands.txt",
-    ):
-        item = app / relative
-        if item.is_symlink():
+    evidence = contents / "Resources/Runtime/evidence"
+    if evidence.is_symlink() or not evidence.is_dir():
+        raise PackagePathError
+    for item in evidence.iterdir():
+        if item.is_symlink() or not item.is_file():
             raise PackagePathError
-        if item.exists():
-            if not item.is_file():
-                raise PackagePathError
+        if item.name not in {"inputs.tsv", "mac-smoke.json", "packaging-source.sha256"}:
             item.unlink()
+
+
 def main():
     if len(sys.argv) != 3 or sys.argv[1] not in ("sanitize", "scan"):
         print("Usage: native-package-sanitize.py sanitize|scan Maviso.app", file=sys.stderr)

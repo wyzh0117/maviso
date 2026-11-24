@@ -7,6 +7,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"; cd "$ROOT"
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 077
 [[ -x /usr/bin/sandbox-exec ]] || { echo 'Required macOS sandbox-exec unavailable; refusing unsandboxed converter.' >&2; exit 78; }
+source scripts/native-package-policy.sh
+OFFICE_APP="${MAVISO_LIBREOFFICE_APP:-}"
+[[ "$OFFICE_APP" == /* ]] || { echo 'Set MAVISO_LIBREOFFICE_APP to the pinned rebuilt LibreOffice.app.' >&2; exit 78; }
+require_pinned_libreoffice "$ROOT" "$OFFICE_APP"
 CACHE="$ROOT/dist/runtime-downloads"; mkdir -p "$CACHE"
 while IFS='|' read -r ID FILE SHA SIZE URL; do
  [[ -z "$ID" || "$ID" == \#* ]] && continue
@@ -16,14 +20,13 @@ while IFS='|' read -r ID FILE SHA SIZE URL; do
   bash scripts/runtime-download.sh "$URL" "$FILE" "$SHA" "$SIZE" "$CACHE" >/dev/null
  fi
 done < runtime/artifacts.tsv
-STAGE="$(mktemp -d "$ROOT/dist/.runtime-stage.XXXXXX")"; MOUNT=""
+STAGE="$(mktemp -d "$ROOT/dist/.runtime-stage.XXXXXX")"
 cleanup() {
  local status=$?
  if [[ "$status" != 0 && -d "$STAGE/runtime/evidence" ]]; then
   mkdir -p "$ROOT/dist/runtime-diagnostics"
   ditto "$STAGE/runtime/evidence" "$ROOT/dist/runtime-diagnostics" || true
  fi
- [[ -z "$MOUNT" ]] || hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
  rm -rf "$STAGE"
 }; trap cleanup EXIT
 mkdir -p "$STAGE/runtime"/{node,bin,licenses,evidence,policy} "$STAGE/build"
@@ -47,11 +50,8 @@ tar -xzf "$CACHE/node-v24.22.1-darwin-arm64.tar.gz" -C "$OUT/node" --strip-compo
 cp "$OUT/node/LICENSE" "$OUT/licenses/Node-LICENSE.txt"
 rm -rf "$OUT/node/include" "$OUT/node/share" "$OUT/node/lib" "$OUT/node/bin/npm" "$OUT/node/bin/npx" "$OUT/node/bin/corepack"
 [[ "$("$OUT/node/bin/node" --version)" == v24.22.1 ]]
-MOUNT="$STAGE/office-mount"; mkdir "$MOUNT"
-hdiutil attach -readonly -nobrowse -mountpoint "$MOUNT" "$CACHE/LibreOffice_26.8.1_MacOS_aarch64.dmg" > "$OUT/evidence/libreoffice-mount.log"
-ditto "$MOUNT/LibreOffice.app" "$OUT/LibreOffice.app"
-hdiutil detach "$MOUNT"; MOUNT=""
-codesign --verify --deep --strict --verbose=2 "$OUT/LibreOffice.app" 2> "$OUT/evidence/libreoffice-signature.txt"
+ditto "$OFFICE_APP" "$OUT/LibreOffice.app"
+require_pinned_libreoffice "$ROOT" "$OUT/LibreOffice.app"
 mkdir -p "$OUT/licenses/yt-dlp"
 python3 - "$YT_DLP_SOURCE" "$OUT/licenses/yt-dlp/LICENSE" <<'PY'
 import os,sys,tarfile
@@ -109,7 +109,7 @@ cp runtime/soffice-policy.ts runtime/soffice.sb runtime/registrymodifications.xc
 chmod 755 "$OUT/bin/soffice"
 cp runtime/artifacts.tsv "$OUT/evidence/inputs.tsv"
 cp runtime/THIRD_PARTY_NOTICES.md "$OUT/licenses/THIRD_PARTY_NOTICES.md"
-# Never modify the signed upstream LibreOffice contents. Its bundled licenses stay in their original locations.
+# Keep the signed LibreOffice resources and bundled licenses intact.
 find "$OUT/LibreOffice.app" -iname '*license*' -o -iname '*notice*' > "$OUT/evidence/libreoffice-notices.txt"
 "$OUT/node/bin/node" scripts/runtime-fingerprint.mjs > "$OUT/evidence/packaging-source.sha256"
 "$OUT/node/bin/node" scripts/runtime-fingerprint.mjs --list > "$OUT/evidence/packaging-inputs.json"

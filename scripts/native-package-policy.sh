@@ -16,6 +16,22 @@ require_runtime_source_files() {
  done
 }
 
+require_pinned_libreoffice() {
+ local root="$1" app="$2" seal actual details expected_cdhash expected_seal
+ read -r expected_cdhash expected_seal < "$root/runtime/libreoffice-fingerprints.txt" || return 78
+ seal="$app/Contents/_CodeSignature/CodeResources"
+ [[ -d "$app" && ! -L "$app" && -f "$seal" && ! -L "$seal" ]] || return 78
+ actual="$(shasum -a 256 "$seal")" || return 78
+ details="$(codesign --display --verbose=4 "$app" 2>&1)" || return 78
+ if [[ "${actual%% *}" != "$expected_seal" \
+  || "$(sed -n 's/^CDHash=//p' <<< "$details")" != "$expected_cdhash" \
+  || "$(sed -n 's/^Signature=//p' <<< "$details")" != adhoc ]]; then
+  echo 'LibreOffice does not match the pinned rebuilt runtime.' >&2
+  return 78
+ fi
+ codesign --verify --deep --strict "$app"
+}
+
 require_full_native_inputs() {
  local root="$1" runtime="${2:-$1/dist/runtime}" expected_fingerprint="${3:-}" path
  for path in workspace/index.html worker/worker.cjs; do
@@ -33,11 +49,11 @@ import json,sys
 try:
     evidence=json.load(open(sys.argv[1]))
     fingerprint=open(sys.argv[2]).read().strip()
-    assert evidence['status']=='passed'
-    assert len(fingerprint)==64 and all(c in '0123456789abcdef' for c in fingerprint)
-    assert not sys.argv[3] or fingerprint==sys.argv[3]
-    if sys.argv[3]:
-        assert evidence.get('productionInputFingerprint')==fingerprint
+    if (evidence['status'] != 'passed' or len(fingerprint) != 64
+            or any(c not in '0123456789abcdef' for c in fingerprint)
+            or (sys.argv[3] and (sys.argv[3] != fingerprint
+                or evidence.get('productionInputFingerprint') != fingerprint))):
+        raise ValueError
 except Exception:
     sys.exit('Full native package requires successful smoke evidence bound to the selected runtime fingerprint.')
 PY

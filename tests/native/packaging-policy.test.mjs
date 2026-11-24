@@ -7,7 +7,7 @@ import {spawnSync} from 'node:child_process';
 test('full package refuses missing components and unsuccessful runtime evidence',()=>{
  const fingerprint='a'.repeat(64);
  const root=mkdtempSync(join(tmpdir(),'maviso-package-'));
- const validate=()=>spawnSync('bash',['-c','source scripts/native-package-policy.sh; require_full_native_inputs "$1" "$1/dist/runtime" "$2"','test',root,fingerprint],{encoding:'utf8'});
+ const validate=()=>spawnSync('bash',['-c','source scripts/native-package-policy.sh; require_full_native_inputs "$1" "$1/dist/runtime" "$2"','test',root,fingerprint],{encoding:'utf8', env:{...process.env,PYTHONOPTIMIZE:'1'}});
  try{
   assert.notEqual(validate().status,0);
   for(const name of ['workspace/index.html','worker/worker.cjs','runtime/node/bin/node','runtime/bin/soffice','runtime/bin/ffmpeg','runtime/bin/ffprobe','runtime/bin/yt-dlp','runtime/bin/soffice.mjs','runtime/policy/soffice-policy.ts','runtime/policy/soffice.sb','runtime/policy/registrymodifications.xcu','runtime/LibreOffice.app/Contents/Info.plist','runtime/evidence/mac-smoke.json','runtime/evidence/packaging-source.sha256']){const p=join(root,'dist',name);mkdirSync(dirname(p),{recursive:true});writeFileSync(p,'x');chmodSync(p,0o755);}
@@ -56,4 +56,29 @@ test('full package strictly signs the bundled yt-dlp Python framework before the
  assert.ok(verifyIndex<outerSignIndex);
  assert.match(script,/\[\[ -d "\$PYTHON_FRAMEWORK" && ! -L "\$PYTHON_FRAMEWORK" \]\]/);
  assert.doesNotMatch(script,/^\s*codesign --deep --force/m);
+});
+
+test('LibreOffice pin requires the resource seal and ad-hoc code directory identity', () => {
+ const root = mkdtempSync(join(tmpdir(),'maviso-office-pin-'));
+ const app = join(root,'LibreOffice.app');
+ const seal = join(app,'Contents/_CodeSignature/CodeResources');
+ const hash = '2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881';
+ const validate = details => spawnSync('bash',['-c',`
+   source scripts/native-package-policy.sh
+   codesign() { if [[ "$1" == --display ]]; then printf '%s\\n' "$DETAILS"; fi; }
+   require_pinned_libreoffice "$1" "$2"
+ `,'test',root,app],{encoding:'utf8',env:{...process.env,DETAILS:details}});
+ try {
+  mkdirSync(dirname(seal),{recursive:true});
+  mkdirSync(join(root,'runtime'));
+  writeFileSync(seal,'x');
+  writeFileSync(join(root,'runtime/libreoffice-fingerprints.txt'),`abcd ${hash}\n`);
+  const accepted = validate('CDHash=abcd\nSignature=adhoc');
+  assert.equal(accepted.status,0,accepted.stderr);
+  assert.equal(accepted.stderr,'');
+  assert.equal(validate('CDHash=other\nSignature=adhoc').status,78);
+  assert.equal(validate('CDHash=abcd\nSignature=other').status,78);
+  writeFileSync(seal,'changed seal');
+  assert.equal(validate('CDHash=abcd\nSignature=adhoc').status,78);
+ } finally {rmSync(root,{recursive:true,force:true});}
 });

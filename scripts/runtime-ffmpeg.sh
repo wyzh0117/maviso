@@ -16,7 +16,8 @@ mkdir -p "$BUILD/home" "$BUILD/tmp"
 ENV=(/usr/bin/env -i PATH="$PATH" HOME="$BUILD/home" TMPDIR="$BUILD/tmp"
  MACOSX_DEPLOYMENT_TARGET=26.0 SDKROOT="$SDKROOT" DEVELOPER_DIR="$DEVELOPER_DIR" LANG=C)
 { printf 'SDKROOT=%s\n' "$SDKROOT"; xcrun --sdk macosx --show-sdk-version; } > "$OUT/evidence/ffmpeg-sdk.txt"
-CONFIG=(--prefix="$BUILD/ffmpeg-install" --arch=arm64 --target-os=darwin
+# The converter binaries only need a logical prefix because make installs nothing here.
+CONFIG=(--prefix=/maviso/ffmpeg --arch=arm64 --target-os=darwin
  --sysroot="$SDKROOT" --cc="$(xcrun -f clang)" --disable-autodetect --enable-static --disable-shared
  --disable-gpl --disable-nonfree --disable-version3 --disable-doc --disable-debug
  --disable-ffplay --disable-network --enable-pthreads --enable-videotoolbox
