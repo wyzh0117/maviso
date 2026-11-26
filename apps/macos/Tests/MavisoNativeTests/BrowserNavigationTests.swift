@@ -57,5 +57,16 @@ final class BrowserNavigationTests:XCTestCase{
         let content=try await host.readingContent()
         XCTAssertEqual(content["text"],"Reader fallback text")
     }
+    @MainActor func testReaderWaitsForDocumentReplacementToSettle()async throws{
+        let host=BrowserHost(),loaded=expectation(description:"reader replacement page loaded")
+        host.onEvent={kind,payload in if kind=="browser.state",payload["status"] as? String=="loaded"{loaded.fulfill()}}
+        let base=URL(string:"https://example.test/reload")!
+        host.webView.loadHTMLString("<main>Reader replacement text</main>",baseURL:base)
+        await fulfillment(of:[loaded],timeout:5)
+        host.onEvent=nil
+        host.webView.loadHTMLString("<main>Reader replacement text</main>",baseURL:base)
+        let content=try await host.readingContent()
+        XCTAssertEqual(content["text"],"Reader replacement text")
+    }
 
 }

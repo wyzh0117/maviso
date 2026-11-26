@@ -33,26 +33,33 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         if let failed=navigationState.retryURL{try navigate(failed)}else{webView.reload()}
     }
     public func readingContent() async throws -> [String: String] {
-        guard allowsNetworkNavigation, !webView.isLoading, navigationState.retryURL == nil,
+        guard allowsNetworkNavigation, navigationState.retryURL == nil,
               let url = webView.url, BridgePolicy.permitsBrowserURL(url) else {
             throw HostError.denied("请先打开并载入可阅读的网页")
         }
-        let selectedGeneration = generation
-        let text = try await webView.evaluateJavaScript("""
-            (() => {
-              const root = document.querySelector('article,main,[role="main"]') || document.body;
-              const visible = (root?.innerText || '').trim();
-              const copy = root?.cloneNode(true);
-              copy?.querySelectorAll('script,style,noscript,template,svg').forEach(node => node.remove());
-              const fallback = (copy?.textContent || '').replace(/\\s+/g, ' ').trim();
-              return (visible || fallback).slice(0, 120000);
-            })()
-            """, in: nil, contentWorld: selectionWorld) as? String
-        guard webView.url == url, generation == selectedGeneration, !webView.isLoading,
-              let text, !text.isEmpty else {
-            throw HostError.denied("网页没有可阅读的文字，或页面已改变。请查看原网页。")
+        for attempt in 0..<6 {
+            if !webView.isLoading, navigationState.retryURL == nil, webView.url == url {
+                let selectedGeneration = generation
+                let text = try await webView.evaluateJavaScript("""
+                    (() => {
+                      const root = document.querySelector('article,main,[role="main"]') || document.body;
+                      const visible = (root?.innerText || '').trim();
+                      const copy = root?.cloneNode(true);
+                      copy?.querySelectorAll('script,style,noscript,template,svg').forEach(node => node.remove());
+                      const fallback = (copy?.textContent || '').replace(/\\s+/g, ' ').trim();
+                      return (visible || fallback).slice(0, 120000);
+                    })()
+                    """, in: nil, contentWorld: selectionWorld) as? String
+                if webView.url == url, generation == selectedGeneration, !webView.isLoading, navigationState.retryURL == nil {
+                    guard let text, !text.isEmpty else {
+                        throw HostError.denied("网页没有可阅读的文字，或页面已改变。请查看原网页。")
+                    }
+                    return ["url": url.absoluteString, "title": webView.title ?? "网页", "text": text]
+                }
+            }
+            if attempt < 5 { try? await Task.sleep(nanoseconds: 250_000_000) }
         }
-        return ["url": url.absoluteString, "title": webView.title ?? "网页", "text": text]
+        throw HostError.denied("网页仍在载入或已改变，请稍后重试。")
     }
     public func pageMedia() async throws -> [[String: String]] {
         guard allowsNetworkNavigation, !webView.isLoading, navigationState.retryURL == nil,
