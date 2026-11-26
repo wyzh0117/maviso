@@ -51,6 +51,8 @@ test('macOS bundle path policy is portable and rejects external or symlinked hel
  await writeFile(required[3],'synthetic worker');
  await writeFile(helper,'#!/bin/sh\nexit 0\n');
  await chmod(required[1],0o755);await chmod(required[2],0o755);await chmod(helper,0o755);
+ const signed=spawnSync('codesign',['--force','--sign','-',helper],{encoding:'utf8'});
+ assert.equal(signed.error,undefined,signed.error?.message);assert.equal(signed.status,0,signed.stderr);
  assert.equal(pdfRendererPathForTests('darwin',helper,dist),helper);
  assert.match(testRendererDelegateCommand('darwin',helper,dist),/MavisoRenderPDF/);
  assert.equal(pdfRendererPathForTests('linux',helper,dist),'pdftoppm');
@@ -60,6 +62,8 @@ test('macOS bundle path policy is portable and rejects external or symlinked hel
  const external=path.join(root,'external','Maviso.app/Contents/Resources/Helpers/MavisoRenderPDF');
  await mkdir(path.dirname(external),{recursive:true});await writeFile(external,'#!/bin/sh\nexit 0\n');await chmod(external,0o755);
  assert.throws(()=>pdfRendererPathForTests('darwin',external,dist),/candidate dist/);
+ await writeFile(helper,'#!/bin/sh\nexit 1\n');
+ assert.throws(()=>pdfRendererPathForTests('darwin',helper,dist),/invalid code signature/);
  const alias=path.join(dist,'linked/Maviso.app/Contents/Resources/Helpers/MavisoRenderPDF');
  await mkdir(path.dirname(alias),{recursive:true});await symlink(helper,alias);
  assert.throws(()=>pdfRendererPathForTests('darwin',alias,dist),/real file/);

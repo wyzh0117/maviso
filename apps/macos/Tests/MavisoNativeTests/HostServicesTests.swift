@@ -6,6 +6,24 @@ import CoreGraphics
 import MavisoAcceptanceSupport
 
 final class HostServicesTests:XCTestCase {
+    private func bundledTestResources(candidateRoot:URL)throws->URL {
+        let override=ProcessInfo.processInfo.environment["MAVISO_TEST_PDF_RENDERER"]
+        let resources=override.map{URL(fileURLWithPath:$0).deletingLastPathComponent().deletingLastPathComponent()}
+            ?? candidateRoot.appendingPathComponent("dist/Maviso.app/Contents/Resources",isDirectory:true)
+        let renderer=resources.appendingPathComponent("Helpers/MavisoRenderPDF")
+        let verification=Process()
+        verification.executableURL=URL(fileURLWithPath:"/usr/bin/codesign")
+        verification.arguments=["--verify","--strict",renderer.path]
+        verification.standardOutput=FileHandle.nullDevice
+        verification.standardError=FileHandle.nullDevice
+        try verification.run()
+        verification.waitUntilExit()
+        guard verification.terminationStatus==0 else{
+            throw NSError(domain:"MavisoTests",code:1,userInfo:[NSLocalizedDescriptionKey:"Bundled PDF preview helper has an invalid signature; rebuild it or set MAVISO_TEST_PDF_RENDERER to a verified candidate."])
+        }
+        return resources
+    }
+
     @MainActor func testIsolatedAcceptanceRejectsEveryModelAndTaskBeforeLaunchingWorker()async throws{
         let parent=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-isolated-host-"+UUID().uuidString,isDirectory:true)
         try FileManager.default.createDirectory(at:parent,withIntermediateDirectories:true)
@@ -139,7 +157,7 @@ final class HostServicesTests:XCTestCase {
         let sourceFile=URL(fileURLWithPath:#filePath)
         let packageRoot=sourceFile.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let candidateRoot=packageRoot.deletingLastPathComponent().deletingLastPathComponent()
-        let resources=candidateRoot.appendingPathComponent("dist/Maviso.app/Contents/Resources",isDirectory:true)
+        let resources=try bundledTestResources(candidateRoot:candidateRoot)
         let canonicalTemp=FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL
         let aliasPath:String
         if canonicalTemp.path.hasPrefix("/private/var/"){
@@ -186,7 +204,7 @@ final class HostServicesTests:XCTestCase {
         let sourceFile=URL(fileURLWithPath:#filePath)
         let packageRoot=sourceFile.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let candidateRoot=packageRoot.deletingLastPathComponent().deletingLastPathComponent()
-        let resources=candidateRoot.appendingPathComponent("dist/Maviso.app/Contents/Resources",isDirectory:true)
+        let resources=try bundledTestResources(candidateRoot:candidateRoot)
         let fixture=candidateRoot.appendingPathComponent("tests/fixtures/documents/complex.docx")
         let expected="aa3561ac98ced1a3662cfad456291289c8f4aa135f7e86d78edb8da1f458e4b1"
         let canonicalTemp=FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL

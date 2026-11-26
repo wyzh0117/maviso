@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {WorkerService} from '../../workers/tasks/src/service.ts';
+import {pdfRendererPathForTests} from '../fixtures/generation/rendering.ts';
 import type {JobRecord} from '../../packages/contracts/src/index.ts';
 
 // Real Workspace + private Worker + ModelAdapter + renderer. Only native user
@@ -40,8 +41,9 @@ async function harness(t:TestContext,options:{imageCapable?:boolean}={}) {
  }) as typeof fetch;
  const stages:string[]=[];
  const service=new WorkerService(event=>{if(event.type==='job.updated'&&event.payload.kind==='generate')stages.push(event.payload.stage);emit(event.type,event.payload)});
- const resources=path.resolve('dist/Maviso.app/Contents/Resources');
- await service.handle('initialize',{dataRoot:path.join(root,'data'),tools:{sofficePath:path.join(resources,'Runtime/bin/soffice'),ffmpegPath:path.join(resources,'Runtime/bin/ffmpeg'),ffprobePath:path.join(resources,'Runtime/bin/ffprobe'),pdfRendererPath:path.join(resources,'Helpers/MavisoRenderPDF')}});
+ const renderer=pdfRendererPathForTests();
+ const resources=renderer==='pdftoppm'?path.resolve('dist/Maviso.app/Contents/Resources'):path.dirname(path.dirname(renderer));
+ await service.handle('initialize',{dataRoot:path.join(root,'data'),tools:{sofficePath:path.join(resources,'Runtime/bin/soffice'),ffmpegPath:path.join(resources,'Runtime/bin/ffmpeg'),ffprobePath:path.join(resources,'Runtime/bin/ffprobe'),pdfRendererPath:renderer}});
  let models:any={connections:[],credentialStates:{}};
  const {window}=parseHTML('<html><body><div id="root"></div></body></html>');
  Object.defineProperty(window.document,'oninput',{value:null,configurable:true});

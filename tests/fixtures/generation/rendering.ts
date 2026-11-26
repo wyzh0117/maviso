@@ -1,4 +1,5 @@
 import {existsSync,lstatSync,realpathSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
 import path from 'node:path';
 import {renderGeneration,type RenderOptions} from '../../../packages/generation/src/index.ts';
 import type {GenerationPlan,GenerationRequest} from '../../../packages/contracts/src/index.ts';
@@ -27,6 +28,8 @@ function verifyBundleRenderer(candidate:string,candidateDistRoot:string):string 
  for(const relative of ['Contents/Info.plist','Contents/MacOS/Maviso','Contents/Resources/Runtime/node/bin/node','Contents/Resources/Worker/worker.cjs']){
   const required=path.join(bundle,relative);requireFile(required,relative.endsWith('/Maviso')||relative.endsWith('/node'));
  }
+ const signature=spawnSync('codesign',['--verify','--strict',file],{encoding:'utf8'});
+ if(signature.error||signature.status!==0)throw new Error('Bundled PDF test renderer has an invalid code signature; rebuild it or select a verified candidate.');
  return file;
 }
 export function pdfRendererPathForTests(platform=process.platform,override=process.env.MAVISO_TEST_PDF_RENDERER,candidateDistRoot=path.resolve('dist')):string {
