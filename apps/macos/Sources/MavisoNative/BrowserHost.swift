@@ -41,7 +41,11 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         let text = try await webView.evaluateJavaScript("""
             (() => {
               const root = document.querySelector('article,main,[role="main"]') || document.body;
-              return (root?.innerText || '').trim().slice(0, 120000);
+              const visible = (root?.innerText || '').trim();
+              const copy = root?.cloneNode(true);
+              copy?.querySelectorAll('script,style,noscript,template,svg').forEach(node => node.remove());
+              const fallback = (copy?.textContent || '').replace(/\\s+/g, ' ').trim();
+              return (visible || fallback).slice(0, 120000);
             })()
             """, in: nil, contentWorld: selectionWorld) as? String
         guard webView.url == url, generation == selectedGeneration, !webView.isLoading,

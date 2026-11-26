@@ -49,5 +49,13 @@ final class BrowserNavigationTests:XCTestCase{
             XCTAssertThrowsError(try host.quoteSelection())
         }
     }
+    @MainActor func testReaderFallsBackToTextContentWhenInnerTextIsEmpty()async throws{
+        let host=BrowserHost(),loaded=expectation(description:"reader page loaded")
+        host.onEvent={kind,payload in if kind=="browser.state",payload["status"] as? String=="loaded"{loaded.fulfill()}}
+        host.webView.loadHTMLString("<script>Object.defineProperty(HTMLElement.prototype,'innerText',{configurable:true,get:()=>''})</script><main><p>Reader fallback text</p><script>ignored()</script></main>",baseURL:URL(string:"https://example.test/reader")!)
+        await fulfillment(of:[loaded],timeout:5)
+        let content=try await host.readingContent()
+        XCTAssertEqual(content["text"],"Reader fallback text")
+    }
 
 }
