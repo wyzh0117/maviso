@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import CryptoKit
 import Darwin
 
@@ -226,6 +227,25 @@ import Darwin
         guard acceptancePolicy?["scope"] as? String=="formal-keychain-ui-v1" else{return false}
         return await worker.stopGracefully(timeout:timeout)
     }
+    static func workspaceDropKind(_ url:URL)throws->String {
+        guard url.isFileURL else{throw HostError.denied("请拖入一个本地文档或文件夹。")}
+        let values=try url.resourceValues(forKeys:[.isSymbolicLinkKey,.isPackageKey,.isDirectoryKey,.isRegularFileKey])
+        guard values.isSymbolicLink != true,values.isPackage != true else{throw HostError.denied("请直接拖入原文件或文件夹。")}
+        if values.isDirectory == true{return "directory"}
+        if values.isRegularFile == true {
+            switch url.pathExtension.lowercased(){
+            case "doc","docx","md","markdown","txt","html","htm","pdf":return "document"
+            case "pptx":return "preview"
+            default:break
+            }
+        }
+        throw HostError.denied("拖入的文件格式不受支持。")
+    }
+    func authorizeWorkspaceDrop(_ url:URL)throws->[String:Any] {
+        guard !isolatedAcceptance else{throw HostError.denied("隔离验收中不能拖入本地文件。")}
+        let kind=try Self.workspaceDropKind(url)
+        return ["kind":kind,"ref":try grants.grant(url),"pathLabel":url.lastPathComponent]
+    }
     public func handle(_ method:String,params p:[String:Any])async throws->Any{
         if isolatedAcceptance {
             guard Self.permitsIsolatedAcceptanceMethod(method,documents:documentAcceptanceSession != nil) else{throw HostError.denied(documentAcceptanceSession == nil ? "隔离验收模式只允许本地读取模型列表；文档、文件、网络和任务操作均已关闭":"文档隔离验收仅允许合成 HTML、受限合成 DOCX、合成图片和本次输出；网络、任务及其他文件操作均已关闭")}
@@ -243,7 +263,11 @@ import Darwin
                 guard let canonical=documentAcceptanceSession.canonicalDocumentInput(input,outputFiles:acceptedOutputFiles) else{throw HostError.denied("只能打开本次隔离目录中的合成 HTML、固定合成 DOCX 或已保存的 HTML")}
                 input=canonical
             }
-            let token=try grants.grant(input);var arguments:[String:Any]=["inputPath":input.path];if let requestID=p["requestId"] as? String,let normalized=UUID(uuidString:requestID){arguments["requestId"]=normalized.uuidString.lowercased()};let opened:Any
+            let token=try grants.grant(input)
+            if !isolatedAcceptance,input.pathExtension.lowercased()=="pptx" {
+                return ["previewSource":["fileRef":token,"pathLabel":FileGrantRegistry.label(input)]]
+            }
+            var arguments:[String:Any]=["inputPath":input.path];if let requestID=p["requestId"] as? String,let normalized=UUID(uuidString:requestID){arguments["requestId"]=normalized.uuidString.lowercased()};let opened:Any
             if let documentAcceptanceSession{
                 let resourceRoot=input.deletingLastPathComponent().path==documentAcceptanceSession.syntheticDocumentsRoot.path ? documentAcceptanceSession.syntheticDocumentsRoot:documentAcceptanceSession.outputRoot
                 guard documentAcceptanceSession.resourcesAreSafe(in:resourceRoot,allowedOutputFiles:acceptedOutputFiles.union(acceptedOutputResources)) else{throw HostError.denied("隔离验收资源目录包含非合成文件或符号链接")}
@@ -378,7 +402,13 @@ import Darwin
             let ref=try string(p,"previewRef");guard previewLeases.contains(ref) else{throw HostError.denied("原件预览会话不存在")}
             try await discardPreviewLease(ref,timeout:5);return ["discarded":true]
         case "media.import":
-            let ref=try string(p,"documentRef");guard let files=await NativeDialogs.chooseFiles(window:window,multiple:true,initialDirectory:documentAcceptanceSession?.syntheticDocumentsRoot) else{return NSNull()}
+            let ref=try string(p,"documentRef"),referenceImage=p["referenceImage"] as? Bool == true
+            let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif"]
+            guard let files=await NativeDialogs.chooseFiles(window:window,multiple:!referenceImage,message:referenceImage ? "选择一张 PNG、JPEG 或 GIF 作为视觉参考" : nil,initialDirectory:documentAcceptanceSession?.syntheticDocumentsRoot,allowedTypes:referenceImage ? [.png,.jpeg,.gif] : []) else{return NSNull()}
+            if referenceImage {
+                guard files.count==1,let image=files.first,imageExtensions.contains(image.pathExtension.lowercased()),
+                      let size=try image.resourceValues(forKeys:[.fileSizeKey]).fileSize,size<=8*1024*1024 else{throw HostError.invalid("视觉参考图须为不超过 8 MiB 的 PNG、JPEG 或 GIF")}
+            }
             let approvedFiles:[URL]
             if let documentAcceptanceSession{
                 guard files.count==1,let canonical=documentAcceptanceSession.canonicalImageInput(files[0]),documentAcceptanceSession.resourcesAreSafe(in:documentAcceptanceSession.syntheticDocumentsRoot) else{throw HostError.denied("只允许导入本次隔离目录中的合成 PNG 图片")}

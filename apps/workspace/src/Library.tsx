@@ -1,7 +1,7 @@
-import { useState, type ReactNode } from 'react';
-import type { DocumentSnapshot, FileEntry, MediaAsset, MediaCaptureState } from '../../../packages/contracts/src/index.ts';
+import { useEffect, useState, type ReactNode } from 'react';
+import { validVideoRange, type DocumentSnapshot, type FileEntry, type MediaAsset, type MediaCaptureState } from '../../../packages/contracts/src/index.ts';
 import { assetURL, mediaUseCount } from './state.ts';
-import { request, messageOf } from './bridge.ts';
+import { on, request, messageOf } from './bridge.ts';
 import { Empty, Icon, IconButton } from './ui.tsx';
 
 export const captureLabels: Record<MediaCaptureState, string> = {
@@ -12,9 +12,9 @@ export const captureLabels: Record<MediaCaptureState, string> = {
 interface Directory { directoryRef: string; pathLabel: string; entries: FileEntry[]; parentRef?: string }
 type OpenFile = (entry: FileEntry) => void | boolean | Promise<void | boolean>;
 
-const EDITABLE_EXTENSIONS = new Set(['doc', 'docx', 'md', 'markdown', 'txt', 'html', 'htm']);
-const PREVIEW_EXTENSIONS = new Set(['pdf', 'pptx']);
-const DOCUMENT_TYPES_NOTE = '可在工作区打开的文档：DOC、DOCX、Markdown（.md/.markdown）、TXT、HTML（.html/.htm）；可预览的文档：PDF、PPTX。其他类型（包括 XLS/XLSX）仅显示，不能编辑或预览。';
+const EDITABLE_EXTENSIONS = new Set(['doc', 'docx', 'md', 'markdown', 'txt', 'html', 'htm', 'pdf']);
+const PREVIEW_EXTENSIONS = new Set(['pptx']);
+const DOCUMENT_TYPES_NOTE = '可在工作区打开的文档：DOC、DOCX、Markdown（.md/.markdown）、TXT、HTML（.html/.htm）、PDF（文字层）；可预览的演示文稿：PPTX。其他类型（包括 XLS/XLSX）仅显示，不能编辑或预览。';
 
 function extensionOf(name: string): string {
   const dot = name.lastIndexOf('.');
@@ -25,12 +25,14 @@ function directoryId(ref: string): string {
   return `file-group-${Array.from(ref, character => character.codePointAt(0)!.toString(16)).join('_')}`;
 }
 
-export function Library({ doc, documentRef, insert, importMedia, capture, openURL, report, openFile, previewFile, beforeFolderChange }: {
+export function Library({ doc, documentRef, insert, importMedia, capture, setVideoRange, deleteMedia, openURL, report, openFile, previewFile, beforeFolderChange }: {
   doc?: DocumentSnapshot;
   documentRef?: string;
   insert: (id: string) => void;
   importMedia: () => void;
   capture: (asset: MediaAsset) => void;
+  setVideoRange: (id:string, range:MediaAsset['videoRange']) => void;
+  deleteMedia: (id:string) => void;
   openURL: (url: string) => void;
   report: (message: string) => void;
   /** Open an editable file in the center workbench. Native import and document state are owned by the caller. */
@@ -40,6 +42,7 @@ export function Library({ doc, documentRef, insert, importMedia, capture, openUR
   /** Ask the caller to commit or veto a change to the authorized root folder. */
   beforeFolderChange?: (nextPathLabel: string) => boolean | Promise<boolean>;
 }) {
+  const [previewMediaId,setPreviewMediaId]=useState<string>();
   const [tab, setTab] = useState<'media' | 'files'>('media');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
@@ -65,24 +68,32 @@ export function Library({ doc, documentRef, insert, importMedia, capture, openUR
     }
   }
 
+  async function activateDirectory(ref: string, pathLabel: string, dropped = false) {
+    if ((dropped || rootRef !== undefined) && ref !== rootRef) {
+      const allowed = await beforeFolderChange?.(pathLabel.trim() || ref);
+      if (allowed === false) return;
+    }
+    if (ref !== rootRef) {
+      setRootRef(ref);
+      setDirectories({});
+      setExpanded(new Set());
+      setSelectedFile(undefined);
+    }
+    await listDirectory(ref);
+    if (dropped) setTab('files');
+  }
+
+  useEffect(() => on<{kind:string;ref:string;pathLabel:string}>('host.fileDropped', drop => {
+    if (drop?.kind !== 'directory' || typeof drop.ref !== 'string' || typeof drop.pathLabel !== 'string' || choosing) return;
+    setChoosing(true);
+    void activateDirectory(drop.ref, drop.pathLabel, true).catch(error => report(messageOf(error))).finally(() => setChoosing(false));
+  }), [rootRef, choosing, beforeFolderChange, report]);
+
   async function chooseDirectory() {
     setChoosing(true);
     try {
       const result = await request<{ directoryRef?: string; pathLabel?: string }>('files.chooseDirectory', { documentRef });
-      if (result?.directoryRef) {
-        const ref = result.directoryRef;
-        if (rootRef !== undefined && ref !== rootRef) {
-          const allowed = await beforeFolderChange?.(result.pathLabel?.trim() ? result.pathLabel : ref);
-          if (allowed === false) return;
-        }
-        if (ref !== rootRef) {
-          setRootRef(ref);
-          setDirectories({});
-          setExpanded(new Set());
-          setSelectedFile(undefined);
-        }
-        await listDirectory(ref);
-      }
+      if (result?.directoryRef) await activateDirectory(result.directoryRef, result.pathLabel ?? '');
     } catch (error) {
       report(messageOf(error));
     } finally {
@@ -191,11 +202,40 @@ export function Library({ doc, documentRef, insert, importMedia, capture, openUR
       </div>
       <div className="media-list">{media.length ? media.map(item => {
         const used = doc ? mediaUseCount(doc, item.id) : 0;
-        const thumb = assetURL(documentRef, item.kind === 'image' ? item.relativePath : item.posterPath);
+        const thumb = assetURL(documentRef, item.kind === 'image' && item.state === 'verified' ? item.relativePath : item.posterPath);
+        const local = item.state==='verified'&&item.verification?.decoded===true ? assetURL(documentRef,item.relativePath) : undefined;
+        const previewing=previewMediaId===item.id;
+        const previewable=local&&item.kind!=='web';
+        const captureRunning=['resolving','downloading','verifying'].includes(item.state);
         return <article className="library-card" key={item.id}>
           <div className="library-card-main">{thumb ? <img className="media-thumb" src={thumb} alt="" /> : <div className="media-thumb placeholder"><Icon name={item.kind} /></div>}<div><h3 title={item.title}>{item.title}</h3><p>{captureLabels[item.state]}{item.kind === 'video' && ` · ${item.duration === undefined ? '时长未知' : Math.round(item.duration) + ' 秒'}`}</p><small>{used ? `已编入 ${used} 处` : '已收藏 · 未编入'}</small></div></div>
           {item.summary && <p className="media-summary">{item.summary}</p>}{item.error && <p className="inline-warning">{item.error}</p>}
-          <div className="card-actions"><button type="button" onClick={() => insert(item.id)}>插入本节</button>{item.url && <button type="button" onClick={() => openURL(item.url!)}>来源</button>}{item.url && !item.relativePath && <button type="button" onClick={() => capture(item)}>获取文件</button>}</div>
+          <div className="card-actions">
+            <button type="button" onClick={() => insert(item.id)}>插入本节</button>
+            {item.url&&<button type="button" onClick={() => openURL(item.url!)}>来源</button>}
+            {item.url&&!item.relativePath&&<button type="button" disabled={captureRunning} onClick={() => capture(item)}>{item.state==='failed'||item.state==='cancelled'?'重新获取':'获取文件'}</button>}
+            {previewable&&<button type="button" aria-expanded={previewing} onClick={()=>setPreviewMediaId(previewing?undefined:item.id)}>{previewing?'收起预览':'预览'}</button>}
+            <button type="button" disabled={used>0||captureRunning} title={used>0?'仍在整理稿中使用':'从本稿媒体库移除'} onClick={()=>deleteMedia(item.id)}>移除收藏</button>
+          </div>
+          {previewable&&previewing&&<div className="library-media-preview">
+            {item.kind==='image'?<img src={local} alt={item.title}/>:item.kind==='video'?
+              <video controls preload="metadata" aria-label={item.title} src={local} poster={thumb}/>:<audio controls preload="metadata" aria-label={item.title} src={local}/>}
+          </div>}
+          {item.videoRange&&<p className="media-summary">使用区间 {item.videoRange.start}–{item.videoRange.end} 秒</p>}
+          {item.kind==='video'&&item.duration!==undefined&&<details className="video-range">
+            <summary>视频使用区间</summary>
+            <form key={JSON.stringify(item.videoRange)} onSubmit={event=>{
+              event.preventDefault();
+              const data=new FormData(event.currentTarget),start=String(data.get('start')??'').trim(),end=String(data.get('end')??'').trim();
+              const range={start:Number(start),end:Number(end)};
+              if(!start||!end||!validVideoRange(range,item.duration)){report('请输入有效的起止秒数，结束必须晚于开始且不超过视频时长。');return;}
+              setVideoRange(item.id,range);
+            }}>
+              <label>开始（秒）<input name="start" type="number" min="0" step="any" max={item.duration} defaultValue={item.videoRange?.start??0} required/></label>
+              <label>结束（秒）<input name="end" type="number" min="0" step="any" max={item.duration} defaultValue={item.videoRange?.end??item.duration} required/></label>
+              <div className="card-actions"><button type="submit">保存区间</button>{item.videoRange&&<button type="button" onClick={()=>setVideoRange(item.id,undefined)}>清除区间</button>}</div>
+            </form>
+          </details>}
           {item.verification && <details className="verification"><summary>校验依据</summary><p>{item.verification.decoded ? '全文件解码通过' : '未通过全文件解码'}</p>{item.verification.reasons.map((reason, index) => <p key={index}>{reason}</p>)}<small>{item.verification.checkedAt}</small></details>}
         </article>;
       }) : <Empty icon="image" title={query ? '没有匹配的媒体' : '把资料放在一起'}>从本地导入，或在「发现资料」中收藏。收藏不会自动编入正文。</Empty>}</div>

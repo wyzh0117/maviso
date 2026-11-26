@@ -12,7 +12,7 @@ test('editing preserves merged and nested table HTML through undo and redo with 
 });
 test('removing one media usage preserves the asset and another usage, and cross-section moves preserve identity',()=>{
   let h=createHistory(newDocument('Media'));h=edit(h,d=>{d.sections.push({id:'second',title:'Second',blocks:[]});d.media.push({id:'asset',kind:'image',title:'Picture',relativePath:'assets/pic.png',state:'verified'})});
-  h=edit(h,d=>{insertMedia(d,d.sections[0].id,'asset');insertMedia(d,'second','asset')});assert.equal(mediaUseCount(h.present,'asset'),2);
+  h=edit(h,d=>{insertMedia(d,d.sections[0].id,'asset');insertMedia(d,d.sections[0].id,'asset');insertMedia(d,'second','asset')});assert.equal(mediaUseCount(h.present,'asset'),2);
   const first=h.present.sections[0].blocks[0].id;h=edit(h,d=>moveBlock(d,first,'second',0));assert.equal(h.present.sections[1].blocks[0].id,first);
   h=edit(h,d=>removeBlock(d,first));assert.equal(mediaUseCount(h.present,'asset'),1);assert.equal(h.present.media.length,1);
 });

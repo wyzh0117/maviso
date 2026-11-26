@@ -4,13 +4,14 @@ import {imageFormat} from './image.ts';
 import {readFile,writeFile,mkdir,mkdtemp,rm,stat,lstat,realpath} from 'node:fs/promises';import path from 'node:path';import {createHash} from 'node:crypto';import {DOMParser} from 'linkedom';
 import AdmZip from 'adm-zip';import {parseXML,children,attribute} from './xml.ts';
 import {newDocument,assertDocument} from '../../contracts/src/index.ts';import type {ImportResult,DocumentSnapshot,ImportIssue} from '../../contracts/src/index.ts';
-import {parseHTML,parseMarkdown,sanitizeContentHTML,escapeHTML as e,id,safeRelative} from './standard.ts';import {extractDOCX} from './ooxml.ts';import type {ExtractedAsset} from './ooxml.ts';import {inspectCFB} from './cfb.ts';import {convertDOC,checkCancelled} from './convert.ts';
+import {parseHTML,parseMarkdown,sanitizeContentHTML,escapeHTML as e,id,safeRelative} from './standard.ts';import {extractDOCX} from './ooxml.ts';import type {ExtractedAsset} from './ooxml.ts';import {inspectCFB} from './cfb.ts';import {convertDOC,extractPDFText,checkCancelled} from './convert.ts';
 const sha=(data:Buffer)=>createHash('sha256').update(data).digest('hex');const PARSER_VERSION='maviso-document/0.1.0';
 const MAX_INPUT=64_000_000;
-const EDITABLE_IMPORTS='DOC、DOCX、HTML、Markdown 和 TXT';
+const EDITABLE_IMPORTS='DOC、DOCX、HTML、Markdown、TXT 和 PDF 文字层';
 export type ImportProgressStage='checking'|'reading'|'detecting'|'converting'|'parsing'|'checking-references'|'preserving'|'publishing'|'complete';
 const importMessages:Record<string,string>={
- import_unsupported_pdf:`Maviso 暂不支持导入 PDF 进行编辑；当前可编辑导入 ${EDITABLE_IMPORTS}。`,
+ import_unsupported_pdf:'无法导入此 PDF：当前环境缺少 PDF 文字层提取组件。原文件未修改。',
+ import_pdf_extract_failed:'PDF 无法提取：文件可能损坏、受密码或复制权限保护，或超出导入上限。原文件未修改。',
  import_unsupported_pptx:`Maviso 暂不支持导入 PowerPoint（PPTX）进行编辑；当前可编辑导入 ${EDITABLE_IMPORTS}。`,
  import_doc_parse_failed:`无法解析此 DOC 文件；原文件未修改。请确认文件完整。当前可编辑导入 ${EDITABLE_IMPORTS}。`,
  import_docx_parse_failed:`无法解析此 DOCX 文件；原文件未修改。请确认文件完整。当前可编辑导入 ${EDITABLE_IMPORTS}。`,
@@ -67,7 +68,7 @@ async function ensureDirectory(dir:string):Promise<void>{try{await mkdir(dir);}c
 function detect(data:Buffer,input:string):string {
  const ext=path.extname(input).toLowerCase();
  if(data.subarray(0,8).equals(Buffer.from('d0cf11e0a1b11ae1','hex')))return 'doc';
- if(validPDFStructure(data))throw importFailure('import_unsupported_pdf');
+ if(validPDFStructure(data))return 'pdf';
  if(isZipSignature(data)){
   if(validPPTXPackage(data))throw importFailure('import_unsupported_pptx');
   if(ext==='.pptx')throw importFailure('import_pptx_parse_failed');
@@ -129,7 +130,7 @@ async function localHTMLReferences(snapshot:DocumentSnapshot,input:string,assets
   block.html=sanitizeContentHTML(doc.body.innerHTML);
  }
 }
-export async function importDocument(inputPath:string,outputDir:string,options:{signal?:AbortSignal;sofficePath?:string;resourceRoot?:string;onStage?:(stage:ImportProgressStage)=>void}={}):Promise<ImportResult>{
+export async function importDocument(inputPath:string,outputDir:string,options:{signal?:AbortSignal;sofficePath?:string;pdfRendererPath?:string;resourceRoot?:string;onStage?:(stage:ImportProgressStage)=>void}={}):Promise<ImportResult>{
  const progress=options.onStage??(()=>{});progress('checking');checkCancelled(options.signal);const info=await stat(inputPath);if(!info.isFile()||info.size>MAX_INPUT)throw new Error('Document input must be a file no larger than 64 MB');progress('reading');const data=await readFile(inputPath);if(data.length>MAX_INPUT)throw new Error('Document input grew beyond size limit');checkCancelled(options.signal);progress('detecting');const format=detect(data,inputPath),hash=sha(data);const originalPath=`sources/${hash}.${format}`;progress(format==='doc'?'converting':'parsing');
  await mkdir(outputDir,{recursive:true});const output=await realpath(outputDir);const temp=await mkdtemp(path.join(output,'.maviso-import-'));
  try {
@@ -142,6 +143,19 @@ export async function importDocument(inputPath:string,outputDir:string,options:{
    if(inventory.hasMacros)snapshot.issues.push({code:'macros_disabled',severity:'info',message:'原文件包含宏存储；导入未启用宏执行。',originalPath});
    for(const storage of inventory.embeddedObjects){const message='二进制嵌入对象保留在原稿中；转换可能仅保留不可编辑预览。';snapshot.issues.push({code:'legacy_embedded_object',severity:'review',message,originalPath,sourceLocator:'CFB:'+storage});snapshot.sections[0].blocks.push({id:id(),kind:'object',review:message,html:`<aside><p>待核对：${e(message)}</p><p>${e(storage)} <a href="${e(originalPath)}">查看原文件</a></p></aside>`});}
    if(converted.pdf){sourcePreview=`sources/${hash}.preview-${sha(converted.pdf)}.pdf`;assets.push({relativePath:sourcePreview,data:converted.pdf});snapshot.sources.push({id:id(),title:'DOC 原稿转换预览（非原始分页保证）',relativePath:sourcePreview,capturedAt:new Date().toISOString()});}else snapshot.issues.push({code:'preview_failed',severity:'review',message:converted.previewError||'原稿预览不可用',originalPath});
+  }else if(format==='pdf'){
+   if(!options.pdfRendererPath)throw importFailure('import_unsupported_pdf');
+   let pages:string[];
+   try{pages=await extractPDFText(data,temp,options.pdfRendererPath,options.signal);}catch{checkCancelled(options.signal);throw importFailure('import_pdf_extract_failed');}
+   let textPages=0;
+   snapshot.sections=pages.map((raw,index)=>{
+    const title=`第 ${index+1} 页`,text=raw.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g,'').trim(),sourceLocator=`PDF:page:${index+1}`;
+    if(!text){snapshot.issues.push({code:'pdf_page_without_text',severity:'review',message:`${title}没有可提取文字。请核对原件；未执行 OCR。`,originalPath,sourceLocator});return {id:id(),title,blocks:[]};}
+    textPages++;
+    return {id:id(),title,blocks:[{id:id(),kind:'paragraph' as const,html:`<p>${e(text).replace(/\r\n?|\n/g,'<br>')}</p>`}]};
+   });
+   snapshot.issues.unshift({code:'pdf_text_layer_only',severity:'review',message:'PDF 按页提取文字；表格、图片、版式及阅读顺序请与原件核对。原件已完整保留。',originalPath});
+   coverage={pages:pages.length,textPages};
   }else{
    const text=new TextDecoder('utf-8',{fatal:true}).decode(data);snapshot=format==='md'?parseMarkdown(text,snapshot.title):format==='html'?parseHTML(text,snapshot.title):parseHTML(text.split(/\r?\n\s*\r?\n/).map(p=>`<p>${e(p).replace(/\r?\n/g,'<br>')}</p>`).join(''),snapshot.title);
    progress('checking-references');

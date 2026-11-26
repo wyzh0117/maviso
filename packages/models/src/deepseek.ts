@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import type { Capability, CapabilityReport, ChatMessage, CompleteRequest, FetchedPage, ModelCatalog, ModelConnection, ModelDescriptor, ModelErrorCode, ModelReply, ModelUsage, SearchResult } from './types.ts';
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
@@ -23,6 +24,58 @@ function usage(value: unknown): ModelUsage | undefined {
 }
 function publicURL(value: string): string | undefined {
   try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && url.hostname ? url.href : undefined; } catch { return undefined; }
+}
+/** Blocks obvious private/local targets before handing a URL to the official Fetch API.
+ * Hostname DNS/rebinding enforcement remains the provider's fetch security boundary. */
+export function researchURL(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 8192 || !/^https?:\/\/[^/\\\s]/i.test(value) || /[\\\s\u0000-\u001f]/.test(value)) return undefined;
+  try {
+    const url = new URL(value); const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || !host || host === 'localhost' || /\.(localhost|local|internal)$/.test(host)) return undefined;
+    const ip = isIP(host);
+    if (!ip && !host.includes('.')) return undefined;
+    if (ip === 4) { const [a, b] = host.split('.').map(Number); if (a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) return undefined; }
+    if (ip === 6 && (host === '::' || host === '::1' || /^(fc|fd|fe[89ab])/.test(host) || host.startsWith('::ffff:'))) return undefined;
+    url.hash = ''; return url.href;
+  } catch { return undefined; }
+}
+function searchResults(value: unknown, count: number): SearchResult[] {
+  const results = new Map<string, SearchResult>();
+  function add(rawURL: string, item?: Record<string, unknown>, label = '') {
+    const url = researchURL(rawURL);
+    if (results.size >= count || !url || results.has(url)) return;
+    results.set(url, {
+      title: string(item?.title, label), url, snippet: string(item?.snippet),
+      summary: string(item?.summary), content: string(item?.content),
+      ...(typeof item?.site_name === 'string' ? { siteName: item.site_name } : {}),
+      ...(typeof item?.date === 'string' ? { publishedAt: item.date } : {}),
+      ...(typeof item?.rerank_score === 'number' ? { score: item.rerank_score } : {})
+    });
+  }
+  function visit(item: unknown, depth = 0) {
+    if (results.size >= count || depth > 10) return;
+    if (Array.isArray(item)) {
+      for (const child of item) visit(child, depth + 1);
+    } else if (typeof item === 'string') {
+      try { if (/^\s*[\[{"]/.test(item)) return visit(JSON.parse(item), depth + 1); } catch {}
+      for (const match of item.matchAll(/(?<![\w/:=])(?:\[([^\]\r\n]{1,500})\]\(<?)?(https?:\/\/[^\s<>"'，。；！？、]+)/gi)) {
+        let url = match[2].replace(/[.!,;:\]}]+$/, '');
+        let parentheses = 0;
+        for (const character of url) parentheses += character === '(' ? 1 : character === ')' ? -1 : 0;
+        while (parentheses < 0 && url.endsWith(')')) { url = url.slice(0, -1); parentheses++; }
+        add(url, undefined, match[1]);
+        if (results.size >= count) break;
+      }
+    } else {
+      const row = object(item);
+      if (!row) return;
+      const url = row.url ?? row.link ?? row.href;
+      if (typeof url === 'string') add(url.trim(), row);
+      for (const key of ['results', 'items', 'links', 'sources', 'data', 'text']) if (key in row) visit(row[key], depth + 1);
+    }
+  }
+  visit(value);
+  return [...results.values()];
 }
 function normalizeConnection(value: ModelConnection): ModelConnection {
   if (!value || value.protocol !== 'openai' || !['deepseek', 'openai-compatible'].includes(value.provider)) invalidConfiguration();
@@ -72,7 +125,7 @@ async function delay(ms: number, signal: AbortSignal): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try { await awaitSignal(new Promise<void>(resolve => { timer = setTimeout(resolve, ms); }), signal); } finally { clearTimeout(timer); }
 }
-async function readJSON(response: Response, signal: AbortSignal): Promise<any> {
+async function readText(response: Response, signal: AbortSignal): Promise<string> {
   if (!response.body) invalidResponse();
   const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let length = 0;
   try {
@@ -81,8 +134,13 @@ async function readJSON(response: Response, signal: AbortSignal): Promise<any> {
       length += value.byteLength; if (length > MAX_BODY_BYTES) invalidResponse(); chunks.push(value);
     }
     const bytes = new Uint8Array(length); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-    try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { return invalidResponse(); }
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return invalidResponse(); }
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+}
+
+async function readJSON(response: Response, signal: AbortSignal): Promise<any> {
+  const body = await readText(response, signal);
+  try { return JSON.parse(body); } catch { return invalidResponse(); }
 }
 
 /** Worker/native-only adapter. Create one per job; do not pass this object to a renderer. */
@@ -229,19 +287,19 @@ export class ModelAdapter {
     });
   }
   async search(query: string, count = 5, signal?: AbortSignal): Promise<SearchResult[]> {
-    if (this.#connection.provider !== 'deepseek') throw new ModelAdapterError('unsupported', 'Search is not available for this provider adapter.');
+    if (this.#connection.credentialOrigin !== 'https://api.deepseek.com') throw new ModelAdapterError('unsupported', 'Search is not available for this provider adapter.');
     if (typeof query !== 'string' || !query.trim() || [...query].length > 128 || !Number.isSafeInteger(count) || count < 1 || count > 50) invalidRequest('Search requires a 1–128 character query and 1–50 results.');
     return this.#request('/v1/tools/search', { query, count, need_content: false }, signal, async (response, internalSignal) => {
-      const raw = object(await readJSON(response, internalSignal)); this.#rejectCredentialReflection(raw); if (!Array.isArray(raw?.results)) invalidResponse();
-      return raw.results.flatMap((item: unknown) => {
-        const r = object(item); const url = publicURL(string(r?.url)); if (!r || !url) return [];
-        return [{ title: string(r.title), url, snippet: string(r.snippet), summary: string(r.summary), content: string(r.content), ...(typeof r.site_name === 'string' ? { siteName: r.site_name } : {}), ...(typeof r.date === 'string' ? { publishedAt: r.date } : {}), ...(typeof r.rerank_score === 'number' ? { score: r.rerank_score } : {}) }];
-      });
+      const body = await readText(response, internalSignal);
+      let raw: unknown = body;
+      try { raw = JSON.parse(body); } catch {}
+      this.#rejectCredentialReflection(raw);
+      return searchResults(raw, count);
     }, true);
   }
   async fetchPage(url: string, signal?: AbortSignal): Promise<FetchedPage> {
-    if (this.#connection.provider !== 'deepseek') throw new ModelAdapterError('unsupported', 'Page fetch is not available for this provider adapter.');
-    if (typeof url !== 'string' || url.length > 8192 || !publicURL(url)) invalidRequest('Page fetch requires a public HTTP(S) URL without credentials.');
+    if (this.#connection.credentialOrigin !== 'https://api.deepseek.com') throw new ModelAdapterError('unsupported', 'Page fetch is not available for this provider adapter.');
+    if (typeof url !== 'string' || url.length > 8192 || !researchURL(url)) invalidRequest('Page fetch requires a public HTTP(S) URL without credentials.');
     return this.#request('/v1/tools/fetch', { url }, signal, async (response, internalSignal) => {
       const raw = object(await readJSON(response, internalSignal)); this.#rejectCredentialReflection(raw); if (typeof raw?.content !== 'string' || !raw.content.trim()) invalidResponse();
       return { url, title: string(raw.title), content: raw.content };

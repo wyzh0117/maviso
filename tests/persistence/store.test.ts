@@ -12,6 +12,12 @@ test('asset resolver rejects traversal and symlink escape and copies standard re
  await symlink('/etc',join(source,'escape'));await assert.rejects(resolveWithin(source,'escape/passwd'));
  await copyAssets(source,dest,['assets/photo.png']);assert.equal(await readFile(join(dest,'assets/photo.png'),'utf8'),'synthetic');
 });
+test('atomic save completes without opening the destination directory for fsync',async t=>{
+ const {default:fs}=await import('node:fs'),{syncBuiltinESMExports}=await import('node:module');
+ const root=await mkdtemp(join(tmpdir(),'maviso-directory-sync-')),file=join(root,'draft.html'),originalOpen=fs.promises.open;let directoryOpened=false;
+ fs.promises.open=((path,...args)=>{if(path===root){directoryOpened=true;throw new Error('Directory open must not be required');}return originalOpen(path,...args);}) as typeof fs.promises.open;syncBuiltinESMExports();
+ try{const hash=await atomicSave(file,'<p>Saved</p>');assert.equal(directoryOpened,false);assert.equal(await readFile(file,'utf8'),'<p>Saved</p>');assert.equal(await hashFile(file),hash);}finally{fs.promises.open=originalOpen;syncBuiltinESMExports();t.after(()=>rm(root,{recursive:true,force:true}));}
+});
 test('existing destination requires matching optimistic version rather than blind replacement',async t=>{
  const root=await mkdtemp(join(tmpdir(),'maviso-conflict-'));t.after(()=>rm(root,{recursive:true,force:true}));const file=join(root,'draft.md');await writeFile(file,'keep');
  await assert.rejects(atomicSave(file,'bad'),{code:'conflict'});const hash=await hashFile(file);await atomicSave(file,'new',{expectedHash:hash});assert.equal(await readFile(file,'utf8'),'new');

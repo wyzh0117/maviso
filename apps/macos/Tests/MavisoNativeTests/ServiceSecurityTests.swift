@@ -125,6 +125,22 @@ final class ServiceSecurityTests:XCTestCase {
         XCTAssertEqual(backend.count,0)
     }
 
+    func testKeychainTimeoutReturnsControlWithoutResumingTwice()async{
+        let backend=BlockingKeychainItemBackend()
+        backend.armBlock("copy")
+        let query:[String:Any]=[kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:"app.maviso.tests",kSecAttrAccount as String:"timeout|https://example.invalid"]
+        let started=ContinuousClock.now
+        do{
+            _=try await KeychainOperationQueue.run({backend.copyMatching(query,result:nil)},timeout:0.05)
+            XCTFail("A blocked Keychain read must time out")
+        }catch{
+            XCTAssertTrue(started.duration(to:.now) < .seconds(1))
+            XCTAssertTrue(error.localizedDescription.contains("响应超时"))
+        }
+        backend.unblock()
+        try? await Task.sleep(nanoseconds:100_000_000)
+    }
+
     @MainActor func testBlockingKeychainWorkRunsOffMainSeriallyAndLeavesMainActorResponsive()async throws{
         let backend=BlockingKeychainItemBackend(),vault=KeychainVault(service:"app.maviso.tests",backend:backend),id="test-"+UUID().uuidString,origin="https://example.invalid"
         backend.armBlock("add")

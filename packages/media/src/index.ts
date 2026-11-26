@@ -37,7 +37,7 @@ export function expectedFromMetadata(info:any):MediaExpectation{
 export function strictDownloadArguments(url:string,outDir:string,ffmpegPath:string,nodePath?:string):string[]{
  return ['--ignore-config','--no-plugin-dirs','--no-remote-components','--no-js-runtimes',...(nodePath?['--js-runtimes','node:'+nodePath]:[]),'--no-playlist','--abort-on-error','--abort-on-unavailable-fragments','--downloader','dash,m3u8:native','--retries','2','--fragment-retries','2','--socket-timeout','20','--no-continue','--no-overwrites','--ffmpeg-location',dirname(ffmpegPath),'--format','bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best','--merge-output-format','mp4','--paths',outDir,'--output','media.%(ext)s','--newline','--progress','--progress-template','download:MVPROGRESS:%(info.format_id)s:%(progress.fragment_index)s:%(progress.fragment_count)s','--print','after_move:filepath','--',url];
 }
-export async function verifyMedia(file:string,expected:MediaExpectation,tools:MediaTools):Promise<{state:MediaCaptureState;verification:MediaVerification}>{
+export async function verifyMedia(file:string,expected:MediaExpectation,tools:MediaTools,options:{localFile?:boolean}={}):Promise<{state:MediaCaptureState;verification:MediaVerification}>{
  if(tools.signal?.aborted)throw abort();
  const info=await lstat(file);if(info.isSymbolicLink()||!info.isFile()||info.size<1||info.size>5*1024**3)throw new Error('Invalid media file size');
  const args=['-v','error','-protocol_whitelist','file,pipe','-show_format','-show_streams','-of','json',file];
@@ -51,7 +51,7 @@ export async function verifyMedia(file:string,expected:MediaExpectation,tools:Me
  let fragmentsComplete:boolean|undefined;
  if(expected.fragmentsExpected!==undefined){fragmentsComplete=expected.fragmentsExpected>0&&expected.fragmentsExpected===expected.fragmentsDownloaded;if(!fragmentsComplete)reasons.push('Missing source fragments');}
  await runTool(tools.ffmpegPath,['-v','error','-xerror','-err_detect','explode','-protocol_whitelist','file,pipe','-i',file,'-map','0:v?','-map','0:a?','-f','null','-'],{signal:tools.signal,timeoutMs:600000});
- const verified=expected.duration!==undefined&&Boolean(expected.tracks?.length)&&reasons.length===0;
+ const verified=reasons.length===0&&actualDuration!==undefined&&actualTracks.length>0&&(options.localFile===true||expected.duration!==undefined&&Boolean(expected.tracks?.length));
  const versions=await Promise.all([runTool(tools.ffmpegPath,['-version'],{signal:tools.signal}),runTool(tools.ffprobePath,['-version'],{signal:tools.signal})]);
  const state:MediaCaptureState=reasons.length?'failed':verified?'verified':'unverified';
  if(state==='unverified')reasons.push('File fully decodes, but source duration or expected tracks are unknown');

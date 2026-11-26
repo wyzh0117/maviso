@@ -4,7 +4,7 @@ import {DocumentStore}from'../../workers/tasks/src/documents.ts';
 import {serializeHTML}from'../../packages/document/src/index.ts';
 import type {GenerationResult,DocumentSnapshot}from'../../packages/contracts/src/index.ts';
 import {sampleRequest,samplePlan}from'../fixtures/generation/sample.ts';
-const tools={sofficePath:'soffice',ffmpegPath:'ffmpeg',ffprobePath:'ffprobe'};
+const tools={sofficePath:'soffice',ffmpegPath:process.env.MAVISO_FFMPEG_PATH??'ffmpeg',ffprobePath:process.env.MAVISO_FFPROBE_PATH??'ffprobe'};
 const tempRoot=async(prefix:string)=>realpath(await mkdtemp(join(tmpdir(),prefix)));
 test('private checkpoint survives restart; stale versions cannot regress recovery; originals untouched on failed import',async()=>{const root=await tempRoot('maviso-store-');try{const store=new DocumentStore(root,tools);const opened=await store.create('Draft');const draft=structuredClone(opened.snapshot);draft.version=2;draft.sections[0].blocks.push({id:'b1',kind:'paragraph',html:'<p>Unsaved text</p>'});await store.checkpoint(opened.documentRef,draft);await store.checkpoint(opened.documentRef,opened.snapshot);const second=new DocumentStore(root,tools);const list=await second.recovery();assert.equal(list.length,1);const recovered=await second.recover(opened.documentRef);assert.equal(recovered.snapshot.version,2);assert.match(recovered.snapshot.sections[0].blocks[0].html,/Unsaved text/);const input=join(root,'broken.doc');await writeFile(input,'not a DOC');await assert.rejects(store.open(input));assert.equal(await readFile(input,'utf8'),'not a DOC');}finally{await rm(root,{recursive:true,force:true})}});
 test('standard save CAS preserves external edits and copies ordinary relative assets',async()=>{const root=await tempRoot('maviso-save-');try{const store=new DocumentStore(join(root,'private'),tools),opened=await store.create('Portable');const draft=structuredClone(opened.snapshot);draft.version=2;const entry=store.entry(opened.documentRef);await mkdir(join(entry.root,'assets'));await writeFile(join(entry.root,'assets','note.txt'),'ordinary asset');draft.sources.push({id:'src',title:'Note',relativePath:'assets/note.txt',capturedAt:new Date().toISOString()});draft.sections[0].blocks.push({id:'b1',kind:'paragraph',sourceId:'src',html:'<p>Portable content</p>'});const folder=join(root,'export');await mkdir(folder);const saved=await store.save(opened.documentRef,draft,join(folder,'draft.html'),'html');assert.match(await readFile(join(folder,'draft.html'),'utf8'),/Portable content/);assert.equal(await readFile(join(folder,'assets/note.txt'),'utf8'),'ordinary asset');await writeFile(join(folder,'draft.html'),'external');await assert.rejects(store.save(opened.documentRef,draft,join(folder,'draft.html'),'html',saved.sha256),{code:'conflict'});assert.equal(await readFile(join(folder,'draft.html'),'utf8'),'external');assert.equal((await store.recovery()).length,0,'explicit successful save clears its own recovery state');}finally{await rm(root,{recursive:true,force:true})}});
@@ -106,6 +106,38 @@ test('directly imported media formats survive HTML save and reopen',async()=>{
    assert.deepEqual(await readFile(join(reopenedRoot,retained.relativePath)),sample.bytes);
   }
   assert.equal(reopened.snapshot.issues.some(issue=>issue.code==='missing_local_media'),false);
+ }finally{await rm(root,{recursive:true,force:true})}
+});
+
+test('reopening legacy local audio revalidates the retained file before enabling playback',async()=>{
+ const root=await tempRoot('maviso-media-revalidate-');
+ try{
+  const samples=4000,wav=Buffer.alloc(44+samples*2);
+  wav.write('RIFF',0);wav.writeUInt32LE(36+samples*2,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(8000,24);wav.writeUInt32LE(16000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(samples*2,40);
+  const input=join(root,'legacy-tone.wav'),output=join(root,'export','legacy.html');await writeFile(input,wav);await mkdir(dirname(output),{recursive:true});
+  const store=new DocumentStore(join(root,'private'),tools),opened=await store.create('Legacy media'),imported=await store.importMedia(opened.documentRef,[input]),draft=structuredClone(opened.snapshot);
+  draft.version++;draft.sources.push(...imported.sources);draft.media.push(...imported.media);
+  const legacy=draft.media[0];legacy.state='unverified';delete legacy.verification;delete legacy.duration;delete legacy.error;
+  await store.save(opened.documentRef,draft,output,'html');
+  const reopened=await store.open(output,dirname(output)),asset=reopened.snapshot.media.find(item=>item.title==='legacy-tone.wav');
+  assert.equal(asset?.state,'verified');assert.equal(asset?.verification?.decoded,true);assert.equal(asset?.duration,0.5);assert.match(asset?.verification?.sha256??'',/^[a-f0-9]{64}$/);
+ }finally{await rm(root,{recursive:true,force:true})}
+});
+
+test('reopening a replaced shorter local video clears its stale trim range',async()=>{
+ const root=await tempRoot('maviso-video-range-revalidate-');
+ try{
+  const {execFile}=await import('node:child_process'),{promisify}=await import('node:util'),run=promisify(execFile);
+  const input=join(root,'long.mp4'),short=join(root,'short.mp4'),output=join(root,'export','video.html');
+  await run(tools.ffmpegPath,['-v','error','-f','lavfi','-i','color=c=blue:s=64x64:r=10','-t','2','-c:v','mpeg4','-pix_fmt','yuv420p','-an',input]);
+  await run(tools.ffmpegPath,['-v','error','-f','lavfi','-i','color=c=red:s=64x64:r=10','-t','0.5','-c:v','mpeg4','-pix_fmt','yuv420p','-an',short]);
+  await mkdir(dirname(output),{recursive:true});
+  const store=new DocumentStore(join(root,'private'),tools),opened=await store.create('Video range'),imported=await store.importMedia(opened.documentRef,[input]),draft=structuredClone(opened.snapshot);
+  draft.version++;draft.sources.push(...imported.sources);draft.media.push(...imported.media);draft.media[0].duration=2;draft.media[0].videoRange={start:1.5,end:2};
+  await store.save(opened.documentRef,draft,output,'html');
+  await writeFile(join(dirname(output),draft.media[0].relativePath!),await readFile(short));
+  const reopened=await store.open(output,dirname(output)),asset=reopened.snapshot.media.find(item=>item.title==='long.mp4');
+  assert.equal(asset?.state,'verified');assert.equal(asset?.duration,0.5);assert.equal(asset?.videoRange,undefined);
  }finally{await rm(root,{recursive:true,force:true})}
 });
 

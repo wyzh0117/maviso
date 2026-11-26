@@ -26,6 +26,19 @@ struct PDFPreviewBudget {
 }
 
 public enum PDFPreviewRenderer {
+    @MainActor public static func extractText(input:URL)throws->[String] {
+        guard let document=PDFDocument(url:input),!document.isLocked,document.allowsCopying,
+              (1...500).contains(document.pageCount) else{throw HostError.invalid("PDF text is unavailable or exceeds 500 pages")}
+        var remainingBytes=512_000
+        return try (0..<document.pageCount).map { index in
+            guard let page=document.page(at:index) else{throw HostError.invalid("PDF page is missing")}
+            let text=page.string ?? ""
+            remainingBytes-=text.utf8.count
+            guard remainingBytes>=0 else{throw HostError.invalid("PDF text exceeds the byte limit")}
+            return text
+        }
+    }
+
     @MainActor public static func render(input:URL,output:URL)throws->[URL]{
         guard let document=PDFDocument(url:input),!document.isLocked,document.pageCount>0,document.pageCount<=500 else{throw HostError.invalid("PDF cannot be rendered or exceeds 500 pages")}
         guard !FileManager.default.fileExists(atPath:output.path) else{throw HostError.denied("Preview output already exists")}

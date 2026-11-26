@@ -17,7 +17,7 @@ async function harness(t:TestContext,options:{imageCapable?:boolean}={}) {
  await mkdir(path.join(root,'export'));
  const originalFetch=globalThis.fetch, calls:{method:string;params:any}[]=[], http:string[]=[], events=new Map<string,Set<(p:any)=>void>>();
  const emit=(type:string,p:any)=>{for(const fn of events.get(type)??[])fn(p)};
- const state={holdOpen:undefined as Promise<void>|undefined,holdStart:undefined as Promise<void>|undefined,holdPlan:false,planStarted:false,aborted:false,openPath:'',savedPath:path.join(root,'draft.html'),exportDirectory:path.join(root,'export'),lease:undefined as string|undefined,imported:undefined as {media:any[];sources:any[]}|undefined,plannerContent:undefined as any[]|undefined,lastOpen:undefined as any};
+ const state={holdOpen:undefined as Promise<void>|undefined,holdStart:undefined as Promise<void>|undefined,holdPlan:false,planStarted:false,holdDiscovery:undefined as Promise<void>|undefined,discoveryAttempt:0,aborted:false,openPath:'',savedPath:path.join(root,'draft.html'),exportDirectory:path.join(root,'export'),lease:undefined as string|undefined,imported:undefined as {media:any[];sources:any[]}|undefined,plannerContent:undefined as any[]|undefined,lastOpen:undefined as any};
  const reply=(text:string)=>new Response(JSON.stringify({choices:[{message:{content:text},finish_reason:'stop'}],model:'synthetic-model'}));
  globalThis.fetch=(async(url:RequestInfo|URL,init:RequestInit={})=>{
   const endpoint=new URL(String(url));assert.equal(endpoint.origin,'https://api.deepseek.com');const route=endpoint.pathname.replace(/^\/v1(?=\/(?:models|chat\/completions)$)/,'');http.push(route);
@@ -27,6 +27,7 @@ async function harness(t:TestContext,options:{imageCapable?:boolean}={}) {
   if(route==='/v1/tools/fetch')return new Response(JSON.stringify({title:'Synthetic reference',content:'Synthetic fetched public text.'}));
   assert.equal(route,'/chat/completions','all unlisted transport requests are blocked');
   if(state.holdPlan){state.planStarted=true;return new Promise<Response>((_resolve,reject)=>{const signal=init.signal!;const abort=()=>{state.aborted=true;reject(signal.reason)};if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});});}
+  if(String(body.messages?.[0]?.content).startsWith('Plan public web research')){const attempt=++state.discoveryAttempt;if(attempt===1&&state.holdDiscovery)await state.holdDiscovery;return reply(JSON.stringify({queries:[attempt===1?'late first query':'fresh second query']}));}
   if(body.stream)return new Response('data: '+JSON.stringify({choices:[{delta:{content:'Synthetic chat answer'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
   if(String(body.messages?.[0]?.content).includes('Plan a document')) {
    const content=body.messages[1].content as any[],parts=Array.isArray(content)?content:[],payloadText=Array.isArray(content)?parts.find(part=>part.type==='text'&&part.text.startsWith('{'))?.text:content;
@@ -83,7 +84,7 @@ async function harness(t:TestContext,options:{imageCapable?:boolean}={}) {
  const button=(name:string)=>{const node=Array.from(window.document.querySelectorAll('button')).find(n=>n.getAttribute('aria-label')===name||n.textContent?.trim()===name) as any;assert.ok(node,'button: '+name);return node;};
  const click=async(name:string)=>ui.act(async()=>{const node=button(name);node.click();if(node.getAttribute('type')==='submit')node.closest('form')?.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await new Promise(resolve=>setTimeout(resolve,5))});
  const field=(name:string)=>window.document.querySelector(`[aria-label="${name}"]`)??Array.from(window.document.querySelectorAll('label.field')).find(n=>n.querySelector('span')?.textContent===name)?.querySelector('input,textarea,select');
- const set=async(name:string,value:string)=>ui.act(async()=>{const n=field(name) as any;assert.ok(n,'field: '+name);if(n.tagName==='SELECT')Object.defineProperty(n,'value',{value,configurable:true,writable:true});else{if(n.tagName==='INPUT'&&!n.getAttribute('type'))n.setAttribute('type','text');const proto=n.tagName==='TEXTAREA'?window.HTMLTextAreaElement.prototype:window.HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value')?.set?.call(n,value);}n.dispatchEvent(new window.Event('input',{bubbles:true}));n.dispatchEvent(new window.Event('change',{bubbles:true}));});
+ const set=async(name:string,value:string)=>ui.act(async()=>{const n=field(name) as any;assert.ok(n,'field: '+name);if(n.tagName==='SELECT')Object.defineProperty(n,'value',{value,configurable:true,writable:true});else{if(n.tagName==='INPUT'&&!n.getAttribute('type'))n.setAttribute('type','text');const proto=n.tagName==='TEXTAREA'?window.HTMLTextAreaElement.prototype:window.HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value')?.set?.call(n,value);if(n.tagName==='INPUT'&&n.getAttribute('type')==='number')Object.defineProperty(n,'valueAsNumber',{value:Number(value),configurable:true});}n.dispatchEvent(new window.Event('input',{bubbles:true}));n.dispatchEvent(new window.Event('change',{bubbles:true}));});
  const wait=async(check:()=>boolean,description:string,timeout=30000)=>{const until=Date.now()+timeout;while(!check()&&Date.now()<until){const failed=service.jobs.list().find(j=>j.status==='failed');if(failed)assert.fail('synthetic '+failed.kind+' failed: '+failed.error?.code+'; stages='+stages.join(','));await ui.act(async()=>{await new Promise(resolve=>setTimeout(resolve,20))});}assert.ok(check(),description+'; notice='+window.document.querySelector('.notice')?.textContent+'; task='+window.document.querySelector('.job-inline')?.textContent+'; errors='+window.document.querySelector('.inline-error')?.textContent);};
  const setup=async()=>{await set('API 协议','deepseek');await click('输入 API Key 并获取模型');assert.ok(field('模型 ID'),'synthetic catalog succeeded; error='+window.document.querySelector('.model-discovery-error')?.textContent+'; connection='+JSON.stringify(calls.find(c=>c.method==='models.discoverDraft')?.params.connection));await click('保存模型配置');assert.equal(calls.filter(c=>c.method==='models.save').length,1,'configured connection saved before AI use');await click('新建空白稿');await wait(()=>!!window.document.querySelector('[data-testid=document-editor]'),'new synthetic document initialized');};
  return {root,window,ui,calls,http,state,service,emit,button,click,field,set,wait,setup};
@@ -97,6 +98,9 @@ test('ordinary workspace config → discovery → adopted-source generation → 
  await a.ui.act(async()=>{editable.dispatchEvent(new a.window.Event('focusout',{bubbles:true}))});
  await a.set('检索关键词','synthetic solar');
  await a.click('开始检索');await a.wait(()=>!!a.window.document.querySelector('.resource-card'),'real discovery result reaches the UI');
+ await a.set('检索关键词','changed synthetic query');assert.equal(a.window.document.querySelector('.resource-card'),null,'changing the query immediately invalidates old results');
+ await a.set('检索关键词','synthetic solar');assert.equal(a.window.document.querySelector('.resource-card'),null,'returning to the old query does not revive an invalidated result');
+ await a.click('开始检索');await a.wait(()=>!!a.window.document.querySelector('.resource-card'),'a fresh result belongs to the current query');
  assert.equal(a.window.document.querySelectorAll('[data-testid=document-editor] [data-media-id]').length,0,'a result is not automatically adopted');
  await a.click('插入本节');
  await a.click('导入本地媒体');await a.wait(()=>a.state.imported?.media.length===2,'two tracked synthetic images were imported and decoded by the Worker');
@@ -115,16 +119,15 @@ test('ordinary workspace config → discovery → adopted-source generation → 
  const posterCard=Array.from(a.window.document.querySelectorAll('.library-card')).find(card=>card.querySelector('h3')?.textContent==='poster.png')!;
  await a.ui.act(async()=>{(posterCard.querySelector('.card-actions button') as any).click()});
  await a.ui.act(async()=>a.emit('host.action',{action:'stage.generate'}));
- await a.set('输出格式','html');await a.set('受众 · 必填','Synthetic colleagues');await a.set('希望记住的一句话 · 必填','Use adopted sources only.');await a.set('目标页数','1');
- const referenceDetails=Array.from(a.window.document.querySelectorAll('details.block-picker')).find(details=>details.querySelector('summary')?.textContent?.startsWith('选择视觉参考图'))!;
- await a.ui.act(async()=>{(referenceDetails.querySelector('summary') as any).click()});
- const posterReference=Array.from(referenceDetails.querySelectorAll('label.checkbox')).find(label=>label.textContent?.includes('poster.png'))?.querySelector('input') as any;
- const alternateReference=Array.from(referenceDetails.querySelectorAll('label.checkbox')).find(label=>label.textContent?.includes('alternate.png'))?.querySelector('input') as any;
- assert.ok(posterReference);assert.ok(alternateReference);
- await a.ui.act(async()=>{posterReference.checked=true;posterReference.dispatchEvent(new a.window.Event('click',{bubbles:true}));});
- await a.wait(()=>Array.from(a.window.document.querySelectorAll('details.block-picker')).find(item=>item.querySelector('summary')?.textContent?.startsWith('选择视觉参考图'))?.querySelector('summary')?.textContent?.includes('（1）')===true,'only poster.png selected as a visual reference',3000);
+ await a.set('输出格式','html');await a.set('听众／受众','Synthetic colleagues');await a.set('希望记住的一句话 · 必填','Use adopted sources only.');await a.set('目标页数','1');
+ await a.set('视觉参考图',poster.id);
+ const referenceSelect=a.field('视觉参考图') as any;
+ assert.equal(referenceSelect.value,poster.id);
+ assert.equal(referenceSelect.querySelectorAll('option[value="'+poster.id+'"]').length,1);
+ assert.ok(referenceSelect.querySelector('option[value="'+alternate.id+'"]'));
+ await a.wait(()=>!a.button('生成预览').disabled,'generation available after media import',5000);
  await a.ui.act(async()=>{a.button('生成预览').click();a.button('生成预览').click()});
- const submitted=a.calls.find(c=>c.method==='tasks.start'&&c.params.kind==='generate');assert.ok(submitted,'generation task started');assert.equal(submitted.params.input.brief.format,'html');assert.equal(submitted.params.input.brief.targetPages,1);
+ const submitted=a.calls.find(c=>c.method==='tasks.start'&&c.params.kind==='generate');assert.ok(submitted,'generation task started; notice='+a.window.document.querySelector('.notice')?.textContent+'; error='+a.window.document.querySelector('.inline-error')?.textContent+'; stage='+a.window.document.querySelector('[data-testid=stage-generate]')?.textContent+'; disabled='+a.button('生成预览').disabled+'; calls='+a.calls.map(c=>c.method).join(','));assert.equal(submitted.params.input.brief.format,'html');assert.equal(submitted.params.input.brief.targetPages,1);
  assert.deepEqual(submitted.params.input.brief.referenceImageIds,[poster.id]);
  await a.wait(()=>!!a.window.document.querySelector('.actual-preview'),'actual rendered output preview',60000);
  assert.equal(a.calls.filter(c=>c.method==='tasks.start'&&c.params.kind==='generate').length,1);
@@ -199,6 +202,19 @@ test('discovery cancellation aborts synthetic HTTP and cannot apply a late resou
  await a.wait(()=>a.window.document.querySelector('.job-inline.cancelled')!==null,'cancelled job is terminal in UI');
  assert.equal(a.window.document.querySelector('.resource-card'),null);
  assert.equal(a.calls.filter(c=>c.method==='tasks.start').length,1);
+});
+
+test('a late discovery result cannot replace the current query context',async t=>{
+ const a=await harness(t);await a.setup();let release!:()=>void;a.state.holdDiscovery=new Promise<void>(resolve=>{release=resolve});
+ try{
+  await a.set('检索关键词','first query');await a.click('开始检索');await a.wait(()=>a.state.discoveryAttempt===1,'first discovery reached the held planner');
+  await a.set('检索关键词','second query');assert.equal(a.button('开始检索').disabled,false,'changing context does not leave the new search blocked by the old start');
+  await a.click('开始检索');await a.wait(()=>!!a.window.document.querySelector('.resource-card'),'fresh second query completed');
+  assert.deepEqual(Array.from(a.window.document.querySelectorAll('.query-list button')).map(node=>node.textContent),['fresh second query']);
+  release();await a.wait(()=>a.service.jobs.list().filter(job=>job.kind==='discover'&&job.status==='succeeded').length===2,'late first discovery reached a terminal state');
+  await a.ui.act(async()=>{await new Promise(resolve=>setTimeout(resolve,25))});
+  assert.deepEqual(Array.from(a.window.document.querySelectorAll('.query-list button')).map(node=>node.textContent),['fresh second query'],'late first result is not applied');
+ }finally{release()}
 });
 
 

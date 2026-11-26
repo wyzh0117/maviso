@@ -14,7 +14,21 @@ fi
 # The dedicated selftest executable creates a real NSApplication/window/WKWebView, not an HTML screenshot.
 EXTRA=()
 if [[ "${NATIVE_EXPECT_STANDARD_TRANSPARENCY:-0}" == 1 ]]; then EXTRA+=(--expect-standard-transparency); fi
-./dist/MavisoSelfTest.app/Contents/MacOS/MavisoSelfTest --output "$OUT" "${EXTRA[@]}" 2>&1 | tee "$OUT/runtime.log"
+SELF_TEST_PID=""
+cleanup_selftest(){ if [[ -n "$SELF_TEST_PID" ]]; then kill "$SELF_TEST_PID" 2>/dev/null || true; fi; if declare -F stop_native_fixture_server >/dev/null; then stop_native_fixture_server; fi; }
+trap cleanup_selftest EXIT
+./dist/MavisoSelfTest.app/Contents/MacOS/MavisoSelfTest --output "$OUT" ${EXTRA[@]+"${EXTRA[@]}"} > "$OUT/runtime.log" 2>&1 &
+SELF_TEST_PID=$!
+READY=0
+for _ in {1..100}; do
+ if [[ -f "$OUT/runtime.log" ]] && [[ "$(<"$OUT/runtime.log")" == *MAVISO_SELF_TEST_WINDOW_READY* ]]; then READY=1;break; fi
+ if ! kill -0 "$SELF_TEST_PID" 2>/dev/null; then wait "$SELF_TEST_PID";exit 1; fi
+ sleep 0.1
+done
+if [[ "$READY" != 1 ]]; then echo 'Native selftest window did not become ready for LaunchServices activation.' >&2;exit 1; fi
+open -a "$ROOT/dist/MavisoSelfTest.app"
+wait "$SELF_TEST_PID"
+SELF_TEST_PID=""
 python3 - "$OUT/results.json" <<'PY'
 import json,sys
 r=json.load(open(sys.argv[1]))

@@ -175,3 +175,57 @@ test('standard HTML and Markdown preserve explicitly empty leading sections',asy
  assert.deepEqual(prefaced.sections.map(section=>[section.title,section.blocks.length]),[['正文',1],['Empty explicit section',0]]);
  assert.match(prefaced.sections[0].blocks[0].html,/Original preface/);
 });
+
+test('subtitle and the editor’s allowlisted formats survive HTML and Markdown roundtrips', () => {
+  const doc = parseHTML('<p style="text-align: center"><span style="font-size: 24px">中文</span><span style="background: url(unsafe)">正文</span></p>', '内容');
+  doc.subtitle = '简介 & 测试';
+  for (const reopened of [parseHTML(serializeHTML(doc)), parseMarkdown(serializeMarkdown(doc))]) {
+    assert.equal(reopened.subtitle, doc.subtitle);
+    assert.equal(reopened.title, doc.title);
+    assert.equal(reopened.sections.length, 1);
+    assert.equal(reopened.sections[0].blocks.length, 1);
+    assert.match(reopened.sections[0].blocks[0].html, /<p style="text-align: ?center"><span style="font-size: ?24px">中文<\/span><span>正文<\/span><\/p>/);
+  }
+});
+
+test('video use interval preserves the webpage, actual media address, and media association across both formats',()=>{
+ const doc=parseHTML('<h1>Sources</h1><h2>Details</h2>');
+ const media={
+  id:'video-record',kind:'video' as const,title:'Public player',state:'link_only' as const,
+  url:'https://example.com/video-page',captureURL:'https://example.com/movie.mp4',
+  duration:11,videoRange:{start:1.25,end:7.5}
+ };
+ doc.media.push(media);
+ doc.sections[0].blocks.push({id:'video-block',kind:'video',html:'<p>Clip</p>',mediaId:media.id});
+ for(const reopen of [()=>parseHTML(serializeHTML(doc)),()=>parseMarkdown(serializeMarkdown(doc))]){
+  const reopened=reopen();
+  assert.equal(reopened.media.length,1);
+  const [saved]=reopened.media;
+  assert.deepEqual(saved.videoRange,media.videoRange);
+  assert.equal(saved.url,media.url);
+  assert.equal(saved.captureURL,media.captureURL);
+  assert.equal(saved.relativePath,undefined);
+  assert.equal(saved.state,'link_only');
+  assert.equal(reopened.sections.flatMap(section=>section.blocks).find(block=>block.kind==='video')?.mediaId,saved.id);
+ }
+ assert.throws(()=>assertDocument({...doc,media:[{...media,videoRange:{start:5,end:12}}]}),/video range/);
+});
+
+test('saved generation requirements remap selected blocks and visual references across real portable reopen', () => {
+  const doc = parseHTML('<p>正文</p><p>保留表格附近的数据</p>', '生成测试');
+  const block = doc.sections[0].blocks[1];
+  doc.media.push({id:'reference',kind:'image',title:'视觉参考',relativePath:'assets/ref.png',state:'unverified'});
+  doc.generationDraft = {format:'docx',audience:'听众',takeaway:'必须看见的数据',targetPages:2,
+    requiredBlockIds:[block.id],mustKeep:'123.40',exclude:'未知来源',visualDescription:'清楚',
+    contentBalance:'balanced',referenceImageIds:['reference'],aspectRatio:'4:3',pageSize:'Letter',notes:'说明 & <字>'};
+  for (const reopened of [parseHTML(serializeHTML(doc)), parseMarkdown(serializeMarkdown(doc))]) {
+    assert.ok(reopened.generationDraft);
+    const {requiredBlockIds,referenceImageIds,...draft}=reopened.generationDraft;
+    assert.equal(reopened.sections[0].blocks[1].id,requiredBlockIds[0]);
+    assert.equal(reopened.media[0].id,referenceImageIds[0]);
+    assert.equal(reopened.media[0].relativePath,'assets/ref.png');
+    assert.equal(draft.notes,doc.generationDraft.notes);
+    assert.equal(draft.format,'docx');
+    assert.equal(draft.pageSize,'Letter');
+  }
+});

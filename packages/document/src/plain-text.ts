@@ -83,9 +83,10 @@ export function serializePlainText(snapshot: DocumentSnapshot, options: Serializ
     if (snapshot.media.length) refuseLoss('media records are present');
     if (snapshot.originals.length) refuseLoss('original-file records are present');
     if (snapshot.issues.length) refuseLoss('review or import metadata is present');
+    if (snapshot.generationDraft) refuseLoss('generation requirements are present');
   }
 
-  const paragraphs: string[] = [];
+  const paragraphs: string[] = snapshot.subtitle ? [snapshot.subtitle] : [];
   for (const section of snapshot.sections) {
     for (const block of section.blocks) {
       if (!allowLoss) {

@@ -8,14 +8,14 @@ import {WorkerService} from '../../workers/tasks/src/service.ts';
 import {validatePlan} from '../../packages/generation/src/planning.ts';
 import {samplePlan,sampleRequest} from '../fixtures/generation/sample.ts';
 
-const editable='DOC、DOCX、HTML、Markdown 和 TXT';
+const editable='DOC、DOCX、HTML、Markdown、TXT 和 PDF 文字层';
 const cases=[
- ['import_unsupported_pdf',`Maviso 暂不支持导入 PDF 进行编辑；当前可编辑导入 ${editable}。`],
+ ['import_unsupported_pdf','无法导入此 PDF：当前环境缺少 PDF 文字层提取组件。原文件未修改。'],
  ['import_unsupported_pptx',`Maviso 暂不支持导入 PowerPoint（PPTX）进行编辑；当前可编辑导入 ${editable}。`],
  ['import_doc_parse_failed',`无法解析此 DOC 文件；原文件未修改。请确认文件完整。当前可编辑导入 ${editable}。`],
  ['import_docx_parse_failed',`无法解析此 DOCX 文件；原文件未修改。请确认文件完整。当前可编辑导入 ${editable}。`],
  ['import_pptx_parse_failed',`无法解析此 PowerPoint（PPTX）文件；原文件未修改。请确认文件完整。当前可编辑导入 ${editable}。`],
- ['import_unsupported_format',`当前仅支持导入并编辑 ${editable}。`],
+ ['import_unsupported_format',`当前支持 ${editable}导入。`],
 ] as const;
 
 test('safe worker errors retain explicit Maviso import diagnoses without exposing parser details',()=>{
@@ -25,7 +25,7 @@ test('safe worker errors retain explicit Maviso import diagnoses without exposin
   assert.equal(safe.message,message);
   assert.equal(safe.retryable,false);
   assert.doesNotMatch(safe.message,/raw parser|private|input\.docx/);
-  assert.match(safe.message,new RegExp(editable));
+  if(code!=='import_unsupported_pdf')assert.match(safe.message,new RegExp(editable));
  }
 });
 

@@ -18,7 +18,7 @@ async function offlineFetch(input,init={}){
  if(String(system).includes('Plan a document')){
   const raw=typeof user==='string'?user:user.find(p=>p.type==='text')?.text;const data=JSON.parse(raw);const required=new Set(data.requirements.requiredBlockIds??[]);const blocks=data.sections.flatMap(s=>s.blocks).filter(b=>b.mediaId||String(b.html).replace(/<[^>]*>/g,'').trim()||required.has(b.id));const n=data.requirements.targetPages;
   if(!Number.isInteger(n)||n<1||n>20)throw Error('offline fixture refused page count');
-  return reply(JSON.stringify({title:'Offline synthetic document',visualDesign:{backgroundColor:'#FFFFFF',textColor:'#111111',accentColor:'#3366CC',rationale:'Synthetic offline palette; no model visual understanding is claimed.'},pages:Array.from({length:n},(_,i)=>({id:'offline-page-'+i,title:i?'Synthetic continuation':'Synthetic content',body:i?['Synthetic continuation']:[],blockIds:i?[]:blocks.map(b=>b.id),sourceIds:i?[]:data.sources.map(s=>s.id),mediaIds:[],layout:'text'}))}));
+  return reply(JSON.stringify({title:'Offline synthetic document',visualDesign:{backgroundColor:'#FFFFFF',textColor:'#111111',accentColor:'#3366CC',rationale:'Synthetic offline palette; no model visual understanding is claimed.'},pages:Array.from({length:n},(_,i)=>({id:'offline-page-'+i,title:i?'Synthetic continuation':'Synthetic content',body:i?[data.documentTitle]:[],blockIds:i?[]:blocks.map(b=>b.id),sourceIds:i?[]:data.sources.map(s=>s.id),mediaIds:[],layout:'text'}))}));
  }
  if(userText.includes('MAVISO_CAPABILITY_OK'))return reply('MAVISO_CAPABILITY_OK');
  if(userText.includes('"ok":true'))return reply('{"ok":true}');

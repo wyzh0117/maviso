@@ -23,3 +23,14 @@ export async function convertDOC(input:Buffer,directory:string,options:{signal?:
  let pdf:Buffer|undefined,previewError:string|undefined;try{await run(bin,[...base,'--convert-to','pdf:writer_pdf_Export','--outdir',path.join(directory,'preview'),file],directory,options.signal);if((await stat(path.join(directory,'preview','input.pdf'))).size>128_000_000)throw new Error('PDF preview size limit exceeded');pdf=await readFile(path.join(directory,'preview','input.pdf'));if(pdf.subarray(0,5).toString()!=='%PDF-')throw new Error('Invalid PDF preview output');}catch(error){checkCancelled(options.signal);previewError=error instanceof Error?error.message:String(error);pdf=undefined;}
  return {docx,pdf,version,previewError};
 }
+
+export async function extractPDFText(input:Buffer,directory:string,rendererPath:string,signal?:AbortSignal):Promise<string[]>{
+ if(!path.isAbsolute(rendererPath))throw new Error('Invalid PDF renderer path');
+ const file=path.join(directory,'input.pdf'),output=path.join(directory,'text.json');
+ await writeFile(file,input,{mode:0o400});
+ await run(rendererPath,['--extract-text',file,output],directory,signal);
+ if((await stat(output)).size>4_000_000)throw new Error('PDF text extraction output exceeds limit');
+ const pages:unknown=JSON.parse(await readFile(output,'utf8'));
+ if(!Array.isArray(pages)||pages.length<1||pages.length>500||!pages.every(text=>typeof text==='string')||pages.reduce((bytes,text)=>bytes+Buffer.byteLength(text),0)>512_000)throw new Error('Invalid PDF text extraction result');
+ return pages;
+}

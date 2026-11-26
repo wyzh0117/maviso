@@ -5,7 +5,8 @@ const brief={format:'pptx' as const,audience:'本科生',takeaway:'理解运输�
 test('generation checks audience, takeaway, finite page bounds and actual must-keep IDs',()=>{
  const doc=newDocument('Input');doc.sections[0].blocks.push({id:'p1',kind:'paragraph',html:'<p>required</p>'});
  assert.doesNotThrow(()=>validateBrief({...brief,requiredBlockIds:['p1']},doc));
- for(const field of ['audience','takeaway'])assert.throws(()=>validateBrief({...brief,[field]:''},doc),/required/i);
+ assert.doesNotThrow(()=>validateBrief({...brief,audience:''},doc));
+ assert.throws(()=>validateBrief({...brief,takeaway:''},doc),/required/i);
  for(const targetPages of [0,NaN,41])assert.throws(()=>validateBrief({...brief,targetPages},doc),/page/i);
  assert.throws(()=>validateBrief({...brief,requiredBlockIds:['missing']},doc),/block/i);
 });

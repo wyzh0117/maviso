@@ -35,9 +35,36 @@ struct NativeThemeBootstrap {
     }
 }
 
+private final class WorkspaceWebView:WKWebView {
+    var onFileDrop:((URL)->Bool)?
+    private func fileURL(_ sender:any NSDraggingInfo)->URL? {
+        guard onFileDrop != nil, sender.draggingSource == nil,
+              sender.draggingSourceOperationMask.contains(.copy),
+              let files=sender.draggingPasteboard.readObjects(forClasses:[NSURL.self],options:[.urlReadingFileURLsOnly:true]) as? [URL],
+              files.count==1 else{return nil}
+        return files.first
+    }
+    override func draggingEntered(_ sender:any NSDraggingInfo)->NSDragOperation {
+        if fileURL(sender) != nil{return .copy}
+        return super.draggingEntered(sender)
+    }
+    override func draggingUpdated(_ sender:any NSDraggingInfo)->NSDragOperation {
+        if fileURL(sender) != nil{return .copy}
+        return super.draggingUpdated(sender)
+    }
+    override func prepareForDragOperation(_ sender:any NSDraggingInfo)->Bool {
+        if fileURL(sender) != nil{return true}
+        return super.prepareForDragOperation(sender)
+    }
+    override func performDragOperation(_ sender:any NSDraggingInfo)->Bool {
+        if let url=fileURL(sender){return onFileDrop?(url) ?? false}
+        return super.performDragOperation(sender)
+    }
+}
+
 public final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     static func permitsBrowserRequest(_ method:String,documentAcceptance:Bool)->Bool{
-        !documentAcceptance || !["browser.navigate","browser.back","browser.forward","browser.reload","browser.quoteSelection"].contains(method)
+        !documentAcceptance || !["browser.navigate","browser.back","browser.forward","browser.reload","browser.quoteSelection","browser.readingContent","browser.pageMedia","browser.openExternal"].contains(method)
     }
     public let workspace:WKWebView
     public var browser:BrowserHost { browsers[activeTabID]! }
@@ -85,7 +112,8 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         config.setURLSchemeHandler(schemeHandler,forURLScheme:"maviso")
         if let mediaHandler{config.setURLSchemeHandler(mediaHandler,forURLScheme:"maviso-file")}
         config.preferences.javaScriptCanOpenWindowsAutomatically=false
-        workspace=WKWebView(frame:.zero,configuration:config)
+        let workspaceView=WorkspaceWebView(frame:.zero,configuration:config)
+        workspace=workspaceView
         browsers["proof"]=BrowserHost(configuration:browserConfiguration,allowsNetworkNavigation:acceptanceSession?.acceptsSyntheticDocuments != true)
         let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1440,height:900),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         super.init(window:window)
@@ -106,6 +134,20 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         quoteButton.setAccessibilityLabel("引用选定文字；快捷键 Command Option Q")
         workspace.setAccessibilityLabel("可信整理稿编辑工作区")
         workspace.navigationDelegate=self
+        if productMode,acceptanceSession==nil {
+            workspaceView.registerForDraggedTypes(Array(Set(workspaceView.registeredDraggedTypes+[.fileURL])))
+            workspaceView.onFileDrop={ [weak self] url in
+                guard let self,self.ready,BridgePolicy.permits(url:self.workspace.url,isMainFrame:true),let services=self.services else{return false}
+                do {
+                    let drop=try services.authorizeWorkspaceDrop(url)
+                    self.emit("host.fileDropped",payload:drop)
+                    return true
+                }catch{
+                    self.emit("host.error",payload:["message":error.localizedDescription])
+                    return false
+                }
+            }
+        }
         config.userContentController.add(WeakScriptHandler(self),name:"mavisoHost")
         config.userContentController.addUserScript(initialTheme.userScript)
         if let bootstrap=try? String(contentsOf:NativeResources.root.appendingPathComponent("HostBridge.js"),encoding:.utf8) {
@@ -127,7 +169,7 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         workspace.load(URLRequest(url:URL(string:"maviso://app/index.html")!))
     }
     required init?(coder:NSCoder) {fatalError("init(coder:) has not been implemented")}
-    public func present() { window?.center();showWindow(nil);window?.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true) }
+    public func present() { window?.center();showWindow(nil);window?.makeKeyAndOrderFront(nil);NSRunningApplication.current.activate(options:[.activateAllWindows,.activateIgnoringOtherApps]) }
     public func windowDidResize(_ notification:Notification) { layoutViews();emit("host.resize",payload:[:]) }
     private func layoutViews() {
         let b=root.bounds
@@ -231,6 +273,20 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
             guard Self.permitsBrowserRequest(request.method,documentAcceptance:documentAcceptance) else{throw HostError.denied("文档隔离验收已关闭网页导航和网络访问")}
             let target=try tab(tabID(request.params));target.clearSelection()
             if request.method=="browser.back"{target.webView.goBack()}else if request.method=="browser.forward"{target.webView.goForward()}else{try target.reload()};return [:] as [String:Any]
+        case "browser.readingContent":
+            guard Self.permitsBrowserRequest(request.method, documentAcceptance: documentAcceptance),
+                  try tabID(request.params) == activeTabID else { throw HostError.denied("只能读取当前网页") }
+            return try await browser.readingContent()
+        case "browser.pageMedia":
+            guard Self.permitsBrowserRequest(request.method, documentAcceptance: documentAcceptance),
+                  try tabID(request.params) == activeTabID else { throw HostError.denied("只能收集当前网页的媒体来源") }
+            return try await browser.pageMedia()
+        case "browser.openExternal":
+            guard Self.permitsBrowserRequest(request.method, documentAcceptance: documentAcceptance),
+                  let text = request.params["url"] as? String, let url = URL(string: text),
+                  BridgePolicy.permitsBrowserURL(url) else { throw HostError.denied("只能在系统浏览器打开 HTTP 或 HTTPS 地址") }
+            guard NSWorkspace.shared.open(url) else { throw HostError.unavailable("无法打开系统浏览器") }
+            return ["opened": true]
         case "browser.quoteSelection":
             guard Self.permitsBrowserRequest(request.method,documentAcceptance:documentAcceptance) else{throw HostError.denied("文档隔离验收已关闭网页导航和网络访问")}
             guard try tabID(request.params)==activeTabID else{throw HostError.denied("只能引用当前网页选区")};return try browser.quoteSelection()

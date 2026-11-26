@@ -51,6 +51,11 @@ test('discovery strictly bounds planning/search/fetch, normalizes duplicates, an
  assert.deepEqual(result.queries,['solar panels','solar storage']);assert.equal(searchCount,2);assert.deepEqual(counts,[4,4]);assert.equal(fetchCount,2);assert.equal(result.resources.length,2);assert.ok(result.resources.every(r=>r.kind==='web'&&r.reason.includes('正文已抓取')));
  assert.equal(promptBody.includes('EXCERPT_SECRET'),false);assert.equal(promptBody.includes('UNUSED_MEDIA'),false);assert.equal(new Set(result.resources.map(r=>r.id)).size,2);
 });
+test('discovery replaces markup-only fetched titles with a usable source title',async()=>{
+ const url='https://developer.apple.com/documentation/pdfkit/pdfdocument.md';
+ const result=await runDiscovery({...chatInput(),query:'PDFDocument',type:'web'},{complete:async()=>reply('{"queries":["PDFDocument"]}'),search:async()=>[{...safeResult(url),title:'PDFDocument | Apple Developer Documentation'}],fetchPage:async()=>({url,title:'< - <',content:'Public documentation text'})},context().ctx);
+ assert.equal(result.resources[0].title,'PDFDocument | Apple Developer Documentation');
+});
 test('malformed or excessive model query plans never initiate searches',async()=>{
  for(const text of ['{"queries":["one","two","three"]}','{"queries":[]}','{"queries":["one"],"command":"rm"}','not JSON']){
   let searched=0;await assert.rejects(runDiscovery({...chatInput(),query:'',type:'all'},{complete:async()=>reply(text),search:async()=>{searched++;return [];},fetchPage:async()=>{throw new Error('not called');}},context().ctx),code('invalid_response'));assert.equal(searched,0);
@@ -99,4 +104,16 @@ test('discovery returns at most eight distinct links and fetches only the first 
 });
 test('fetch auth/balance failures stop discovery rather than hiding a broken account as source failure',async()=>{
  let fetches=0;await assert.rejects(runDiscovery({...chatInput(),query:'solar',type:'all'},{complete:async()=>reply('{"queries":["one"]}'),search:async()=>[safeResult(),safeResult('https://example.com/other')],fetchPage:async()=>{fetches++;throw new ModelAdapterError('insufficient_balance','No balance',402);}},context().ctx),code('insufficient_balance'));assert.equal(fetches,1);
+});
+
+test('discovery preserves a usable result if another planned search fails', async()=>{
+ let searchCount=0;
+ const result=await runDiscovery({...chatInput(),query:'solar',type:'all'},{
+  complete:async()=>reply('{"queries":["one","two"]}'),
+  search:async()=>{if(++searchCount===2)throw new ModelAdapterError('network','Unavailable');return [safeResult()];},
+  fetchPage:async url=>({url,title:'Confirmed page',content:'Matched text'})
+ },context().ctx);
+ assert.equal(result.partial,true);
+ assert.equal(result.resources.length,1);
+ assert.equal(result.resources[0].title,'Confirmed page');
 });

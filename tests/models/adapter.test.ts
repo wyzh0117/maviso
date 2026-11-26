@@ -241,3 +241,23 @@ test('revoked-auth capability branch never reflects an injected error message',a
  const result=await new ModelAdapter(config,'synthetic-secret',f).checkCapabilities({includeImage:true});
  assert.equal(/sensitive-provider-body|synthetic-secret/.test(JSON.stringify(result)),false);assert.equal(result.authentication.errorCode,'authentication');assert.equal(result.authentication.httpStatus,401);assert.equal(result.structuredOutput.status,'unverified');
 });
+
+test('official compatible connection extracts trustworthy URLs from mixed search formats and refuses redirects', async () => {
+  const response = JSON.stringify({ results: [
+    { title: 'Private', url: 'http://localhost/internal' },
+    { title: 'Private alias', url: 'http://127.1/private' },
+    { title: 'Valid JSON', url: 'https://example.com/a#section' },
+    { title: 'Malformed', url: '//other.test/hidden' },
+    { title: 'Credentialed', url: 'https://user:pass@example.com/secret' },
+    { title: 'Other result', link: 'https://example.com/b' },
+    '1. [Markdown title](https://en.wikipedia.org/wiki/Thing_(example))\n2. <https://example.com/a#different>\n3. https://example.com/c。'
+  ] });
+  const f = queue([new Response(response), new Response('1. https://example.com/d\n2. damaged\n3. http://example.com/e'), new Response(null,{status:302,headers:{location:'https://outside.example'}})]);
+  const a = new ModelAdapter({...config,provider:'openai-compatible',baseURL:'https://api.deepseek.com/v1'},'synthetic-secret',f);
+  const rows=await a.search('public example',4);
+  assert.deepEqual(rows.map(r=>r.url),['https://example.com/a','https://example.com/b','https://en.wikipedia.org/wiki/Thing_(example)','https://example.com/c']);
+  assert.equal(rows[2].title,'Markdown title');
+  assert.deepEqual((await a.search('public example')).map(r=>r.url),['https://example.com/d','http://example.com/e']);
+  await assert.rejects(a.search('public example'), (error:unknown)=>error instanceof ModelAdapterError&&error.code==='redirect_refused');
+  assert.ok(f.calls.every(call=>call.url==='https://api.deepseek.com/v1/tools/search'));
+});

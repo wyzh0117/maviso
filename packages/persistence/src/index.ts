@@ -18,8 +18,7 @@ export async function atomicSave(file:string,content:string,options:{expectedHas
   await check();const temp=join(dirname(file),'.'+basename(file)+'.'+randomUUID()+'.tmp');
   try{const handle=await open(temp,'wx',0o600);try{await handle.writeFile(content,'utf8');await handle.sync();}finally{await handle.close();}
    if(options.signal?.aborted)throw aborted();await check();await rename(temp,file);
-   // Directory fsync is best effort only after the atomic rename is already durable as a file.
-   try{const dir=await open(dirname(file),'r');try{await dir.sync();}finally{await dir.close();}}catch{}
+   // Opening a directory for fsync can block indefinitely on user-managed volumes.
    return createHash('sha256').update(content).digest('hex');
   }finally{await unlink(temp).catch(()=>{});}
  }finally{finish();if(queues.get(file)===lock)queues.delete(file);}

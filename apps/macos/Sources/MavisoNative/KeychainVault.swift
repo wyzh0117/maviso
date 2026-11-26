@@ -17,13 +17,27 @@ protocol KeychainItemBackend:Sendable {
     func delete(_ query:[String:Any])->OSStatus
 }
 
+private final class KeychainCompletion<Value:Sendable>:@unchecked Sendable {
+    private let lock=NSLock(),continuation:CheckedContinuation<Value,Error>
+    private var completed=false
+    init(_ continuation:CheckedContinuation<Value,Error>){self.continuation=continuation}
+    func finish(_ result:Result<Value,Error>){
+        lock.lock();let shouldResume = !completed;completed = true;lock.unlock()
+        if shouldResume{continuation.resume(with:result)}
+    }
+}
+
 enum KeychainOperationQueue {
     private static let queue=DispatchQueue(label:"app.maviso.keychain")
-    static func run<T:Sendable>(_ operation:@escaping @Sendable ()throws->T)async throws->T{
+    static func run<T:Sendable>(_ operation:@escaping @Sendable ()throws->T,timeout:TimeInterval=8)async throws->T{
         try await withCheckedThrowingContinuation{continuation in
+            let completion=KeychainCompletion<T>(continuation)
             queue.async{
-                do{continuation.resume(returning:try operation())}
-                catch{continuation.resume(throwing:error)}
+                do{completion.finish(.success(try operation()))}
+                catch{completion.finish(.failure(error))}
+            }
+            DispatchQueue.global().asyncAfter(deadline:.now()+timeout){
+                completion.finish(.failure(HostError.unavailable("系统钥匙串响应超时；请确认 Mac 已解锁后重试。")))
             }
         }
     }

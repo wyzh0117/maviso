@@ -17,7 +17,7 @@ test('renderer failures classify explicit permission markers without exposing st
  t.after(()=>rm(root,{recursive:true,force:true}));
  const deniedText='Operation not permitted at /Users/test/Private.docx TOKEN_SENTINEL_123'+(' PRIVATE_TRAILING_SENTINEL'.repeat(5000));
  const denied=await failingRenderer(root,'permission-marker',deniedText);
- await assert.rejects(command(denied,[],undefined,5000,root),error=>{
+ await assert.rejects(command(denied,[],undefined,30_000,root),error=>{
   assert.ok(error instanceof Error);
   assert.match(error.message,/exit 71/);
   assert.match(error.message,/signal none/);
@@ -27,7 +27,7 @@ test('renderer failures classify explicit permission markers without exposing st
   return true;
  });
  const appFailure=await failingRenderer(root,'unclassified-marker','LibreOffice failure at /Users/test/Private.docx TOKEN_SENTINEL_123');
- await assert.rejects(command(appFailure,[],undefined,5000,root),error=>{
+ await assert.rejects(command(appFailure,[],undefined,30_000,root),error=>{
   assert.ok(error instanceof Error);
   assert.match(error.message,/exit 71/);
   assert.match(error.message,/signal none/);

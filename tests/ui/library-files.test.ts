@@ -25,6 +25,7 @@ test('Library renders an accessible expandable file tree and opens only supporte
       { ref: 'image', name: '图片.png', isDirectory: false, supported: true },
       { ref: 'pdf', name: '附件.pdf', isDirectory: false, supported: true },
       { ref: 'pptx', name: '演示稿.pptx', isDirectory: false, supported: true },
+      { ref: 'pptx2', name: '汇报.pptx', isDirectory: false, supported: true },
       { ref: 'xlsx', name: '表格.xlsx', isDirectory: false, supported: false },
     ] },
     sub: { directoryRef: 'sub', pathLabel: '/资料/子目录', parentRef: 'root', entries: [
@@ -48,7 +49,7 @@ test('Library renders an accessible expandable file tree and opens only supporte
     if (method === 'files.list') return entries[String(params.directoryRef)];
     if (method === 'files.open') return null;
     throw new Error(`Unexpected request: ${method}`);
-  } } });
+  }, on: () => () => {} } });
   for (const [name, value] of Object.entries({ window, document: window.document, navigator: window.navigator, HTMLElement: window.HTMLElement, Node: window.Node, DOMParser: window.DOMParser, Event: window.Event, MouseEvent: window.Event, requestAnimationFrame, cancelAnimationFrame: clearTimeout, IS_REACT_ACT_ENVIRONMENT: true })) {
     Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
   }
@@ -75,8 +76,8 @@ test('Library renders an accessible expandable file tree and opens only supporte
   assert.deepEqual(folderChanges, [], 'the first authorized folder selection does not prompt about switching an existing root');
   assert.ok(window.document.querySelector('[aria-label="文件夹层级"]'), 'the authorized folder is shown as a hierarchical tree');
   const supportedTypes = window.document.querySelector('[aria-label="文档编辑与预览支持类型"]')?.textContent ?? '';
-  for (const type of ['DOC', 'DOCX', 'Markdown', 'TXT', 'HTML']) assert.ok(supportedTypes.includes(type), `editable-type note names ${type}`);
-  for (const type of ['PDF', 'PPTX']) assert.ok(supportedTypes.includes(type), `preview-type note names ${type}`);
+  for (const type of ['DOC', 'DOCX', 'Markdown', 'TXT', 'HTML', 'PDF']) assert.ok(supportedTypes.includes(type), `editable-type note names ${type}`);
+  for (const type of ['PPTX']) assert.ok(supportedTypes.includes(type), `preview-type note names ${type}`);
   for (const type of ['XLS', 'XLSX']) assert.ok(supportedTypes.includes(type), `unsupported-type note names ${type}`);
   assert.ok(named('方案.docx'), 'supported documents remain visible as openable items');
   assert.ok(named('附件.pdf'), 'previewable files remain visible');
@@ -92,16 +93,17 @@ test('Library renders an accessible expandable file tree and opens only supporte
   assert.equal(calls.some(call => call.method === 'files.open'), false, 'selecting a document does not launch it externally');
   assert.equal(window.document.querySelector('[aria-current="page"]')?.textContent?.trim(), '方案.docx', 'the selected document is announced and highlighted');
 
-  assert.ok(button('预览文件 附件.pdf'), 'PDF uses a distinct preview action label');
+  assert.ok(button('打开文档 附件.pdf'), 'PDF text-layer files use the document-open action');
   assert.ok(button('预览文件 演示稿.pptx'), 'PPTX uses a distinct preview action label');
-  await ui.act(async () => { button('预览文件 附件.pdf').click(); await flush(); });
+  await ui.act(async () => { button('打开文档 附件.pdf').click(); await flush(); });
   await ui.act(async () => { button('预览文件 演示稿.pptx').click(); await flush(); });
-  assert.deepEqual(previewed.map(entry => entry.ref), ['pdf', 'pptx'], 'PDF and PPTX use the preview callback');
+  assert.deepEqual(opened.map(entry => entry.ref), ['docx', 'pdf'], 'PDF opens as an editable text-layer document');
+  assert.deepEqual(previewed.map(entry => entry.ref), ['pptx'], 'PPTX uses the preview callback');
   rejectNextPreview = true;
-  await ui.act(async () => { button('预览文件 附件.pdf').click(); await flush(); });
+  await ui.act(async () => { button('预览文件 汇报.pptx').click(); await flush(); });
   assert.equal(window.document.querySelector('[aria-current="page"]')?.textContent?.trim(), '演示稿.pptx', 'a failed preview attempt does not falsely mark a different file as active');
-  assert.equal(calls.some(call => call.method === 'files.open'), false, 'previewing does not launch a file externally');
-  assert.ok(button('在系统中打开 附件.pdf'), 'previewable files retain a separate OS-open action');
+  assert.equal(calls.some(call => call.method === 'files.open'), false, 'opening or previewing does not launch a file externally');
+  assert.ok(button('在系统中打开 附件.pdf'), 'supported files retain a separate OS-open action');
   await ui.act(async () => { button('在系统中打开 附件.pdf').click(); await flush(); });
   assert.ok(calls.some(call => call.method === 'files.open' && call.params.ref === 'pdf'), 'the explicit OS-open action still invokes native file opening');
 

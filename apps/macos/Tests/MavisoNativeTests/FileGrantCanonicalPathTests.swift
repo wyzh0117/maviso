@@ -3,6 +3,24 @@ import Darwin
 @testable import MavisoNative
 
 final class FileGrantCanonicalPathTests:XCTestCase {
+    @MainActor func testWorkspaceDropDistinguishesLocalDocumentsFoldersAndReadOnlyFiles()throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-drop-"+UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
+        defer{try? FileManager.default.removeItem(at:root)}
+        XCTAssertEqual(try NativeHostServices.workspaceDropKind(root),"directory")
+        for (name,kind) in [("sample.DOCX","document"),("sample.pdf","document"),("sample.pptx","preview"),("sample.txt","document")] {
+            let file=root.appendingPathComponent(name)
+            try Data("synthetic".utf8).write(to:file)
+            XCTAssertEqual(try NativeHostServices.workspaceDropKind(file),kind)
+        }
+        let link=root.appendingPathComponent("link.txt")
+        try FileManager.default.createSymbolicLink(at:link,withDestinationURL:root.appendingPathComponent("sample.txt"))
+        XCTAssertThrowsError(try NativeHostServices.workspaceDropKind(link))
+        let unsupported=root.appendingPathComponent("script.command")
+        try Data("synthetic".utf8).write(to:unsupported)
+        XCTAssertThrowsError(try NativeHostServices.workspaceDropKind(unsupported))
+        XCTAssertThrowsError(try NativeHostServices.workspaceDropKind(URL(string:"https://example.invalid/file.txt")!))
+    }
     private func posixPath(_ url:URL)throws->String {
         var resolved=[CChar](repeating:0,count:Int(PATH_MAX))
         guard url.path.withCString({realpath($0,&resolved)}) != nil else{throw NSError(domain:NSPOSIXErrorDomain,code:Int(errno))}

@@ -85,6 +85,7 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
             await pause(500)
             controller=WorkspaceWindowController(workspaceRoot:NativeResources.root.appendingPathComponent("Web"))
             controller.present()
+            print("MAVISO_SELF_TEST_WINDOW_READY");fflush(stdout)
             controller.window?.setContentSize(NSSize(width:1440,height:900))
             await pause(500)
             let contentSize=controller.window?.contentView?.bounds.size ?? .zero
@@ -121,6 +122,7 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
             do {_=try controller.browser.quoteSelection();record("history change invalidates quote",false)}catch{record("history change invalidates quote",true)}
             _=try await evaluate(controller.browser.webView,"history.replaceState({},'', '/article.html');")
             let editor=controller.workspace
+            nativeClick(at:NSPoint(x:editor.frame.minX+360,y:editor.frame.minY+180));await pause()
             controller.window?.makeFirstResponder(editor)
             _=try await evaluate(editor,"document.querySelector('#editor').focus();const r=document.createRange();r.selectNodeContents(document.querySelector('#title'));r.collapse(false);const s=window.getSelection();s.removeAllRanges();s.addRange(r);window.__inputEvents=0;document.querySelector('#editor').addEventListener('input',()=>window.__inputEvents++); void 0;")
             nativeType(" NATIVE-EDIT")
@@ -133,8 +135,9 @@ struct Check:Codable {let name:String;let passed:Bool;let detail:String}
             _=try await evaluate(editor,"document.querySelector('#editor-scroll').scrollTop=0;window.scrollTo(0,0)")
             let clickJSON=try await evaluate(editor,"JSON.stringify((()=>{const r=document.querySelector('#title').getBoundingClientRect();return {x:r.x+15,y:r.y+20}})())") as? String ?? "{}"
             let click=(try? JSONSerialization.jsonObject(with:Data(clickJSON.utf8))) as? [String:Double] ?? [:]
+            let clickPoint=NSPoint(x:editor.frame.minX+(click["x"] ?? 0),y:editor.frame.minY+(click["y"] ?? 0))
             // A real return click, not a DOM Range insertion, establishes the user's new caret.
-            nativeClick(at:NSPoint(x:editor.frame.minX+(click["x"] ?? 0),y:editor.frame.minY+(click["y"] ?? 0)))
+            nativeClick(at:clickPoint)
             _=await wait("workspace click regains focus and caret",condition:{(try? await self.evaluate(editor,"document.hasFocus() && document.activeElement.id==='editor' && window.getSelection().rangeCount>0")) as? Bool == true})
             let beforeReturn=try await evaluate(editor,"JSON.stringify({focused:document.hasFocus(),active:document.activeElement.id,inputs:window.__inputEvents,ranges:window.getSelection()?.rangeCount,anchor:window.getSelection()?.anchorNode?.parentElement?.id,title:document.querySelector('#title').textContent})") as? String ?? "unknown"
             print("Focus-return before native key: \(beforeReturn); responder=\(String(describing:controller.window?.firstResponder))")

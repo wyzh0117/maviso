@@ -28,8 +28,8 @@ async function mount(t:TestContext,dirtyDocument=false){
   if(method==='document.checkpoint'&&state.checkpointFailure)throw new Error('checkpoint failed');
   if(method==='media.import')return state.nextMediaImport??{media:[],sources:[]};
   if(method==='files.chooseDirectory')return{directoryRef:'folder',pathLabel:'/Synthetic'};
-  if(method==='files.list')return{directoryRef:'folder',pathLabel:'/Synthetic',entries:['one','two'].map(name=>({ref:name,name:name+'.pdf',isDirectory:false,supported:true}))};
-  if(method==='files.preview'){const previewRef=++state.previewCount===1?first:second;if(state.nextPreview)await state.nextPreview;owned.add(previewRef);return{previewRef,pageCount:2,pathLabel:params.fileRef+'.pdf'}}
+  if(method==='files.list')return{directoryRef:'folder',pathLabel:'/Synthetic',entries:['one','two'].map(name=>({ref:name,name:name+'.pptx',isDirectory:false,supported:true}))};
+  if(method==='files.preview'){const previewRef=++state.previewCount===1?first:second;if(state.nextPreview)await state.nextPreview;owned.add(previewRef);return{previewRef,pageCount:2,pathLabel:params.fileRef+'.pptx'}}
   if(method==='files.preview.discard'){const ref=String(params.previewRef);assert.ok(owned.has(ref),'cleanup must refer to a live native lease');await state.discard(ref);owned.delete(ref);return{discarded:true}}
   if(method==='host.closeReady'&&state.nextCloseAck)return state.nextCloseAck;
   if(['host.state','host.closeReady','browser.setFrame','document.checkpoint'].includes(method))return{applied:true};
@@ -46,7 +46,7 @@ async function mount(t:TestContext,dirtyDocument=false){
  const click=async(text:string)=>ui.act(async()=>{button(text).click()});
  const emit=(type:string,payload:unknown)=>{for(const handler of events.get(type)??[])handler(payload)};
  if(dirtyDocument){await click('新建空白稿');await ui.act(async()=>{(window.document.querySelector('.insert-row button') as any).click()});}
- await click('文件');await click('选择父文件夹');await click('预览文件 one.pdf');
+ await click('文件');await click('选择父文件夹');await click('预览文件 one.pptx');
  return{window,calls,owned,state,ui,click,button,emit,image:()=>window.document.querySelector('.original-preview-page img')?.getAttribute('src')};
 }
 
@@ -69,16 +69,16 @@ test('repeated preview close shares the pending native discard and keeps the pag
 
 test('switching previews does not create an untracked replacement when old cleanup fails',async t=>{
  const app=await mount(t);app.state.discard=async()=>{throw new Error('old preview still busy')};
- await app.click('预览文件 two.pdf');
+ await app.click('预览文件 two.pptx');
  assert.equal(app.state.previewCount,1,'release old ownership before allocating the next preview');
  assert.deepEqual([...app.owned],[first]);assert.equal(app.image(),`maviso-file://${first}/pages/page-1.png`);
- app.state.discard=async()=>{};await app.click('预览文件 two.pdf');
+ app.state.discard=async()=>{};await app.click('预览文件 two.pptx');
  assert.deepEqual([...app.owned],[second]);assert.equal(app.image(),`maviso-file://${second}/pages/page-1.png`);
 });
 
 test('simultaneous replacement clicks do not allocate two previews',async t=>{
  const app=await mount(t),pending=deferred<void>();app.state.discard=()=>pending.promise;
- await app.ui.act(async()=>{app.button('预览文件 two.pdf').click();app.button('预览文件 two.pdf').click()});
+ await app.ui.act(async()=>{app.button('预览文件 two.pptx').click();app.button('预览文件 two.pptx').click()});
  assert.equal(app.state.previewCount,1);assert.equal(app.calls.filter(c=>c.method==='files.preview.discard').length,1);
  await app.ui.act(async()=>pending.resolve());assert.equal(app.state.previewCount,2);assert.deepEqual([...app.owned],[second]);
 });
@@ -143,7 +143,7 @@ test('checkpoint failure retains preview and does not approve native close',asyn
 
 test('native close cannot approve in the same turn as a preview starts before busy state renders',async t=>{
  const app=await mount(t),pending=deferred<void>();app.state.nextPreview=pending.promise;
- await app.ui.act(async()=>{app.button('预览文件 two.pdf').click();app.emit('host.closeRequested',{requestId:'during-preview'})});
+ await app.ui.act(async()=>{app.button('预览文件 two.pptx').click();app.emit('host.closeRequested',{requestId:'during-preview'})});
  assert.deepEqual(app.calls.filter(c=>c.method==='host.closeReady').map(c=>c.params),[{requestId:'during-preview',approved:false}]);
  await app.ui.act(async()=>pending.resolve());assert.deepEqual([...app.owned],[second]);
  await app.click('关闭预览');assert.equal(app.owned.size,0);
@@ -155,7 +155,8 @@ test('a native quote arriving after checkpoint during close cleanup cannot recei
  const pending=deferred<void>();app.state.discard=()=>pending.promise;
  await app.ui.act(async()=>app.emit('host.closeRequested',{requestId:'edit-after-checkpoint'}));
  assert.equal(app.calls.filter(c=>c.method==='files.preview.discard').length,1,'cleanup starts after document protection');
- await app.ui.act(async()=>app.emit('browser.quote',{tabId:'synthetic-browser',url:'https://example.com/quote',title:'Synthetic reference',text:'New edit while close is waiting',capturedAt:'2026-11-02T00:00:00Z'}));
+ await app.ui.act(async()=>app.emit('browser.quote',{tabId:'discover',url:'https://example.com/quote',title:'Synthetic reference',text:'New edit while close is waiting',capturedAt:'2026-11-02T00:00:00Z'}));
+ await app.click('插入引用');
  await app.ui.act(async()=>pending.resolve());
  assert.equal(app.calls.some(c=>c.method==='host.closeReady'&&c.params.approved===true),false);
  assert.ok(app.window.document.querySelector('[role=dialog]'),'new edits leave a retry/cancel decision');

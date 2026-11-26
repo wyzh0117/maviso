@@ -7,7 +7,7 @@ import AdmZip from 'adm-zip';
 import {importDocument} from '../../packages/document/src/index.ts';
 import {safeJobError} from '../../workers/tasks/src/jobs.ts';
 
-const EDITABLE='DOC、DOCX、HTML、Markdown 和 TXT';
+const EDITABLE='DOC、DOCX、HTML、Markdown、TXT 和 PDF 文字层';
 async function temp(t: any) {
  const dir=await mkdtemp(join(tmpdir(),'maviso-format-test-'));
  t.after(()=>rm(dir,{recursive:true,force:true}));
@@ -58,10 +58,23 @@ async function assertFailedImportPreservesSource(input:string,out:string,expecte
  catch(error:any) { if(error.code!=='ENOENT')throw error; }
 }
 
-test('a structurally valid PDF is diagnosed explicitly as non-editable, not as an unknown type',async t=>{
+test('a structurally valid PDF diagnoses the missing text extractor explicitly',async t=>{
  const root=await temp(t),input=join(root,'source.pdf'),output=join(root,'output');
  await writeFile(input,minimalPdf());
- await assertFailedImportPreservesSource(input,output,'import_unsupported_pdf',`Maviso 暂不支持导入 PDF 进行编辑；当前可编辑导入 ${EDITABLE}。`);
+ await assertFailedImportPreservesSource(input,output,'import_unsupported_pdf','无法导入此 PDF：当前环境缺少 PDF 文字层提取组件。原文件未修改。');
+});
+
+test('PDF extraction preserves original bytes and reports empty pages with no OCR',async t=>{
+ const root=await temp(t),input=join(root,'source.pdf'),output=join(root,'output'),renderer=join(root,'extractor');
+ const original=minimalPdf();await writeFile(input,original);
+ await writeFile(renderer,`#!${process.execPath}\nrequire('node:fs').writeFileSync(process.argv[4],JSON.stringify(['First <tag>\\nSecond line','']));\n`,{mode:0o700});
+ const result=await importDocument(input,output,{pdfRendererPath:renderer});
+ assert.deepEqual(result.coverage,{pages:2,textPages:1});
+ assert.match(result.snapshot.sections[0].blocks[0].html,/First &lt;tag&gt;<br ?\/?>(?:Second line)/);
+ assert.deepEqual(result.snapshot.sections[1].blocks,[]);
+ assert.ok(result.issues.some(issue=>issue.code==='pdf_page_without_text'&&issue.sourceLocator==='PDF:page:2'));
+ assert.deepEqual(await readFile(join(output,result.provenance.originalPath)),original);
+ assert.deepEqual(await readFile(input),original);
 });
 
 test('a validated PowerPoint OPC package is diagnosed explicitly as non-editable',async t=>{

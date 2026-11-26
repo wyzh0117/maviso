@@ -1,14 +1,9 @@
 import DOMPurify from 'dompurify';
 import { assetURL } from './state.ts';
+import { safeInlineStyle } from '../../../packages/document/src/inline-style.ts';
+export { safeInlineStyle } from '../../../packages/document/src/inline-style.ts';
 const tags=['p','div','span','br','strong','b','em','i','u','s','a','blockquote','sup','sub','ol','ul','li','pre','code','hr','h1','h2','h3','h4','h5','h6','figure','figcaption','img','table','caption','colgroup','col','thead','tbody','tfoot','tr','th','td','video','audio','source'];
 const attrs=['href','src','poster','alt','title','rowspan','colspan','scope','width','height','controls','type','id','style'];
-
-const disallowedControlChars=/[\u0000-\u001f\u007f-\u009f]/;
-export function safeInlineStyle(tagName:string,value:string):string|undefined {
- if(tagName.toLowerCase()!=='span'||disallowedControlChars.test(value))return;
- const match=/^ *font-size *: *(12|14|16|18|24|32)px;? *$/i.exec(value);
- return match?`font-size: ${match[1]}px`:undefined;
-}
 
 if(typeof DOMPurify.addHook==='function')DOMPurify.addHook('uponSanitizeAttribute',(node,data)=>{
  if(data.attrName!=='style')return;

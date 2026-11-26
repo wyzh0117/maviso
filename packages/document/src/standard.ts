@@ -1,8 +1,9 @@
 import sanitize from 'sanitize-html';
 import { DOMParser } from 'linkedom';
 import { marked } from 'marked';
-import { newDocument, assertDocument } from '../../contracts/src/index.ts';
-import type { DocumentSnapshot, ContentBlock, BlockKind, MediaAsset, SourceRef } from '../../contracts/src/index.ts';
+import { newDocument, assertDocument, isGenerationDraft } from '../../contracts/src/index.ts';
+import { safeInlineStyle } from './inline-style.ts';
+import { validVideoRange, type DocumentSnapshot, type ContentBlock, type BlockKind, type MediaAsset, type SourceRef } from '../../contracts/src/index.ts';
 export const id=():string=>crypto.randomUUID();
 export const escapeHTML=(s:string):string=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 export function safeRelative(s:string):boolean {
@@ -13,10 +14,11 @@ export function safeHref(s:string):boolean{return s.startsWith('#')||safeRelativ
 export function sanitizeContentHTML(html:string):string {
  if(html.length>32_000_000)throw new Error('HTML exceeds the 32 MB text limit');
  return sanitize(html,{
-  allowedTags:['h1','h2','h3','h4','h5','h6','p','div','section','article','header','footer','aside','figure','figcaption','table','thead','tbody','tfoot','tr','th','td','caption','colgroup','col','ul','ol','li','blockquote','pre','code','strong','b','em','i','u','s','sup','sub','br','hr','a','img','video','audio','source','span'],
-  allowedAttributes:{'*':['id','title','lang','dir','data-*'],a:['href','title','id','data-*'],img:['src','alt','title','width','height','data-*'],video:['src','poster','controls','width','height','data-*'],audio:['src','controls','data-*'],source:['src','type'],td:['colspan','rowspan','scope'],th:['colspan','rowspan','scope'],ol:['start','type'],li:['value'],col:['span']},
+  allowedTags:['h1','h2','h3','h4','h5','h6','p','div','section','article','header','footer','aside','figure','figcaption','details','summary','table','thead','tbody','tfoot','tr','th','td','caption','colgroup','col','ul','ol','li','blockquote','pre','code','strong','b','em','i','u','s','sup','sub','br','hr','a','img','video','audio','source','span'],
+  allowedAttributes:{'*':['id','title','lang','dir','style','data-*'],a:['href','title','id','data-*'],img:['src','alt','title','width','height','data-*'],video:['src','poster','controls','width','height','data-*'],audio:['src','controls','data-*'],source:['src','type'],td:['colspan','rowspan','scope'],th:['colspan','rowspan','scope'],ol:['start','type'],li:['value'],col:['span']},
   allowedSchemes:['http','https','mailto'],allowProtocolRelative:false,
   transformTags:{'*':(tag,attribs)=>{const a={...attribs};for(const key of Object.keys(a))if(key.startsWith('data-')&&!/^data-(maviso|block|section|source|media|review|original|sha256|format|version)/.test(key))delete a[key];
+   if(a.style){const style=safeInlineStyle(tag,a.style);if(style)a.style=style;else delete a.style;}
    if(a.href&&!safeHref(a.href))delete a.href;
    for(const k of ['src','poster'])if(a[k]&&!safeRelative(a[k]))delete a[k];
    for(const k of ['colspan','rowspan','span','width','height'])if(a[k]&&!/^[1-9]\d{0,4}$/.test(a[k]))delete a[k];
@@ -50,7 +52,9 @@ function parseStandardHTML(html:string,title?:string,markdownTitle?:string):Docu
   .filter(node=>node.nodeType===3||(node.nodeType===1&&!documentMetadata.has((node as Element).localName)))
   .map(node=>node.toString()).join('');
  const sanitized=sanitizeContentHTML(content);const clean=new DOMParser().parseFromString(`<html><body>${sanitized}</body></html>`,'text/html');
- const first=clean.body.firstElementChild,following=first?.nextElementSibling;
+ const first=clean.body.firstElementChild,afterTitle=first?.nextElementSibling;
+ const markdownSubtitle=afterTitle?.matches('p[data-maviso-subtitle="true"]')?afterTitle:undefined;
+ const following=markdownSubtitle?.nextElementSibling??afterTitle;
  const standardHTML=first?.matches('header[data-maviso-title="true"]')&&following?.localName==='article'&&
   (following.querySelector(':scope > section[data-maviso-section]')||(!following.childElementCount&&!following.textContent?.trim()));
  const standardFooter=following?.matches('footer[data-maviso-metadata="true"]')&&!following.nextElementSibling&&
@@ -58,13 +62,18 @@ function parseStandardHTML(html:string,title?:string,markdownTitle?:string):Docu
  const standardMarkdown=markdownTitle!==undefined&&first?.localName==='h1'&&(following?.matches('section[data-maviso-section]')||standardFooter);
  const savedTitle=standardHTML?first?.querySelector(':scope > h1')?.textContent:standardMarkdown?markdownTitle:undefined;
  const result=newDocument(savedTitle?.trim()?savedTitle:title??inferred);
+ const subtitle=(standardHTML?first?.querySelector(':scope > p[data-maviso-subtitle="true"]'):standardMarkdown?markdownSubtitle:undefined)?.textContent;
+ if(subtitle)result.subtitle=subtitle.slice(0,4000);
+ const savedBlocks=new Map<string,string>();
  const initialSection=result.sections[0];let section=initialSection;const pendingSources:Array<{block:ContentBlock;oldId:string}>=[];const pendingMedia:Array<{block:ContentBlock;oldId:string;element:Element}>=[];
  const add=(element:any)=>{const tag=element.nodeType===1?element.localName?.toLowerCase():undefined;if(!tag){const text=element.textContent?.trim();if(text)section.blocks.push({id:id(),kind:'paragraph',html:`<p>${escapeHTML(text)}</p>`});return;}
   if(tag==='section'&&element.getAttribute('data-maviso-section')!==null){const heading=element.querySelector(':scope > h2');section={id:id(),title:heading?.textContent||'正文',blocks:[]};if(result.sections.length===1&&result.sections[0]===initialSection&&!initialSection.blocks.length)result.sections=[];result.sections.push(section);for(const c of Array.from(element.childNodes))if(c!==heading)add(c);return;}
   if(['article','main','body'].includes(tag)){for(const c of Array.from(element.childNodes))add(c);return;}
+  if(standardMarkdown&&element===markdownSubtitle)return;
   if(tag==='h1'&&element===first&&(standardMarkdown||clean.querySelector('section[data-maviso-section]')))return;
   if((tag==='header'&&element.getAttribute('data-maviso-title')!==null)||(tag==='footer'&&(element.getAttribute('data-maviso-metadata')!==null||element.querySelector('h2')?.textContent==='来源与原文件')))return;
   const block:ContentBlock={id:id(),kind:kindFor(tag),html:sanitizeContentHTML(element.outerHTML)};
+  const savedBlock=element.getAttribute('data-block-id');if(savedBlock)savedBlocks.set(savedBlock,block.id);
   if(element.getAttribute('data-review'))block.review=element.getAttribute('data-review');if(element.getAttribute('data-source-id'))pendingSources.push({block,oldId:element.getAttribute('data-source-id')});if(element.getAttribute('data-media-id'))pendingMedia.push({block,oldId:element.getAttribute('data-media-id'),element});section.blocks.push(block);
  };
  for(const el of Array.from(clean.body.childNodes))add(el);
@@ -94,9 +103,14 @@ function parseStandardHTML(html:string,title?:string,markdownTitle?:string):Docu
   const kind=entry.getAttribute('data-media-kind');if(!['image','video','audio','web'].includes(kind))continue;
   const savedState=entry.getAttribute('data-media-state');const state=['link_only','failed','cancelled','unverified'].includes(savedState)?savedState:'unverified';
   const media:MediaAsset={id:id(),kind,title:entry.querySelector('[data-media-title]')?.textContent||'素材',state};
-  for(const [field,attr] of [['relativePath','data-media-local'],['posterPath','data-media-poster'],['url','data-media-online']] as const){const href=entry.querySelector(`[${attr}]`)?.getAttribute('href');if(href&&(field==='url'?/^https?:\/\//i.test(href)&&safeHref(href):safeRelative(href)))media[field]=href;}
+  for(const [field,attr] of [['relativePath','data-media-local'],['posterPath','data-media-poster'],['url','data-media-online'],['captureURL','data-media-capture']] as const){const href=entry.querySelector(`[${attr}]`)?.getAttribute('href');if(href&&((field==='url'||field==='captureURL')?/^https?:\/\//i.test(href)&&safeHref(href):safeRelative(href)))media[field]=href;}
   const error=entry.querySelector('[data-media-error]')?.textContent;if(error)media.error=error;
   const duration=Number(entry.getAttribute('data-media-duration'));if(Number.isFinite(duration)&&duration>0)media.duration=duration;
+  const start=entry.getAttribute('data-media-range-start'),end=entry.getAttribute('data-media-range-end');
+  if(kind==='video'&&start?.trim()&&end?.trim()){
+   const range={start:Number(start),end:Number(end)};
+   if(validVideoRange(range,media.duration))media.videoRange=range;
+  }
   const sourceId=byOldId.get(entry.getAttribute('data-source-id'));if(sourceId)media.sourceId=sourceId;
   result.media.push(media);const old=entry.getAttribute('data-media-id');
   if(old)exportedMedia.set(old,{media,savedState:(['link_only','resolving','downloading','verifying','verified','unverified','failed','cancelled'] as const).find(known=>known===savedState)});
@@ -123,11 +137,11 @@ function parseStandardHTML(html:string,title?:string,markdownTitle?:string):Docu
  for(const {block,oldId,element} of pendingMedia){
   const record=exportedMedia.get(oldId);if(!record)continue;
   const {media,savedState}=record;
-  block.mediaId=media.id;block.kind=media.kind==='web'?'object':media.kind;block.sourceId??=media.sourceId;
+  block.mediaId=media.id;block.kind=media.kind==='web'?'quote':media.kind;block.sourceId??=media.sourceId;
   // A portable figure is regenerated from the linked media, outside its editable caption.
   const projection=[element,...element.children].find(child=>child.localName==='figure'&&child.getAttribute('data-media-rendered')===oldId);
   if(!projection||!savedState)continue;
-  const attributes=['data-media-id','data-source-id','data-review'];
+  const attributes=['data-media-id','data-source-id','data-review','data-block-id'];
   const candidate=projection.cloneNode(true) as Element;
   if(projection===element)for(const attr of attributes)candidate.removeAttribute(attr);
   const authored=sanitizeContentHTML(candidate.outerHTML);
@@ -140,6 +154,16 @@ function parseStandardHTML(html:string,title?:string,markdownTitle?:string):Docu
   projection.remove();
   const wrapper=element.localName==='div'&&onlyAttributes(element,attributes);
   block.html=sanitizeContentHTML(wrapper?element.innerHTML:element.outerHTML);
+ }
+ const draftText=(standardHTML||standardMarkdown)?clean.querySelector('footer[data-maviso-metadata] [data-maviso-generation-draft]')?.textContent:undefined;
+ if(draftText&&draftText.length<=1024*1024){
+  let draft:unknown;
+  try{draft=JSON.parse(draftText)}catch{/* Ignore invalid optional generation requirements. */}
+  if(isGenerationDraft(draft))result.generationDraft={
+   ...draft,
+   requiredBlockIds:draft.requiredBlockIds.flatMap(id=>savedBlocks.get(id)??[]),
+   referenceImageIds:draft.referenceImageIds.flatMap(id=>exportedMedia.get(id)?.media.id??[]),
+  };
  }
  assertDocument(result);return result;
 }
@@ -166,6 +190,7 @@ function serializeBlock(block:ContentBlock,snapshot:DocumentSnapshot):string {
  }
  let el=doc.body.children.length===1?doc.body.firstElementChild:undefined;
  if(!el){const wrapper=doc.createElement('div',undefined);while(doc.body.firstChild)wrapper.appendChild(doc.body.firstChild);doc.body.appendChild(wrapper);el=wrapper;}
+ if(snapshot.generationDraft?.requiredBlockIds.includes(block.id))el!.setAttribute('data-block-id',block.id);
  if(block.sourceId)el!.setAttribute('data-source-id',block.sourceId);if(block.mediaId)el!.setAttribute('data-media-id',block.mediaId);if(block.review)el!.setAttribute('data-review',block.review);
  return doc.body.innerHTML;
 }
@@ -176,13 +201,14 @@ function sourceRecord(source:SourceRef):string {
 }
 function mediaRecord(media:MediaAsset):string {
  const link=(path:string|undefined,attr:string,label:string,online=false)=>path&&(online?/^https?:\/\//i.test(path)&&safeHref(path):safeRelative(path))?` <a ${attr}="true" href="${escapeHTML(path)}">${label}</a>`:'';
- return `<li data-media-record="true" data-media-id="${escapeHTML(media.id)}" data-media-kind="${escapeHTML(media.kind)}" data-media-state="${escapeHTML(media.state)}"${media.sourceId?` data-source-id="${escapeHTML(media.sourceId)}"`:''}${media.duration?` data-media-duration="${media.duration}"`:''}><span data-media-title="true">${escapeHTML(media.title)}</span> — ${escapeHTML(mediaStatus(media))}${link(media.relativePath,'data-media-local','本地资源')}${link(media.posterPath,'data-media-poster','封面')}${link(media.url,'data-media-online','在线来源',true)}${media.error?`<p data-media-error="true">${escapeHTML(media.error)}</p>`:''}</li>`;
+ return `<li data-media-record="true" data-media-id="${escapeHTML(media.id)}" data-media-kind="${escapeHTML(media.kind)}" data-media-state="${escapeHTML(media.state)}"${media.sourceId?` data-source-id="${escapeHTML(media.sourceId)}"`:''}${media.duration?` data-media-duration="${media.duration}"`:''}${media.videoRange?` data-media-range-start="${media.videoRange.start}" data-media-range-end="${media.videoRange.end}"`:''}><span data-media-title="true">${escapeHTML(media.title)}</span> — ${escapeHTML(mediaStatus(media))}${media.videoRange?` · 使用区间 ${media.videoRange.start}–${media.videoRange.end} 秒`:''}${link(media.relativePath,'data-media-local','本地资源')}${link(media.posterPath,'data-media-poster','封面')}${link(media.url,'data-media-online','在线来源',true)}${link(media.captureURL,'data-media-capture','获取地址',true)}${media.error?`<p data-media-error="true">${escapeHTML(media.error)}</p>`:''}</li>`;
 }
 function metadataFooter(snapshot:DocumentSnapshot):string {
  const origins=snapshot.originals.filter(o=>safeRelative(o.relativePath)).map(o=>`<li><a href="${escapeHTML(o.relativePath)}" data-original="true" data-sha256="${escapeHTML(o.sha256)}" data-format="${escapeHTML(o.format)}">原文件（${escapeHTML(o.format)}）</a></li>`).join('');
  const sources=snapshot.sources.map(sourceRecord).join('');const library=snapshot.media.map(mediaRecord).join('');
  const issues=snapshot.issues.map(i=>`<li data-review-code="${escapeHTML(i.code)}" data-review-severity="${escapeHTML(i.severity)}"${i.sourceLocator?` data-source-locator="${escapeHTML(i.sourceLocator)}"`:''}><span data-review-message="true">${escapeHTML(i.message)}</span>${i.originalPath&&safeRelative(i.originalPath)?` <a href="${escapeHTML(i.originalPath)}">查看原文件</a>`:''}</li>`).join('');
- return origins||sources||issues||library?`<footer data-maviso-metadata="true"><h2>来源与原文件</h2><ul>${origins}${sources}</ul>${library?`<h3>素材库（仅收集不等于采用）</h3><ul data-media-library="true">${library}</ul>`:''}${issues?`<h3>待核对</h3><ul>${issues}</ul>`:''}</footer>`:'';
+ const draft=snapshot.generationDraft?`<details><summary>生成要求</summary><pre data-maviso-generation-draft="true">${escapeHTML(JSON.stringify(snapshot.generationDraft))}</pre></details>`:'';
+ return origins||sources||issues||library||draft?`<footer data-maviso-metadata="true"><h2>来源与原文件</h2><ul>${origins}${sources}</ul>${library?`<h3>素材库（仅收集不等于采用）</h3><ul data-media-library="true">${library}</ul>`:''}${issues?`<h3>待核对</h3><ul>${issues}</ul>`:''}${draft}</footer>`:'';
 }
 function onlyAttributes(element:any,allowed:string[]=[]):boolean {return Array.from(element.attributes as Iterable<Attr>).every(attribute=>allowed.includes(attribute.name.toLowerCase()));}
 function markdownText(text:string):string {
@@ -290,10 +316,13 @@ function markdownBlock(block:ContentBlock,snapshot:DocumentSnapshot):string {
  if(tag==='table')return markdownTable(element)??html;
  return html;
 }
+function subtitleHTML(snapshot:DocumentSnapshot):string {
+ return snapshot.subtitle?`<p data-maviso-subtitle="true">${escapeHTML(snapshot.subtitle)}</p>`:'';
+}
 export function serializeHTML(snapshot:DocumentSnapshot):string {
  assertDocument(snapshot);
  const sections=snapshot.sections.map(s=>`<section data-maviso-section="${escapeHTML(s.id)}"><h2>${escapeHTML(s.title)}</h2>${s.blocks.map(b=>serializeBlock(b,snapshot)).join('\n')}</section>`).join('\n');
- return `<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHTML(snapshot.title)}</title><style>body{max-width:1000px;margin:2rem auto;padding:1rem;font:16px/1.6 system-ui,sans-serif;color:#222;background:#fff}table{border-collapse:collapse;max-width:100%}td,th{border:1px solid #aaa;padding:.35em;vertical-align:top}img,video{max-width:100%;height:auto}aside,figure{border-left:3px solid #aaa;padding-left:1em}a{overflow-wrap:anywhere}</style></head><body><header data-maviso-title="true"><h1>${escapeHTML(snapshot.title)}</h1></header><article>${sections}</article>${metadataFooter(snapshot)}</body></html>`;
+ return `<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHTML(snapshot.title)}</title><style>body{max-width:1000px;margin:2rem auto;padding:1rem;font:16px/1.6 system-ui,sans-serif;color:#222;background:#fff}table{border-collapse:collapse;max-width:100%}td,th{border:1px solid #aaa;padding:.35em;vertical-align:top}img,video{max-width:100%;height:auto}aside,figure{border-left:3px solid #aaa;padding-left:1em}a{overflow-wrap:anywhere}</style></head><body><header data-maviso-title="true"><h1>${escapeHTML(snapshot.title)}</h1>${subtitleHTML(snapshot)}</header><article>${sections}</article>${metadataFooter(snapshot)}</body></html>`;
 }
 function expandMarkdownSections(source:string):string {
  let tokenPrefix='MAVISO_MD_TOKEN_';
@@ -322,7 +351,8 @@ export function parseMarkdown(text:string,title?:string):DocumentSnapshot {
 export function serializeMarkdown(snapshot:DocumentSnapshot):string {
  assertDocument(snapshot);
  const title=escapeMarkdownTitle(snapshot.title);
- let out=`# ${title}\n\n`;
+ const subtitle=subtitleHTML(snapshot);
+ let out=`# ${title}\n\n${subtitle?subtitle+'\n\n':''}`;
  // The existing wrapper distinguishes the document title from body H1s; parseMarkdown expands Markdown inside it.
  // Complex tables, source links and media keep their ordinary HTML representations.
  for(const section of snapshot.sections)out+='<section data-maviso-section="'+escapeHTML(section.id)+'">\n<h2>'+escapeHTML(section.title)+'</h2>\n'+section.blocks.map(block=>markdownBlock(block,snapshot)).join('\n\n')+'\n</section>\n\n';

@@ -11,11 +11,12 @@ test('metadata cannot claim protected/live/unknown selection as complete source'
  assert.deepEqual(expectedFromMetadata({duration:2,vcodec:'h264',acodec:'none'}).tracks,['video']);
  assert.equal(expectedFromMetadata({vcodec:'h264',acodec:'aac'}).duration,undefined);
 });
-test('real full FFmpeg decode verifies original silent video, mismatches fail and unknown duration stays unverified',async t=>{
+test('real full FFmpeg decode verifies original silent video, mismatches fail and unknown remote duration stays unverified',async t=>{
  const dir=await mkdtemp(join(tmpdir(),'maviso-media-'));t.after(()=>rm(dir,{recursive:true,force:true}));const file=join(dir,'silent.mp4');
  execFileSync(tools.ffmpegPath,['-v','error','-f','lavfi','-i','color=c=blue:s=160x90:r=10','-t','2','-c:v','mpeg4','-pix_fmt','yuv420p','-an',file]);
  const good=await verifyMedia(file,{duration:2,tracks:['video']},tools);assert.equal(good.state,'verified');assert.equal(good.verification.decoded,true);
  const unknown=await verifyMedia(file,{tracks:['video']},tools);assert.equal(unknown.state,'unverified');
+ const local=await verifyMedia(file,{},tools,{localFile:true});assert.equal(local.state,'verified');assert.equal(local.verification.actualDuration,2);assert.deepEqual(local.verification.actualTracks,['video']);
  const missingAudio=await verifyMedia(file,{duration:2,tracks:['video','audio']},tools);assert.equal(missingAudio.state,'failed');
  const truncated=await verifyMedia(file,{duration:8,tracks:['video']},tools);assert.equal(truncated.state,'failed');
  const missingSegment=await verifyMedia(file,{duration:2,tracks:['video'],fragmentsExpected:3,fragmentsDownloaded:2},tools);assert.equal(missingSegment.state,'failed');

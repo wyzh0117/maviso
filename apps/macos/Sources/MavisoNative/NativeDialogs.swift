@@ -3,9 +3,9 @@ import UniformTypeIdentifiers
 
 @MainActor enum NativeDialogs {
     static let lifetime:TimeInterval=9*60
-    static func chooseFiles(window:NSWindow?,directory:Bool=false,multiple:Bool=false,message:String?=nil,initialDirectory:URL?=nil)async->[URL]?{
+    static func chooseFiles(window:NSWindow?,directory:Bool=false,multiple:Bool=false,message:String?=nil,initialDirectory:URL?=nil,allowedTypes:[UTType]=[])async->[URL]?{
         let panel=NSOpenPanel();panel.canChooseFiles = !directory;panel.canChooseDirectories=directory;panel.allowsMultipleSelection=multiple;panel.canCreateDirectories=directory
-        panel.directoryURL=initialDirectory
+        panel.directoryURL=initialDirectory;panel.allowedContentTypes=allowedTypes
         panel.message=message ?? (directory ? "仅授权所选文件夹，不会扫描其他目录":"选择要在 Maviso 中读取的本地文件；原文件会保留")
         let response=await run(panel,window:window);return response == .OK ? panel.urls:nil
     }

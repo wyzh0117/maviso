@@ -20,6 +20,7 @@ export function materialize(request:GenerationRequest,plan:GenerationPlan):PageC
  const text=plain(node).trim();if(text)elements.push({kind:'text',text,role:/^H[1-6]$/.test(node.tagName)?'heading':node.tagName==='FIGCAPTION'?'caption':node.tagName==='BLOCKQUOTE'?'quote':'body',blockId:id});};
  for(const child of document.body.childNodes)visit(child);if(block.mediaId&&!seenMedia.has(block.mediaId)){elements.push({kind:'media',mediaId:block.mediaId,blockId:id});seenMedia.add(block.mediaId);}if(elements.length===before)fail('unrepresented_block','Block '+id+' has no representable visible content. It cannot be claimed as preserved.');}
  for(const id of page.mediaIds)if(!seenMedia.has(id)){elements.push({kind:'media',mediaId:id});seenMedia.add(id);}
+ if(page.review)elements.push({kind:'text',text:'待核对：'+page.review,role:'caption'});
  const sourceIds=new Set([...page.sourceIds,...page.blockIds.flatMap(id=>blocks.get(id)?.sourceId?[blocks.get(id)!.sourceId!]:[]),...[...seenMedia].flatMap(id=>selected.media.find(m=>m.id===id)?.sourceId?[selected.media.find(m=>m.id===id)!.sourceId!]:[])]);
  return {page,elements,sources:selected.sources.filter(s=>sourceIds.has(s.id)),htmlBlocks};});}
 export function provenance(source:SourceRef):string {return [source.title,source.url??source.relativePath,source.locator].filter(Boolean).join(' · ');}
