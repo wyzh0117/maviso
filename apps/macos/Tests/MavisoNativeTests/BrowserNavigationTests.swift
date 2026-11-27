@@ -54,6 +54,9 @@ final class BrowserNavigationTests:XCTestCase{
         host.onEvent={kind,payload in if kind=="browser.state",payload["status"] as? String=="loaded"{loaded.fulfill()}}
         host.webView.loadHTMLString("<script>Object.defineProperty(HTMLElement.prototype,'innerText',{configurable:true,get:()=>''})</script><main><p>Reader fallback text</p><script>ignored()</script></main>",baseURL:URL(string:"https://example.test/reader")!)
         await fulfillment(of:[loaded],timeout:5)
+        let generation=host.navigationGeneration
+        host.clearSelection()
+        XCTAssertEqual(host.navigationGeneration,generation)
         let content=try await host.readingContent()
         XCTAssertEqual(content["text"],"Reader fallback text")
     }
@@ -67,6 +70,33 @@ final class BrowserNavigationTests:XCTestCase{
         host.webView.loadHTMLString("<main>Reader replacement text</main>",baseURL:base)
         let content=try await host.readingContent()
         XCTAssertEqual(content["text"],"Reader replacement text")
+    }
+    @MainActor func testSelectionClearsDoNotInvalidatePageMedia()async throws{
+        let host=BrowserHost(),loaded=expectation(description:"media page loaded")
+        host.onEvent={kind,payload in if kind=="browser.state",payload["status"] as? String=="loaded"{loaded.fulfill()}}
+        host.webView.loadHTMLString("<main><img src='http://127.0.0.1:1/image.png' alt='Still image'><video src='http://127.0.0.1:1/movie.mp4'></video><audio src='http://127.0.0.1:1/sound.mp3'></audio></main>",baseURL:URL(string:"https://example.test/media")!)
+        await fulfillment(of:[loaded],timeout:5)
+        let generation=host.navigationGeneration
+        host.clearSelection()
+        XCTAssertEqual(host.navigationGeneration,generation)
+        let media=try await host.pageMedia()
+        XCTAssertEqual(Set(media.compactMap{$0["kind"]}),Set(["image","video","audio"]))
+        XCTAssertTrue(media.contains{$0["url"]=="http://127.0.0.1:1/image.png"})
+        XCTAssertEqual(host.navigationGeneration,generation)
+    }
+    @MainActor func testDocumentReplacementAdvancesNavigationGeneration()async throws{
+        let host=BrowserHost(),firstLoaded=expectation(description:"first document loaded"),replacementLoaded=expectation(description:"replacement document loaded")
+        host.onEvent={kind,payload in if kind=="browser.state",payload["status"] as? String=="loaded"{firstLoaded.fulfill()}}
+        let base=URL(string:"https://example.test/replacement")!
+        host.webView.loadHTMLString("<main>First document</main>",baseURL:base)
+        await fulfillment(of:[firstLoaded],timeout:5)
+        let firstGeneration=host.navigationGeneration
+        host.onEvent={kind,payload in if kind=="browser.state",payload["status"] as? String=="loaded"{replacementLoaded.fulfill()}}
+        host.webView.loadHTMLString("<main>Replacement document</main>",baseURL:base)
+        await fulfillment(of:[replacementLoaded],timeout:5)
+        XCTAssertGreaterThan(host.navigationGeneration,firstGeneration)
+        let content=try await host.readingContent()
+        XCTAssertEqual(content["text"],"Replacement document")
     }
 
 }

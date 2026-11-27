@@ -9,7 +9,7 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     public private(set) var selection: [String:Any]?
     public private(set) var blockedNavigationCount=0
     private var navigationState=BrowserNavigationState()
-    private var generation=0
+    private(set) var navigationGeneration=0
     private let allowsNetworkNavigation:Bool
     private var urlObservation:NSKeyValueObservation?
     public init(configuration: WKWebViewConfiguration = WKWebViewConfiguration(),allowsNetworkNavigation:Bool=true) {
@@ -39,7 +39,7 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         }
         for attempt in 0..<6 {
             if !webView.isLoading, navigationState.retryURL == nil, webView.url == url {
-                let selectedGeneration = generation
+                let selectedNavigationGeneration = navigationGeneration
                 let text = try await webView.evaluateJavaScript("""
                     (() => {
                       const root = document.querySelector('article,main,[role="main"]') || document.body;
@@ -50,7 +50,7 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
                       return (visible || fallback).slice(0, 120000);
                     })()
                     """, in: nil, contentWorld: selectionWorld) as? String
-                if webView.url == url, generation == selectedGeneration, !webView.isLoading, navigationState.retryURL == nil {
+                if webView.url == url, navigationGeneration == selectedNavigationGeneration, !webView.isLoading, navigationState.retryURL == nil {
                     guard let text, !text.isEmpty else {
                         throw HostError.denied("网页没有可阅读的文字，或页面已改变。请查看原网页。")
                     }
@@ -66,7 +66,7 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
               let page = webView.url, BridgePolicy.permitsBrowserURL(page) else {
             throw HostError.denied("请先打开并载入网页")
         }
-        let selectedGeneration = generation
+        let selectedNavigationGeneration = navigationGeneration
         let value = try await webView.evaluateJavaScript("""
             Array.from(document.querySelectorAll('video,audio,img')).slice(0, 300)
               .map((node) => ({
@@ -75,7 +75,7 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
                 url: node.currentSrc || node.src || node.querySelector('source[src]')?.src || ''
               })).filter((item) => /^https?:/.test(item.url)).slice(0, 24)
             """, in: nil, contentWorld: selectionWorld)
-        guard webView.url == page, generation == selectedGeneration, !webView.isLoading,
+        guard webView.url == page, navigationGeneration == selectedNavigationGeneration, !webView.isLoading,
               let candidates = value as? [[String: String]] else {
             throw HostError.denied("网页在读取媒体时发生变化，请重试。")
         }
@@ -84,9 +84,10 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
             return BridgePolicy.permitsBrowserURL(parsed)
         }
     }
-    public func clearSelection() { generation += 1; selection=nil; onSelection?(nil) }
+    public func clearSelection() { selection=nil; onSelection?(nil) }
+    private func beginDocumentNavigation() { navigationGeneration += 1;clearSelection() }
     public func quoteSelection() throws -> [String:Any] {
-        guard let selection, let url=webView.url, BridgePolicy.permitsBrowserURL(url), selection["navigationGeneration"] as? Int == generation,
+        guard let selection, let url=webView.url, BridgePolicy.permitsBrowserURL(url), selection["navigationGeneration"] as? Int == navigationGeneration,
               let captured=selection["url"] as? String, let capturedURL=URL(string:captured),
               SelectionSourcePolicy.permits(capturedURL:capturedURL,currentURL:url,frameURL:capturedURL,isLoading:webView.isLoading) else { throw HostError.denied("请先选中网页正文，再停留在选中文字上") }
         return publishQuote(selection)
@@ -107,7 +108,7 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
               let text=payload["text"] as? String, !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,text.count <= 32_000,
               let rects=payload["rects"] as? [[String:Double]], !rects.isEmpty, rects.count <= 200,
               rects.allSatisfy({r in ["x","y","width","height"].allSatisfy({r[$0]?.isFinite == true}) && (r["width"] ?? 0)>0 && (r["height"] ?? 0)>0}) else {return}
-        let safe:[String:Any]=["text":text,"rects":rects,"title":String((payload["title"] as? String ?? "网页").prefix(512)),"url":url.absoluteString,"navigationGeneration":generation]
+        let safe:[String:Any]=["text":text,"rects":rects,"title":String((payload["title"] as? String ?? "网页").prefix(512)),"url":url.absoluteString,"navigationGeneration":navigationGeneration]
         if type == "keyboard-quote" { _=publishQuote(safe); return }
         selection=safe;onSelection?(safe)
     }
@@ -133,8 +134,8 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         }
         decisionHandler(.allow)
     }
-    public func webView(_ webView:WKWebView,didStartProvisionalNavigation navigation:WKNavigation!) { clearSelection();publishState(loading:true,status:"loading") }
-    public func webView(_ webView:WKWebView,didReceiveServerRedirectForProvisionalNavigation navigation:WKNavigation!){navigationState.request(webView.url);publishState(loading:true,status:"loading")}
+    public func webView(_ webView:WKWebView,didStartProvisionalNavigation navigation:WKNavigation!) { beginDocumentNavigation();publishState(loading:true,status:"loading") }
+    public func webView(_ webView:WKWebView,didReceiveServerRedirectForProvisionalNavigation navigation:WKNavigation!){beginDocumentNavigation();navigationState.request(webView.url);publishState(loading:true,status:"loading")}
     public func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) { navigationState.finish();publishState(loading:false,status:"loaded") }
     public func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) { publishFailure(error) }
     public func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error) { publishFailure(error) }
@@ -149,7 +150,7 @@ public final class BrowserHost: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         publishState(loading:webView.isLoading,status:status)
     }
     private func publishState(loading:Bool,status:String?) {
-        var payload:[String:Any]=["url":navigationState.displayURL(committed:webView.url)?.absoluteString ?? "","title":webView.title ?? "网页","loading":loading,"canGoBack":webView.canGoBack,"canGoForward":webView.canGoForward,"navigationGeneration":generation]
+        var payload:[String:Any]=["url":navigationState.displayURL(committed:webView.url)?.absoluteString ?? "","title":webView.title ?? "网页","loading":loading,"canGoBack":webView.canGoBack,"canGoForward":webView.canGoForward,"navigationGeneration":navigationGeneration]
         if let status{payload["status"]=status};onEvent?("browser.state",payload)
     }
     public func webView(_ webView:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,for navigationAction:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView? {nil}
