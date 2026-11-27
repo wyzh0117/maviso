@@ -73,7 +73,7 @@ export async function captureMedia(input:CaptureInput,documentRoot:string,tools:
   await runTool(tools.ytDlpPath,args,{signal:tools.signal,cwd:stage,timeoutMs:3600000,onLine:line=>{const m=line.match(/MVPROGRESS:([^:]+):(\d+):(\d+)/);if(m)progress.set(m[1],{index:Number(m[2]),total:Number(m[3])});}});
   const candidates=(await readdir(stage)).filter(p=>/^media\.(mp4|mkv|webm|mov|m4a|mp3|ogg|opus|wav)$/i.test(p));if(candidates.length!==1)throw new Error('Downloader did not produce one complete file');
   if(progress.size){expected.fragmentsExpected=[...progress.values()].reduce((n,p)=>n+p.total,0);expected.fragmentsDownloaded=[...progress.values()].reduce((n,p)=>n+p.index,0);}
-  onState('verifying');const file=join(stage,candidates[0]),check=await verifyMedia(file,expected,tools);
+  onState('verifying');const file=join(stage,candidates[0]),directFile=expected.duration===undefined&&expected.tracks?.length===0&&expected.fragmentsExpected===undefined,check=await verifyMedia(file,expected,tools,{localFile:directFile});
   if(check.state==='failed'){onState('failed');return {media:{...base,state:'failed',error:check.verification.reasons.join('; '),verification:check.verification}};}
   const destination=join(assets,input.assetId+'-'+check.verification.sha256.slice(0,12)+extname(file));await rename(file,destination);
   const version=(await runTool(tools.ytDlpPath,['--ignore-config','--no-plugin-dirs','--version'],{signal:tools.signal,cwd:stage})).trim();check.verification.toolVersions.ytDlp=version;

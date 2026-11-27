@@ -1,4 +1,4 @@
-import { useEffect,useRef,useState } from 'react';
+import { useEffect,useLayoutEffect,useRef,useState } from 'react';
 import { request,messageOf } from './bridge.ts';
 import { browserFrame,browserURL,type CapturedQuote } from './state.ts';
 import { Icon,IconButton,Empty } from './ui.tsx';
@@ -9,7 +9,7 @@ interface ReadingContent { url:string; title:string; text:string }
 export interface BrowserTab {
  id:string; kind:'browser'; title:string; url:string; draft:string; status?:'loading'|'loaded'|'failed';
  loading?:boolean; canGoBack?:boolean; canGoForward?:boolean; error?:string; navigationGeneration?:number;
- reading?:boolean; reader?:ReadingContent;
+ reading?:boolean; reader?:ReadingContent; readerScrollTop?:number;
 }
 export function BrowserPane({tab,visible,update,quote,collect,report}:{
  tab:BrowserTab;visible:boolean;update:(change:Partial<BrowserTab>)=>void;
@@ -18,15 +18,23 @@ export function BrowserPane({tab,visible,update,quote,collect,report}:{
  const slot=useRef<HTMLDivElement>(null),reader=useRef<HTMLDivElement>(null);
  const latestTab=useRef(tab);latestTab.current=tab;
  const mediaRequest=useRef(0),readerRequest=useRef(0);
+ const readerPage=useRef({id:tab.id,url:tab.url,generation:tab.navigationGeneration});
  const [readerBusy,setReaderBusy]=useState(false),[readerError,setReaderError]=useState(''),[selected,setSelected]=useState('');
  const [pageMedia,setPageMedia]=useState<{page:string;items:PageMedium[]}>(),[mediaBusy,setMediaBusy]=useState(false);
  const showMedia=pageMedia?.page===tab.url;
  const reading=tab.reading===true&&tab.reader?.url===tab.url;
  const showWeb=visible&&!reading&&!showMedia;
  useEffect(()=>{
+  const previous=readerPage.current;readerPage.current={id:tab.id,url:tab.url,generation:tab.navigationGeneration};
   mediaRequest.current++;readerRequest.current++;setMediaBusy(false);setReaderBusy(false);setReaderError('');setPageMedia(undefined);
+  if((previous.id!==tab.id||previous.url!==tab.url||previous.generation!==tab.navigationGeneration)&&latestTab.current.readerScrollTop)update({readerScrollTop:0});
  },[tab.id,tab.url,tab.navigationGeneration]);
+ useLayoutEffect(()=>{
+  const el=reader.current;if(!visible||!reading||showMedia||!el)return;
+  el.scrollTop=tab.readerScrollTop??0;
+ },[visible,reading,showMedia,tab.id,tab.url,tab.navigationGeneration,tab.reader]);
  useEffect(()=>()=>{mediaRequest.current++;readerRequest.current++},[]);
+ useEffect(()=>()=>{const el=reader.current;if(el&&latestTab.current.reading&&latestTab.current.readerScrollTop!==el.scrollTop)update({readerScrollTop:el.scrollTop})},[visible]);
  useEffect(()=>{
   const el=slot.current;if(!showWeb||!el)return;
   let frame=0,stopped=false,observer:ResizeObserver|undefined;
@@ -67,7 +75,7 @@ export function BrowserPane({tab,visible,update,quote,collect,report}:{
  async function navigate(){
   const url=browserURL(tab.draft);
   if(!url){report('请输入有效的 HTTP 或 HTTPS 网页地址。');return;}
-  update({url,draft:url,reading:false,reader:undefined,error:undefined});mediaRequest.current++;readerRequest.current++;setMediaBusy(false);setReaderBusy(false);setReaderError('');setPageMedia(undefined);
+  update({url,draft:url,reading:false,reader:undefined,readerScrollTop:0,error:undefined});mediaRequest.current++;readerRequest.current++;setMediaBusy(false);setReaderBusy(false);setReaderError('');setPageMedia(undefined);
   try{await request('browser.navigate',{tabId:tab.id,url})}catch(e){update({error:messageOf(e)})}
  }
  async function listMedia(){
@@ -82,7 +90,7 @@ export function BrowserPane({tab,visible,update,quote,collect,report}:{
   finally{if(current())setMediaBusy(false)}
  }
  function browserAction(method:'back'|'forward'|'reload'){
-  update({reading:false,reader:undefined});mediaRequest.current++;readerRequest.current++;setMediaBusy(false);setReaderBusy(false);setReaderError('');setPageMedia(undefined);
+  update({reading:false,reader:undefined,readerScrollTop:0});mediaRequest.current++;readerRequest.current++;setMediaBusy(false);setReaderBusy(false);setReaderError('');setPageMedia(undefined);
   void request('browser.'+method,{tabId:tab.id}).catch(e=>report(messageOf(e)));
  }
  async function toggleReader(){
@@ -136,6 +144,6 @@ export function BrowserPane({tab,visible,update,quote,collect,report}:{
       })}>收藏媒体</button></div>
     </article>)}
   </section>}
-  {tab.reader&&<div className="browser-reader" ref={reader} hidden={!reading||showMedia}><h2>{tab.reader.title}</h2><p>{tab.reader.text}</p></div>}
+  {tab.reader&&<div className="browser-reader" ref={reader} hidden={!reading||showMedia} onScroll={e=>{const scrollTop=e.currentTarget.scrollTop;if(reading&&latestTab.current.readerScrollTop!==scrollTop)update({readerScrollTop:scrollTop})}}><h2>{tab.reader.title}</h2><p>{tab.reader.text}</p></div>}
  </div>;
 }

@@ -68,7 +68,7 @@ export function Library({ doc, documentRef, insert, importMedia, capture, setVid
     }
   }
 
-  async function activateDirectory(ref: string, pathLabel: string, dropped = false) {
+  async function activateDirectory(ref: string, pathLabel: string, dropped = false, knownDirectory?: Directory) {
     if ((dropped || rootRef !== undefined) && ref !== rootRef) {
       const allowed = await beforeFolderChange?.(pathLabel.trim() || ref);
       if (allowed === false) return;
@@ -79,7 +79,10 @@ export function Library({ doc, documentRef, insert, importMedia, capture, setVid
       setExpanded(new Set());
       setSelectedFile(undefined);
     }
-    await listDirectory(ref);
+    if (knownDirectory) {
+      setDirectories(previous => ({ ...previous, [knownDirectory.directoryRef || ref]: knownDirectory }));
+      setExpanded(previous => new Set(previous).add(ref));
+    } else await listDirectory(ref);
     if (dropped) setTab('files');
   }
 
@@ -104,9 +107,9 @@ export function Library({ doc, documentRef, insert, importMedia, capture, setVid
   async function goUp() {
     const parentRef = rootRef ? directories[rootRef]?.parentRef : undefined;
     if (!parentRef) return;
-    setRootRef(parentRef);
-    if (!directories[parentRef]) await listDirectory(parentRef);
-    else setExpanded(previous => new Set(previous).add(parentRef));
+    const parent = directories[parentRef] ?? await listDirectory(parentRef, false);
+    if (!parent) return;
+    await activateDirectory(parentRef, parent.pathLabel, false, parent);
   }
 
   async function toggleDirectory(entry: FileEntry) {

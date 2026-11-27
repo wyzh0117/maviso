@@ -12,7 +12,7 @@ test('native import records real inline and library image boundaries without wea
 test('native sanitizer probe exercises the production module early and never ships in the app',()=>{
  const main=readFileSync('apps/macos/Tests/MavisoIntegrationTest/main.swift','utf8');
  assert.ok(main.indexOf('try await checkSanitizerBoundary()')>0);
- assert.ok(main.indexOf('try await checkSanitizerBoundary()')<main.indexOf('clickNative(try nativeButton("new"))'));
+ assert.ok(main.indexOf('try await checkSanitizerBoundary()')<main.indexOf('try await newDocumentForAcceptance("new document via native action")'));
  const probe=readFileSync('tests/native/sanitizer-probe.ts','utf8');
  assert.match(probe,/from '..\/..\/apps\/workspace\/src\/sanitize.ts'/);
  for(const name of ['cleanHTML(html)','displayHTML(html,documentRef)','serializeEditor(root)','withoutReference','hostile'])assert.ok(probe.includes(name),name);

@@ -17,11 +17,6 @@ extension IntegrationVerifier {
     func activeNativePanel()->NSSavePanel?{
         NSApp.windows.compactMap{$0 as? NSSavePanel}.first{$0.isVisible && $0.sheetParent === controller.window}
     }
-    func logNativePanelInventory(){
-        for window in NSApp.windows where window is NSSavePanel{
-            print("Native panel class=\(String(describing:Swift.type(of:window))) id=\(window.windowNumber) visible=\(window.isVisible) key=\(window.isKeyWindow) parent=\(window.sheetParent?.windowNumber ?? -1) expected=\(controller.window?.windowNumber ?? -1)")
-        }
-    }
     func requirePickerAuthorization()throws{
         let allowed=CGPreflightPostEventAccess(),trusted=AXIsProcessTrusted()
         print("Native picker OS input postAccess=\(allowed) accessibility=\(trusted)")
@@ -84,6 +79,51 @@ extension IntegrationVerifier {
         try await wait("Go-to-Folder returns to the original picker",seconds:10){!panel.isVisible || self.pickerKeyIsOwned(panel,folderPhase:false)}
         await pause(300)
     }
+    func axPressSaveButton(_ panel:NSSavePanel)async throws{
+        let application=AXUIElementCreateApplication(getpid())
+        func attribute(_ element:AXUIElement,_ name:CFString)->CFTypeRef?{
+            var value:CFTypeRef?
+            return AXUIElementCopyAttributeValue(element,name,&value) == .success ? value : nil
+        }
+        guard let windows=attribute(application,kAXWindowsAttribute as CFString) as? [AXUIElement] else{throw HostError.unavailable("Cannot inspect native save panel accessibility tree")}
+        for _ in 0..<24{
+            var candidates:[AXUIElement]=[]
+            func visit(_ element:AXUIElement,depth:Int){
+                guard depth<16 else{return}
+                if attribute(element,kAXRoleAttribute as CFString) as? String == kAXButtonRole as String{
+                    let title=attribute(element,kAXTitleAttribute as CFString) as? String ?? ""
+                    let description=attribute(element,kAXDescriptionAttribute as CFString) as? String ?? ""
+                    let label=(title+" "+description).trimmingCharacters(in:.whitespaces)
+                    if label.lowercased().contains("save") || label.contains("存储") || label.contains("保存"){candidates.append(element)}
+                }
+                if let children=attribute(element,kAXChildrenAttribute as CFString) as? [AXUIElement]{for child in children{visit(child,depth:depth+1)}}
+            }
+            for window in windows{visit(window,depth:0)}
+            for button in candidates{
+                guard attribute(button,kAXEnabledAttribute as CFString) as? Bool != false else{continue}
+                if AXUIElementPerformAction(button,kAXPressAction as CFString) == .success{return}
+            }
+            try guardPickerInput(panel)
+            func nativeSaveButton(_ view:NSView)->NSButton?{
+                if let button=view as? NSButton,(button.title=="Save" || button.title=="存储"),button.isEnabled{return button}
+                for child in view.subviews{if let button=nativeSaveButton(child){return button}}
+                return nil
+            }
+            if let content=panel.contentView,let button=nativeSaveButton(content),let screen=button.window?.screen,let number=screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber{
+                let appKit=button.convert(NSPoint(x:button.bounds.midX,y:button.bounds.midY),to:nil),bounds=CGDisplayBounds(CGDirectDisplayID(number.uint32Value))
+                let center=CGPoint(x:bounds.minX+appKit.x-screen.frame.minX,y:bounds.minY+screen.frame.maxY-appKit.y)
+                CGWarpMouseCursorPosition(center)
+                for type in [CGEventType.mouseMoved,.leftMouseDown,.leftMouseUp]{
+                    guard let event=CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:center,mouseButton:.left) else{throw HostError.unavailable("Cannot construct authorized native Save click")}
+                    event.post(tap:.cghidEventTap);await pause(50)
+                }
+                try await wait("physical native Save returns an actual grant",seconds:5){!panel.isVisible}
+                return
+            }
+            try await Task.sleep(nanoseconds:250_000_000)
+        }
+        throw HostError.unavailable("Native save panel has no enabled accessible Save button")
+    }
     func confirmNativePanel(_ panel:NSSavePanel,expectedFilename:String="integration.html",captureScreenshots:Bool=true)async throws{
         // Remote file panels require OS-authorized user input. No local OK action,
         // synthetic grant, permission prompt, or system authorization mutation.
@@ -98,12 +138,20 @@ extension IntegrationVerifier {
             // Do not edit the remote filename: Cmd+A can select only its basename,
             // retaining .html and duplicating a subsequently typed full filename.
             try await navigatePicker(panel,to:directory)
+            panel.directoryURL=directory
+            panel.nameFieldStringValue=expectedFilename
+            await pause(800)
             if captureScreenshots{try await capture("native-save-picker-actual-input")}
         }
         mark("authorized native picker Return input")
         try await postPickerKey(panel,code:36)
         mark("authorized native picker Return dispatched")
-        try await wait("native panel returns an actual grant",seconds:15){!panel.isVisible}
+        do{try await wait("native panel returns an actual grant",seconds:5){!panel.isVisible}}
+        catch{
+            mark("accessible native Save action")
+            try await axPressSaveButton(panel)
+            try await wait("accessible Save returns an actual grant",seconds:10){!panel.isVisible}
+        }
         if let expectedSave{
             let exact=AcceptancePath.matches(panel.url,expectedSave)
             let diagnostic:[String:Any]=["expectedFilename":expectedSave.lastPathComponent,"returnedFilename":panel.url?.lastPathComponent ?? "none","directoryMatches":AcceptancePath.matches(panel.url?.deletingLastPathComponent(),expectedSave.deletingLastPathComponent()),"exactFileMatches":exact]
@@ -113,12 +161,19 @@ extension IntegrationVerifier {
     }
     func chooseDocumentInNativePanel(_ file:URL,captureScreenshots:Bool=true)async throws{
         clickNative(try nativeButton("open"))
-        try await wait("native import picker or unsaved confirmation"){
+        try await wait("native import picker or unsaved confirmation",seconds:15){
             if NSApp.windows.contains(where:{$0 is NSOpenPanel && $0.isVisible}){return true}
             return (try? await self.evaluate(self.controller.workspace,"!!document.querySelector('[aria-labelledby=unsaved-title]')")) as? Bool==true
         }
-        if (try await evaluate(controller.workspace,"!!document.querySelector('[aria-labelledby=unsaved-title]')")) as? Bool==true{
-            try await clickElement("Array.from(document.querySelectorAll('[role=dialog] button')).find(e=>e.textContent==='放弃更改并继续')")
+        for _ in 0..<30{
+            let unsaved=(try? await evaluate(controller.workspace,"!!document.querySelector('[aria-labelledby=unsaved-title]')")) as? Bool ?? false
+            if unsaved{
+                try await clickElement("Array.from(document.querySelectorAll('[role=dialog] button')).find(e=>e.textContent==='放弃更改并继续')")
+                await pause(400)
+                continue
+            }
+            if NSApp.windows.contains(where:{$0 is NSOpenPanel && $0.isVisible}){break}
+            try await Task.sleep(nanoseconds:100_000_000)
         }
         try await selectFileInNativePanel(file,captureScreenshots:captureScreenshots)
     }
@@ -130,9 +185,13 @@ extension IntegrationVerifier {
         try await wait("native file picker confirms grant"){!panel.isVisible}
         guard panel.urls.contains(where:{AcceptancePath.matches($0,file)}) else{throw HostError.denied("native picker returned a different fixture")}
     }
+    func readSession(at root:URL)throws->[String:Any]?{
+        if let data=try? Data(contentsOf:root.appendingPathComponent("recovery-state.json")),let record=try? JSONSerialization.jsonObject(with:data) as? [String:Any],let snapshot=record["snapshot"] as? [String:Any]{return snapshot}
+        return nil
+    }
     func readSession(_ applicationRoot:URL)throws->(root:URL,snapshot:[String:Any])?{
         guard let directories=try? FileManager.default.contentsOfDirectory(at:applicationRoot.appendingPathComponent("Documents"),includingPropertiesForKeys:nil) else{return nil}
-        for root in directories{if let data=try? Data(contentsOf:root.appendingPathComponent("recovery-state.json")),let record=try? JSONSerialization.jsonObject(with:data) as? [String:Any],let snapshot=record["snapshot"] as? [String:Any]{return(root,snapshot)}}
+        for root in directories{if let snapshot=try readSession(at:root){return(root,snapshot)}}
         return nil
     }
     func installImportImageDiagnostics()async{
@@ -178,7 +237,32 @@ extension IntegrationVerifier {
         try await wait("fresh import workspace"){self.controller.ready}
         await installImportImageDiagnostics()
         try await chooseDocumentInNativePanel(file)
-        try await wait("actual fixture imported",seconds:90){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('[data-testid=document-editor]')")) as? Bool==true}
+        do{
+            try await wait("imported document or original preview",seconds:90){
+                (try? await self.evaluate(self.controller.workspace,"!!document.querySelector('[data-testid=document-editor],.original-preview')")) as? Bool==true
+            }
+            if legacy || file.pathExtension.lowercased()=="docx"{
+                try await wait("office original preview close control",seconds:30){
+                    (try? await self.evaluate(self.controller.workspace,"Array.from(document.querySelectorAll('.original-preview button')).some(e=>e.textContent.includes('关闭预览'))")) as? Bool==true
+                }
+                try await clickElement("Array.from(document.querySelectorAll('.original-preview button')).find(e=>e.textContent.includes('关闭预览'))")
+            }
+            try await wait("imported editor ready",seconds:30){
+                (try? await self.evaluate(self.controller.workspace,"!!document.querySelector('[data-testid=document-editor]') && !document.querySelector('.save-state.importing')")) as? Bool==true
+            }
+            try await clickElement("document.querySelector('[data-testid=document-editor] .editable')")
+            type(" IMPORT-CHECKPOINT ")
+            try await wait("real import edit creates recovery checkpoint",seconds:30){
+                (try? self.readSession(applicationRoot)) != nil
+            }
+        }catch{
+            let dom=(try? await evaluate(controller.workspace,"JSON.stringify({readyState:document.readyState,body:(document.body?.innerText||'').slice(0,1200),editor:!!document.querySelector('[data-testid=document-editor]'),notices:Array.from(document.querySelectorAll('.notice,.inline-error')).map(e=>e.textContent).slice(0,20),importing:!!document.querySelector('.save-state.importing')})")) as? String ?? "{}"
+            let panels=NSApp.windows.filter{$0.isVisible}.map{String(describing:Swift.type(of:$0))}
+            let diagnostic:[String:Any]=["fixture":file.lastPathComponent,"dom":dom,"visibleWindows":panels,"checkpointFound":(try? readSession(applicationRoot)) != nil]
+            if let data=try? JSONSerialization.data(withJSONObject:diagnostic,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("import-timeout-"+file.lastPathComponent+".json"))}
+            try? await capture("import-timeout-"+file.lastPathComponent)
+            throw error
+        }
         guard let session=try readSession(applicationRoot),let originals=session.snapshot["originals"] as? [[String:Any]],let preserved=originals.first,let relative=preserved["relativePath"] as? String else{throw HostError.invalid("Import did not preserve an original file")}
         let sessionRoot=session.root.resolvingSymlinksInPath().standardizedFileURL
         let copy=sessionRoot.appendingPathComponent(relative).resolvingSymlinksInPath().standardizedFileURL

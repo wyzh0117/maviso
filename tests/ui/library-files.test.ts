@@ -144,3 +144,51 @@ test('Library renders an accessible expandable file tree and opens only supporte
   await ui.act(async () => { (window.document.querySelector('[role="tab"][aria-selected="false"]') as any).click(); });
   assert.ok(window.document.querySelector('[aria-label="搜索媒体"]'), 'the existing media pane is preserved');
 });
+
+test('Library blocks parent-folder navigation when the unsaved-change guard vetoes it', async t => {
+  Object.defineProperty(globalThis, 'MessageChannel', { value: class { port1: { onmessage?: () => void } = {}; port2 = { postMessage: () => setTimeout(() => this.port1.onmessage?.(), 0) }; }, writable: true, configurable: true });
+  const { window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+  Object.defineProperty(window.document, 'oninput', { value: null, configurable: true });
+  const directories: Record<string, { directoryRef: string; pathLabel: string; parentRef?: string; entries: FileEntry[] }> = {
+    child: { directoryRef: 'child', pathLabel: '/资料/子目录', parentRef: 'parent', entries: [{ ref: 'child-doc', name: '当前文档.md', isDirectory: false, supported: true }] },
+    parent: { directoryRef: 'parent', pathLabel: '/资料', entries: [{ ref: 'parent-doc', name: '父目录文档.md', isDirectory: false, supported: true }] },
+  };
+  const folderChanges: string[] = [];
+  let allowFolderChange = false;
+  const requestAnimationFrame = (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0);
+  Object.assign(window, { location: { protocol: 'http:', href: 'http://localhost/' }, requestAnimationFrame, cancelAnimationFrame: clearTimeout, maviso: { request: async (method: string, params: Record<string, unknown> = {}) => {
+    if (method === 'files.chooseDirectory') return { directoryRef: 'child', pathLabel: '/资料/子目录' };
+    if (method === 'files.list') return directories[String(params.directoryRef)];
+    if (method === 'files.open') return null;
+    throw new Error(`Unexpected request: ${method}`);
+  }, on: () => () => {} } });
+  for (const [name, value] of Object.entries({ window, document: window.document, navigator: window.navigator, HTMLElement: window.HTMLElement, Node: window.Node, DOMParser: window.DOMParser, Event: window.Event, MouseEvent: window.Event, requestAnimationFrame, cancelAnimationFrame: clearTimeout, IS_REACT_ACT_ENVIRONMENT: true })) Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+
+  const libraryPath = fileURLToPath(new URL('../../apps/workspace/src/Library.tsx', import.meta.url));
+  const bundle = await build({ stdin: { contents: `import React,{act} from 'react';import {createRoot} from 'react-dom/client';import {Library} from ${JSON.stringify(libraryPath)};export {act};export function mount(el,props){const root=createRoot(el);root.render(React.createElement(Library,props));return root;}`, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'esm', platform: 'browser', define: { 'process.env.NODE_ENV': '"development"' } });
+  const temporary = await mkdtemp(join(tmpdir(), 'maviso-library-parent-'));
+  const modulePath = join(temporary, 'bundle.mjs');
+  await writeFile(modulePath, bundle.outputFiles[0].text);
+  const ui = await import(pathToFileURL(modulePath).href);
+  let root: any;
+  t.after(async () => { if (root) await ui.act(async () => root.unmount()); await rm(temporary, { recursive: true, force: true }); });
+  const props = { doc: { media: [] }, documentRef: 'doc-test', insert: () => {}, importMedia: () => {}, capture: () => {}, openURL: () => {}, report: (message: string) => { throw new Error(message); }, beforeFolderChange: async (pathLabel: string) => { folderChanges.push(pathLabel); return allowFolderChange; } };
+  await ui.act(async () => { root = ui.mount(window.document.getElementById('root'), props); });
+  const button = (label: string) => Array.from(window.document.querySelectorAll('button')).find(node => node.getAttribute('aria-label') === label) as HTMLButtonElement;
+  const named = (name: string) => Array.from(window.document.querySelectorAll('button')).find(node => node.textContent?.trim() === name) as HTMLButtonElement;
+  const flush = async () => new Promise(resolve => setTimeout(resolve, 0));
+
+  await ui.act(async () => { button('选择文件夹')!.click(); await flush(); });
+  assert.equal(window.document.querySelector('.directory-toolbar span')?.textContent, '/资料/子目录');
+  await ui.act(async () => { button('上一级文件夹')!.click(); await flush(); });
+  assert.deepEqual(folderChanges, ['/资料'], 'parent navigation uses the same path-label guard as normal folder navigation');
+  assert.equal(window.document.querySelector('.directory-toolbar span')?.textContent, '/资料/子目录', 'a veto keeps the current folder active');
+  assert.ok(named('当前文档.md'), 'a veto preserves the current folder contents');
+  assert.equal(named('父目录文档.md'), undefined, 'a veto does not activate the parent folder');
+
+  allowFolderChange = true;
+  await ui.act(async () => { button('上一级文件夹')!.click(); await flush(); });
+  assert.deepEqual(folderChanges, ['/资料', '/资料']);
+  assert.equal(window.document.querySelector('.directory-toolbar span')?.textContent, '/资料', 'an approved parent navigation switches to the parent folder');
+  assert.ok(named('父目录文档.md'), 'the approved parent folder is shown');
+});
