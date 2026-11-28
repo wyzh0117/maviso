@@ -11,6 +11,8 @@ export async function candidateIsSafe(root){
   const absent=async path=>{try{await lstat(path);return false;}catch(e){if(e.code==='ENOENT')return true;throw e;}};
   const marker=JSON.parse(await plain(join(out,'artifact-upload-safe.json')));
   if(marker.safe!==true||marker.literalScan!=='passed'||(await plain(join(out,'secret-literal-scan.txt'))).trim()!=='passed')return false;
+  if(!['confirmed_absent','recovered_and_absent'].includes((await plain(join(out,'keychain-recovery.txt'))).trim()))return false;
+  for(const name of ['invalid-key','generation-race'])if(!['confirmed_absent','recovered_and_absent'].includes((await plain(join(out,'integration-gates',name,'keychain-recovery.txt'))).trim()))return false;
   if(JSON.parse(await plain(join(out,'results.json'))).status!=='failed')return false;
   if(!await absent(join(out,'temporary-keychain-service.txt'))){
    if(!/^app\.maviso\.integration\.[A-Za-z0-9-]+$/.test((await plain(join(out,'temporary-keychain-service.txt'))).trim()))return false;

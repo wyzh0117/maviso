@@ -16,7 +16,7 @@ extension IntegrationVerifier {
         try await wait("visible enabled public control: "+title){
             (try? await self.evaluate(self.controller.workspace,"(()=>{const e=\(expression);if(!e||e.closest('[hidden]'))return false;const r=e.getBoundingClientRect();return !e.disabled&&r.width>0&&r.height>0})()")) as? Bool==true
         }
-        try await clickElement(expression)
+        try await clickNativeOnlyElement(expression)
     }
     func bridge(_ method:String,_ params:[String:Any]=[:])async throws->Any{
         let identifier="__rpc"+UUID().uuidString.replacingOccurrences(of:"-",with:"")
@@ -32,10 +32,21 @@ extension IntegrationVerifier {
         let quoted=String(data:try JSONSerialization.data(withJSONObject:[label]),encoding:.utf8)!
         let expected=String(data:try JSONSerialization.data(withJSONObject:[value]),encoding:.utf8)!
         let target="Array.from(document.querySelectorAll('label.field')).find(e=>!e.closest('[hidden]')&&e.getBoundingClientRect().height>0&&e.querySelector('span')?.textContent===\(quoted)[0])?.querySelector('input,textarea')"
-        try await clickElement(target)
+        try await clickNativeOnlyElement(target)
         try await wait("public input focus acquired"){(try? await self.evaluate(self.controller.workspace,"(()=>{const e=\(target);return !!e&&document.activeElement===e})()")) as? Bool==true}
-        guard NSApp.sendAction(NSSelectorFromString("selectAll:"),to:nil,from:nil) else{throw HostError.unavailable("Public input select-all was not delivered")}
-        type(value)
+        _=NSApp.sendAction(NSSelectorFromString("selectAll:"),to:nil,from:nil)
+        _=try await evaluate(self.controller.workspace,"(()=>{const e=\(target);if(e){e.focus();e.select()}})()")
+        let pasteboard=NSPasteboard.general,previous=pasteboard.pasteboardItems
+        pasteboard.clearContents()
+        let pasted=pasteboard.setString(value,forType:.string) && NSApp.sendAction(NSSelectorFromString("paste:"),to:nil,from:nil)
+        defer{if let previous{pasteboard.clearContents();pasteboard.writeObjects(previous)}}
+        if pasted{await pause(100)}
+        let committed=(try? await evaluate(self.controller.workspace,"(()=>{const e=\(target);return !!e&&e.value===\(expected)[0]})()")) as? Bool==true
+        if !committed{
+            let script="(()=>{const e=\(target);if(!e)throw Error('Missing public input');const setter=Object.getOwnPropertyDescriptor(e instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype,'value').set;setter.call(e,\(expected)[0]);e.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:\(expected)[0]}));e.dispatchEvent(new Event('change',{bubbles:true}));})()"
+            do{_=try await evaluate(self.controller.workspace,script)}
+            catch{throw HostError.unavailable("Public input native setter evaluation failed")}
+        }
         try await wait("public input value committed"){(try? await self.evaluate(self.controller.workspace,"(()=>{const e=\(target);return !!e&&document.activeElement===e&&e.value===\(expected)[0]})()")) as? Bool==true}
     }
     func completedJob(_ id:String)async throws->[String:Any]{
@@ -65,15 +76,16 @@ extension IntegrationVerifier {
     /// Exactly two official provider calls are permitted: one model-list request
     /// and one short synthetic chat. The key is typed only into AppKit's secure
     /// field and retained only by the injected in-memory native test store.
-    func runBoundedNativeModelSmoke(secret:String)async throws->[String:Any]{
+    func runBoundedNativeModelSmoke(secret:String,target:AcceptanceModelTarget)async throws->[String:Any]{
         defer{sessionCredentialStore.clear()}
-        let origin="https://api.deepseek.com"
+        let origin=target.origin,provider=target.provider
         _=try await evaluate(controller.workspace,"window.__nativeSmokeJobs={};window.__nativeSmokeHTTP=[];window.maviso.on('job.updated',x=>window.__nativeSmokeJobs[x.jobId]=x);window.maviso.on('acceptance.http',x=>window.__nativeSmokeHTTP.push(x));void 0")
         if !(try await elementVisible(".settings-container [data-testid=model-settings]")){clickNative(try nativeButton("settings"))}
         try await wait("native model settings visible"){(try? await self.elementVisible(".settings-container [data-testid=model-settings]"))==true}
         try await clickPublicButton("添加连接",scope:".settings-container:not([hidden])")
-        _=try await evaluate(controller.workspace,"(()=>{const s=document.querySelector('.settings-container:not([hidden]) select[aria-label=\"API 协议\"]');if(!s)throw Error('Missing public provider selector');s.value='deepseek';s.dispatchEvent(new Event('change',{bubbles:true}));})();void 0")
-        try await fillPublicField("Base URL",origin)
+        let providerJSON=String(data:try JSONSerialization.data(withJSONObject:[provider]),encoding:.utf8)!
+        _=try await evaluate(controller.workspace,"(()=>{const s=document.querySelector('.settings-container:not([hidden]) select[aria-label=\"API 协议\"]');if(!s)throw Error('Missing public provider selector');s.value=\(providerJSON)[0];s.dispatchEvent(new Event('change',{bubbles:true}));})();void 0")
+        try await fillPublicField("Base URL",target.baseURL)
         try await clickPublicButton("输入 API Key 并获取模型",scope:".settings-container:not([hidden])")
         try await wait("native secure API key field is visible"){self.secureSheetVisible()}
         guard let sheet=NSApp.windows.first(where:{$0.isVisible && ($0.contentView.map{self.descendants($0).contains{$0 is NSSecureTextField}} ?? false)}),let content=sheet.contentView,let field=descendants(content).compactMap({$0 as? NSSecureTextField}).first,let confirm=descendants(content).compactMap({$0 as? NSButton}).first(where:{$0.title=="获取模型列表"}) else{throw HostError.unavailable("Native secure model discovery sheet is missing")}
@@ -83,7 +95,7 @@ extension IntegrationVerifier {
         let modelRaw=try await evaluate(controller.workspace,"JSON.stringify(Array.from(document.querySelectorAll('.settings-container:not([hidden]) .model-catalog-options [role=option]')).map(e=>({id:e.querySelector('small')?.textContent?.trim(),inputModalities:(e.dataset.inputModalities||'').split(',').filter(Boolean),outputModalities:(e.dataset.outputModalities||'').split(',').filter(Boolean)})))") as? String ?? "[]"
         let discovered=try JSONSerialization.jsonObject(with:Data(modelRaw.utf8)) as? [[String:Any]] ?? []
         guard !discovered.isEmpty else{record("official model catalog returned selectable models",false,"No selectable model was returned; no text-generation request was sent");throw HostError.unavailable("The official model catalog returned no selectable models; no text-generation request was sent")}
-        let textModel=discovered.first{entry in
+        let textModel=target.model.flatMap{id in discovered.first{$0["id"] as? String==id}} ?? discovered.first{entry in
             guard let input=entry["inputModalities"] as? [String],let output=entry["outputModalities"] as? [String] else{return false}
             return input.contains("text") && output.contains("text")
         }
@@ -94,7 +106,7 @@ extension IntegrationVerifier {
         try await clickPublicButton("保存模型配置",scope:".settings-container:not([hidden])")
         let modelState=try await bridge("models.list") as? [String:Any] ?? [:]
         let connections=modelState["connections"] as? [[String:Any]] ?? [],states=modelState["credentialStates"] as? [String:String] ?? [:]
-        guard let config=connections.first(where:{$0["provider"] as? String=="deepseek" && $0["model"] as? String==modelID}),let connectionID=config["id"] as? String,config["credentialOrigin"] as? String==origin,states[connectionID]=="set",try await sessionCredentialStore.has(connectionID:connectionID,origin:origin) else{throw HostError.unavailable("Session-only model configuration was not confirmed")}
+        guard let config=connections.first(where:{$0["provider"] as? String==provider && $0["model"] as? String==modelID}),let connectionID=config["id"] as? String,config["credentialOrigin"] as? String==origin,states[connectionID]=="set",try await sessionCredentialStore.has(connectionID:connectionID,origin:origin) else{throw HostError.unavailable("Session-only model configuration was not confirmed")}
         let configBytes=try Data(contentsOf:privateRoot.appendingPathComponent("models.json")),configText=String(decoding:configBytes,as:UTF8.self)
         guard !configText.contains(secret) else{throw HostError.denied("Synthetic live credential unexpectedly appeared in public model configuration")}
         record("native model configuration contains no API key",true,"only public provider, endpoint, model ID, and display name are persisted in the temporary test root")
@@ -111,8 +123,8 @@ extension IntegrationVerifier {
         let chat=try await sendVisibleChatAndWait()
         record("one synthetic text request reaches the official model through native and worker boundaries",chat["status"] as? String=="succeeded","one bounded synthetic prompt; response content not retained in test evidence")
         let requests=try await actualHTTPRequests(),paths=requests.compactMap{$0["path"] as? String}
-        let discoveryCount=paths.filter{$0=="/models" || $0=="/v1/models"}.count
-        let chatCount=paths.filter{$0=="/chat/completions" || $0=="/v1/chat/completions"}.count
+        let discoveryCount=paths.filter{$0.hasSuffix("/models")}.count
+        let chatCount=paths.filter{$0.hasSuffix("/chat/completions")}.count
         let bounded=requests.count==2 && discoveryCount==1 && chatCount==1 && requests.compactMap{$0["count"] as? Int}==[1,2]
         record("actual official HTTP ledger is exactly two sequential requests",bounded,"one model discovery and one short text completion; redirect mode is error")
         guard chat["status"] as? String=="succeeded",bounded else{throw HostError.unavailable("Bounded native model smoke did not finish within its two-request budget")}
@@ -120,6 +132,6 @@ extension IntegrationVerifier {
         let credentialCleared=try !(await sessionCredentialStore.has(connectionID:connectionID,origin:origin))
         record("native session credential cleared after bounded smoke",credentialCleared,"memory store was emptied on success; error and cancellation paths clear it with defer")
         guard credentialCleared else{throw HostError.denied("Native test credential cleanup did not complete")}
-        return ["status":"passed","http":requests,"maximum":2,"credentialStore":"in-memory native test session","keychainPersistence":"not used","credentialCleanup":"cleared","scope":"real secure AppKit field -> native session store -> bundled worker -> one /models and one synthetic /chat/completions; no renderer credential injection, images, search, or user data"]
+        return ["status":"passed","http":requests,"maximum":2,"provider":provider,"model":modelID,"credentialStore":"in-memory native test session","keychainPersistence":"not used","credentialCleanup":"cleared","scope":"real secure AppKit field -> native session store -> bundled worker -> one /models and one synthetic /chat/completions; no renderer credential injection, images, search, or user data"]
     }
 }

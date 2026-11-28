@@ -6,8 +6,9 @@ import {parseHTML} from 'linkedom';
 const source=readFileSync('apps/macos/Tests/MavisoIntegrationTest/main.swift','utf8');
 test('native address entry targets the visible browser, not a retained hidden tab',()=>{
  const method=source.slice(source.indexOf('func address('),source.indexOf('func snapshot('));
- const match=method.match(/clickElement\("((?:\\.|[^"\\])*)"\)/);
- assert.ok(match,'address helper should click its real UI input');
+ const match=method.match(/let target="((?:\\.|[^"\\])*)"/);
+ assert.ok(match,'address helper should declare its real UI input');
+ assert.match(method,/if nativeOnly\{try await clickNativeOnlyElement\(target\)\}else\{try await clickElement\(target\)\}/);
  const expression=JSON.parse(`"${match[1]}"`);
  const {document}=parseHTML('<html><body><div class="right-panel" hidden><input aria-label="网页地址" id="old"></div><div class="right-panel"><input aria-label="网页地址" id="active"></div></body></html>');
  assert.equal(Function('document',`return (${expression})`)(document).id,'active');

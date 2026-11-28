@@ -17,7 +17,8 @@ export interface ImportIssue { code:string; severity:'info'|'review'|'error'; me
 export interface DocumentSnapshot { id:string; version:number; title:string; subtitle?:string; generationDraft?:GenerationBrief; sections:Section[]; sources:SourceRef[]; media:MediaAsset[]; originals:OriginalFile[]; issues:ImportIssue[] }
 export interface ImportResult { snapshot:DocumentSnapshot; issues:ImportIssue[]; provenance:{inputSha256:string;originalPath:string;detectedFormat:string;converterVersion?:string;parserVersion:string;sourcePreview?:string}; coverage:Record<string,number> }
 export type OutputFormat='pptx'|'docx'|'pdf'|'html'|'md';
-export interface GenerationBrief { format:OutputFormat; audience:string; takeaway:string; targetPages:number; durationMinutes?:number; requiredBlockIds:string[]; mustKeep:string; exclude:string; visualDescription:string; accentColor?:string; contentBalance:'text'|'balanced'|'images'; referenceImageIds:string[]; aspectRatio:'16:9'|'4:3'; fontPreference?:string; notes?:string; pageSize:'A4'|'Letter' }
+export type GenerationTone='professional'|'conversational'|'academic'|'inspirational';
+export interface GenerationBrief { format:OutputFormat; audience:string; takeaway:string; targetPages:number; durationMinutes?:number; tone?:GenerationTone; requiredBlockIds:string[]; mustKeep:string; exclude:string; visualDescription:string; accentColor?:string; contentBalance:'text'|'balanced'|'images'; referenceImageIds:string[]; aspectRatio:'16:9'|'4:3'; fontPreference?:string; notes?:string; pageSize:'A4'|'Letter' }
 export interface PlanPage { id:string; title:string; body:string[]; blockIds:string[]; sourceIds:string[]; mediaIds:string[]; layout:'title'|'text'|'image'|'table'|'summary'; review?:string }
 export interface GenerationPlan { title:string; pages:PlanPage[]; visualDesign?:{backgroundColor:string;textColor:string;accentColor:string;rationale:string} }
 export interface GenerationRequest { id:string; snapshot:DocumentSnapshot; brief:GenerationBrief; connectionId:string; plan?:GenerationPlan }
@@ -39,10 +40,11 @@ export function isGenerationDraft(value:unknown):value is GenerationBrief {
   const optional=['accentColor','fontPreference','notes'];
   const shortText=(v:unknown)=>typeof v==='string'&&v.length<=10000;
   const ids=(v:unknown,limit:number)=>Array.isArray(v)&&v.length<=limit&&v.every(id=>typeof id==='string'&&id.length<=512);
-  const allowed=new Set([...text,...optional,'format','targetPages','durationMinutes','requiredBlockIds','referenceImageIds','contentBalance','aspectRatio','pageSize']);
+  const allowed=new Set([...text,...optional,'format','targetPages','durationMinutes','tone','requiredBlockIds','referenceImageIds','contentBalance','aspectRatio','pageSize']);
   return Object.keys(draft).every(key=>allowed.has(key))
     &&text.every(key=>shortText(draft[key]))
     &&optional.every(key=>draft[key]===undefined||shortText(draft[key]))
+    &&(draft.tone===undefined||['professional','conversational','academic','inspirational'].includes(String(draft.tone)))
     &&['pptx','docx','pdf','html','md'].includes(String(draft.format))
     &&Number.isSafeInteger(draft.targetPages)
     &&(draft.durationMinutes===undefined||Number.isSafeInteger(draft.durationMinutes))
@@ -74,6 +76,7 @@ export function validateBrief(brief:GenerationBrief,doc:DocumentSnapshot):void {
   assertDocument(doc);
   if(!brief.takeaway?.trim())throw new Error('Takeaway is required');
   if(!Number.isInteger(brief.targetPages)||brief.targetPages<1||brief.targetPages>40)throw new Error('Target pages must be between 1 and 40');
+  if(brief.tone!==undefined&&!['professional','conversational','academic','inspirational'].includes(brief.tone))throw new Error('Unsupported generation tone');
   if(brief.accentColor&&!/^#[0-9a-f]{6}$/i.test(brief.accentColor))throw new Error('Accent color must be a six-digit hex value');
   if(brief.durationMinutes!==undefined&&(!Number.isFinite(brief.durationMinutes)||brief.durationMinutes<=0||brief.durationMinutes>240))throw new Error('Duration must be 1–240 minutes');
   if(!['pptx','docx','pdf','html','md'].includes(brief.format))throw new Error('Unsupported output format');

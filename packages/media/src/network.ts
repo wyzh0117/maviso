@@ -14,6 +14,7 @@ export interface PublicAddress{address:string;family:4|6}
 /** Dependency seams are for tests/internal callers only, never URL/bridge input. */
 export interface NetworkDependencies{
  resolve?:(hostname:string)=>Promise<PublicAddress[]>;
+ secureResolve?:(hostname:string)=>Promise<PublicAddress[]>;
  request?:(secure:boolean,options:RequestOptions,callback:(response:IncomingMessage)=>void)=>ClientRequest;
  connect?:(options:{host:string;port:number;family:4|6})=>Socket;
 }
@@ -41,11 +42,43 @@ function checkedURL(value:URL|string):URL{
  url.hostname=isIP(host)===6?'['+host+']':host;url.hash='';return url;
 }
 async function timeout<T>(promise:Promise<T>,ms:number,signal?:AbortSignal):Promise<T>{let timer:ReturnType<typeof setTimeout>|undefined,abort:(()=>void)|undefined;try{return await Promise.race([promise,new Promise<T>((_,reject)=>{timer=setTimeout(()=>reject(failure('timeout','Media destination resolution timed out.')),ms);abort=()=>reject(cancelled());signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();})]);}finally{if(timer)clearTimeout(timer);if(abort)signal?.removeEventListener('abort',abort);}}
+function fakeAddress(address:string):boolean{const[a,b]=address.split('.').map(Number);return a===198&&b>=18&&b<=19;}
+function dnsName(value:unknown):string|undefined{
+ if(typeof value!=='string'||!value||value.length>253||/[\u0000-\u0020]/.test(value))return undefined;
+ const name=value.toLowerCase().replace(/\.$/,'');return name&&!name.includes('..')?name:undefined;
+}
+export function publicDNSAnswers(value:unknown,hostname:string,type:'A'|'AAAA'):PublicAddress[]{
+ if(!value||typeof value!=='object'||(value as any).Status!==0||!Array.isArray((value as any).Answer))return[];
+ const origin=dnsName(hostname);if(!origin)return[];
+ const rows=(value as any).Answer.filter((row:any)=>row&&typeof row==='object')as Record<string,unknown>[];
+ const names=new Set([origin]);
+ for(let pass=0;pass<rows.length&&names.size<=64;pass++){
+  let changed=false;
+  for(const row of rows){const name=dnsName(row.name),target=dnsName(row.data);if(row.type===5&&name&&target&&names.has(name)&&!names.has(target)){names.add(target);changed=true;}}
+  if(!changed)break;
+ }
+ return rows.flatMap(row=>{
+  const name=dnsName(row.name),address=typeof row.data==='string'?row.data:'';
+  return row.type===(type==='A'?1:28)&&name&&names.has(name)&&isIP(address)===(type==='A'?4:6)?[{address,family:type==='A'?4 as const:6 as const}]:[];
+ });
+}
+async function publicDNS(hostname:string,signal?:AbortSignal):Promise<PublicAddress[]>{
+ const query=async(type:'A'|'AAAA')=>new Promise<PublicAddress[]>((yes,no)=>{
+  checkAbort(signal);const abort=()=>req.destroy(cancelled()),cleanup=()=>signal?.removeEventListener('abort',abort);const req=https.request({hostname:'1.1.1.1',port:443,path:'/dns-query?name='+encodeURIComponent(hostname)+'&type='+type,method:'GET',servername:'cloudflare-dns.com',agent:false,rejectUnauthorized:true,headers:{Accept:'application/dns-json',Host:'cloudflare-dns.com'}},res=>{
+   if(res.statusCode!==200){cleanup();res.resume();no(failure('network','Public DNS resolution failed.'));return;}
+   let size=0;const chunks:Buffer[]=[];res.on('data',chunk=>{size+=chunk.length;if(size>65536){req.destroy(failure('network','Public DNS response exceeded its limit.'));return;}chunks.push(chunk);});res.once('error',error=>{cleanup();no(error)});res.once('end',()=>{cleanup();try{const payload=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(payload.Status!==0||!Array.isArray(payload.Answer))yes([]);else yes(publicDNSAnswers(payload,hostname,type));}catch{no(failure('network','Public DNS returned an invalid response.'));}});
+  });req.once('error',error=>{cleanup();no(error)});req.setTimeout(10000,()=>req.destroy(failure('timeout','Public DNS resolution timed out.')));signal?.addEventListener('abort',abort,{once:true});req.end();
+ });
+ const ipv4=await query('A');return ipv4.length?ipv4:query('AAAA');
+}
 async function resolvePublic(url:URL,deps:NetworkDependencies,signal?:AbortSignal):Promise<PublicAddress>{
  checkAbort(signal);const hostname=url.hostname.replace(/^\[|\]$/g,'');let addresses:PublicAddress[];
  if(isIP(hostname))addresses=[{address:hostname,family:isIP(hostname)as 4|6}];
  else addresses=await timeout(deps.resolve?deps.resolve(hostname):lookup(hostname,{all:true,verbatim:true}).then(rows=>rows.map(row=>({address:row.address,family:row.family as 4|6}))),10000,signal);
- checkAbort(signal);if(!Array.isArray(addresses)||!addresses.length||addresses.length>64||addresses.some(a=>!a||!isPublicAddress(a.address)||isIP(a.address)!==a.family))throw denied();
+ checkAbort(signal);
+ // TUN proxies use this benchmarking range for synthetic DNS answers; verify the real public answer over pinned HTTPS.
+ if(addresses.length&&addresses.every(a=>isIP(a.address)===4&&fakeAddress(a.address)))addresses=await timeout(deps.secureResolve?deps.secureResolve(hostname):publicDNS(hostname,signal),10000,signal);
+ if(!Array.isArray(addresses)||!addresses.length||addresses.length>64||addresses.some(a=>!a||!isPublicAddress(a.address)||isIP(a.address)!==a.family))throw denied();
  // No second name lookup occurs: the checked address itself becomes connect host.
  return addresses[0];
 }
@@ -68,6 +101,7 @@ export async function safeResourceFetch(value:URL,init:{signal?:AbortSignal;head
  return await new Promise<Response>((yes,no)=>{
   let upstream:IncomingMessage|undefined,body:Transform|undefined,ended=false,bodyCancelled=false;const req=request(deps,url.protocol==='https:',requestOptions(url,address,'GET',headers),res=>{
    upstream=res;const code=res.statusCode??502;
+   if(code<200||code>599){const error=failure('invalid_response','Media server returned an unsupported HTTP status.');res.destroy();req.destroy();finish(error);return;}
    if(code>=300&&code<400){const error=failure('redirect_refused','Media redirects are not followed by the direct resource transport.');res.destroy();req.destroy();finish(error);return;}
    const declared=Number(res.headers['content-length']);if(Number.isFinite(declared)&&declared>max){const error=failure('response_too_large','Media response exceeds the supported size.');res.destroy();req.destroy();finish(error);return;}
    let size=0;body=new Transform({transform(chunk,_encoding,callback){size+=chunk.length;if(size>max)callback(failure('response_too_large','Media response exceeds the supported size.'));else callback(null,chunk);}});
@@ -101,9 +135,12 @@ export async function createMediaProxy(options:{signal?:AbortSignal;dependencies
   let url:URL,address:PublicAddress;try{url=checkedURL(incoming.url??'');address=await resolvePublic(url,deps,options.signal);if(closed||incoming.destroyed)throw cancelled();}catch{outgoing.writeHead(403,{'Connection':'close'}).end('Destination refused.');incoming.resume();return;}
   const headers=forwardedHeaders(incoming.headers);if(Number(headers['content-length']??0)>2*1024*1024){outgoing.writeHead(413,{'Connection':'close'}).end();incoming.resume();return;}
   const upstream=request(deps,url.protocol==='https:',requestOptions(url,address,incoming.method!,headers),response=>{
-   const safeHeaders={...response.headers};delete safeHeaders['proxy-authenticate'];delete safeHeaders['proxy-authorization'];delete safeHeaders['set-cookie'];safeHeaders.connection='close';outgoing.writeHead(response.statusCode??502,safeHeaders);
+   const status=response.statusCode??502;
+   if(status<200||status>599){response.resume();outgoing.writeHead(502,{'Connection':'close'}).end('Media upstream returned an unsupported HTTP status.');upstream.destroy();return;}
+   const safeHeaders={...response.headers};delete safeHeaders['proxy-authenticate'];delete safeHeaders['proxy-authorization'];delete safeHeaders['set-cookie'];safeHeaders.connection='close';outgoing.writeHead(status,safeHeaders);
    response.on('data',chunk=>{if(!consume(chunk.length))response.destroy();});response.once('error',()=>outgoing.destroy());response.pipe(outgoing);
   });
+  upstream.once('upgrade',(_response,socket)=>{socket.destroy();if(!outgoing.headersSent)outgoing.writeHead(502,{'Connection':'close'}).end('Media upgrade responses are not supported.');});
   upstream.once('socket',track);upstream.setTimeout(20000,()=>upstream.destroy());const deadline=setTimeout(()=>upstream.destroy(),MAX_TUNNEL_MS);deadline.unref();upstream.once('close',()=>clearTimeout(deadline));
   upstream.once('error',()=>{if(!outgoing.headersSent)outgoing.writeHead(502,{'Connection':'close'}).end('Media upstream unavailable.');else outgoing.destroy();});
   incoming.once('aborted',()=>upstream.destroy());outgoing.once('close',()=>upstream.destroy());let bodyBytes=0;

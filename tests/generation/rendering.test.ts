@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,writeFile,mkdir,rm,readdir,symlink,realpath} from 'node:fs/promises';
+import {mkdtemp,readFile,writeFile,mkdir,rm,readdir,symlink,realpath,copyFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {existsSync} from 'node:fs';
@@ -10,10 +10,90 @@ import AdmZip from 'adm-zip';
 import {GenerationError,renderGeneration as renderGenerationProduct,validatePlan} from '../../packages/generation/src/index.ts';
 import {renderGenerationForTests as renderGeneration,testRendererDelegateCommand} from '../fixtures/generation/rendering.ts';
 import {inspectPPTX,designFor} from '../../packages/generation/src/renderers.ts';
-import {materialize} from '../../packages/generation/src/content.ts';
+import {materialize,blockMediaIds} from '../../packages/generation/src/content.ts';
 import {sampleRequest,samplePlan} from '../fixtures/generation/sample.ts';
 const hash=(v:Buffer)=>createHash('sha256').update(v).digest('hex');
 async function root(t:any){const dir=await realpath(await mkdtemp(path.join(tmpdir(),'maviso-generation-')));t.after(()=>rm(dir,{recursive:true,force:true}));return dir;}
+
+test('encoded inline media references retain the adopted asset through validation and rendering',async t=>{
+ const dir=await root(t);await mkdir(path.join(dir,'assets'));await copyFile(path.resolve('tests/fixtures/generation/poster.png'),path.join(dir,'assets/clip one.png'));
+ const request=sampleRequest('html');request.snapshot.media=[{id:'chosen',kind:'image',title:'Encoded inline image',relativePath:'assets/clip one.png',state:'verified'}];request.snapshot.sections[0].blocks.push({id:'block-image',kind:'image',html:'<img src="assets/clip%20one.png?download=1#preview">'});
+ const plan=samplePlan();plan.pages[0].blockIds.push('block-image');plan.pages[0].mediaIds=['chosen'];const validated=validatePlan(plan,request);const pages=materialize(request,validated);assert.ok(pages[0].elements.some(element=>element.kind==='media'&&element.mediaId==='chosen'));
+ const result=await renderGeneration(request,validated,{documentRoot:dir,outputDir:'encoded-inline'});assert.ok(result.outputs.some(output=>output.kind==='asset'));assert.equal(result.previewPaths.length,2);
+ const asset=result.outputs.find(output=>output.kind==='asset')!,assetPath=asset.relativePath.slice(asset.relativePath.indexOf('assets/'));
+ for(const kind of ['arranged-html','arranged-md'] as const){const arranged=await readFile(path.join(dir,result.outputs.find(output=>output.kind===kind)!.relativePath),'utf8');assert.ok(arranged.includes(assetPath),kind+' must reference the published asset');assert.ok(!arranged.includes('clip one.png')&&!arranged.includes('clip%20one.png'),kind+' must not retain the source path');}
+});
+
+test('inline media matching keeps images distinct from video poster paths',()=>{
+ const request=sampleRequest('html');
+ request.snapshot.media=[
+  {id:'movie',kind:'video',title:'Movie',relativePath:'assets/movie.mp4',posterPath:'assets/cover one.png',state:'verified'},
+  {id:'cover',kind:'image',title:'Cover',relativePath:'assets/cover one.png',state:'verified'}
+ ];
+ const coverBlock={id:'block-cover',kind:'image' as const,html:'<img src="assets/cover%20one.png?download=1">'};
+ const movieBlock={id:'block-movie',kind:'video' as const,html:'<video src="assets/movie.mp4" poster="assets/cover%20one.png?download=1"></video>'};
+ request.snapshot.sections[0].blocks=[coverBlock,movieBlock];request.brief.requiredBlockIds=['block-cover','block-movie'];request.brief.targetPages=1;
+ assert.deepEqual(blockMediaIds(coverBlock,request.snapshot.media),['cover']);
+ assert.deepEqual(blockMediaIds(movieBlock,request.snapshot.media),['movie','cover']);
+ const plan=samplePlan();plan.pages=[{id:'page-media',title:'媒体',body:[],blockIds:['block-cover','block-movie'],sourceIds:[],mediaIds:[],layout:'image'}];
+ const validated=validatePlan(plan,request),pages=materialize(request,validated);
+ assert.deepEqual(pages[0].elements.filter(element=>element.kind==='media').map(element=>element.kind==='media'?element.mediaId:''),['cover','movie']);
+});
+
+test('source-only video and audio resolve through their parent players',()=>{
+ const request=sampleRequest('html');request.snapshot.media=[
+  {id:'movie',kind:'video',title:'Movie',relativePath:'assets/movie.mp4',state:'verified'},
+  {id:'sound',kind:'audio',title:'Sound',relativePath:'assets/sound.mp3',state:'verified'}
+ ];
+ request.snapshot.sections[0].blocks=[
+  {id:'video-block',kind:'video',html:'<video><source src="assets/movie.mp4"></video>'},
+  {id:'audio-block',kind:'audio',html:'<audio><source src="assets/sound.mp3"></audio>'}
+ ];
+ request.brief.requiredBlockIds=['video-block','audio-block'];request.brief.targetPages=1;
+ assert.deepEqual(blockMediaIds(request.snapshot.sections[0].blocks[0],request.snapshot.media),['movie']);
+ assert.deepEqual(blockMediaIds(request.snapshot.sections[0].blocks[1],request.snapshot.media),['sound']);
+ const plan=samplePlan();plan.pages=[{id:'page-media',title:'媒体',body:[],blockIds:['video-block','audio-block'],sourceIds:[],mediaIds:[],layout:'image'}];
+ const pages=materialize(request,validatePlan(plan,request));
+ assert.deepEqual(pages[0].elements.filter(element=>element.kind==='media').map(element=>element.kind==='media'?element.mediaId:''),['movie','sound']);
+});
+
+test('wrong-kind explicit IDs and block media fallbacks fail closed',()=>{
+ const request=sampleRequest('html');request.snapshot.media=[{id:'movie',kind:'video',title:'Movie',relativePath:'assets/movie.mp4',state:'verified'}];
+ const explicit={id:'explicit',kind:'image' as const,html:'<img data-media-id="movie" src="assets/movie.mp4">'};
+ const fallback={id:'fallback',kind:'image' as const,html:'<img src="assets/movie.mp4">',mediaId:'movie'};
+ for(const block of [explicit,fallback]){
+  request.snapshot.sections[0].blocks=[block];request.brief.requiredBlockIds=[block.id];request.brief.targetPages=1;
+  const plan=samplePlan();plan.pages=[{id:'page-media',title:'媒体',body:[],blockIds:[block.id],sourceIds:[],mediaIds:[],layout:'image'}];
+  assert.throws(()=>materialize(request,validatePlan(plan,request)),error=>error instanceof GenerationError&&error.code==='missing_media');
+ }
+});
+
+test('poster-only images are staged and nested alternate sources cannot survive in arranged output',async t=>{
+ const dir=await root(t);await mkdir(path.join(dir,'assets'));
+ await copyFile(path.resolve('tests/fixtures/generation/poster.png'),path.join(dir,'assets/poster.png'));
+ const video=await readFile(path.resolve('tests/fixtures/generation/synthetic.mp4'));await writeFile(path.join(dir,'assets/clip.mp4'),video);
+ const request=sampleRequest('html');request.snapshot.media=[
+  {id:'movie',kind:'video',title:'Movie',relativePath:'assets/clip.mp4',state:'verified',verification:{checkedAt:'2026-10-27T00:00:00Z',toolVersions:{ffprobe:'8.1.3'},decoded:true,sha256:hash(video),actualTracks:['video'],reasons:[]}},
+  {id:'poster',kind:'image',title:'Poster',relativePath:'assets/poster.png',state:'unverified'}
+ ];
+ request.snapshot.sections[0].blocks=[{id:'movie-block',kind:'video',html:'<video poster="assets/poster.png"><source src="assets/clip.mp4"><source src="assets/alternate.mp4"></video>'}];
+ request.brief.requiredBlockIds=['movie-block'];request.brief.targetPages=1;
+ const plan=samplePlan();plan.pages=[{id:'page-media',title:'媒体',body:[],blockIds:['movie-block'],sourceIds:[],mediaIds:[],layout:'image'}];
+ const result=await renderGeneration(request,validatePlan(plan,request),{documentRoot:dir,outputDir:'poster-source'});
+ assert.equal(result.outputs.filter(output=>output.kind==='asset').length,2);
+ const arranged=await readFile(path.join(dir,result.outputs.find(output=>output.kind==='arranged-html')!.relativePath),'utf8');
+ assert.match(arranged,/<video[^>]*src="assets\/[a-f0-9]+\.mp4"/);assert.match(arranged,/<video[^>]*poster="assets\/[a-f0-9]+\.png"/);
+ assert.doesNotMatch(arranged,/<source/);assert.ok(!arranged.includes('assets/clip.mp4')&&!arranged.includes('assets/alternate.mp4')&&!arranged.includes('assets/poster.png'));
+});
+
+test('unverified local AV never retains its unstaged source path in arranged output',async t=>{
+ const dir=await root(t);const request=sampleRequest('html');request.snapshot.media=[{id:'movie',kind:'video',title:'Unverified local movie',relativePath:'assets/private.mp4',state:'unverified'}];
+ request.snapshot.sections[0].blocks=[{id:'movie-block',kind:'video',html:'<video src="assets/private.mp4"></video>'}];request.brief.requiredBlockIds=['movie-block'];request.brief.targetPages=1;
+ const plan=samplePlan();plan.pages=[{id:'page-media',title:'媒体',body:[],blockIds:['movie-block'],sourceIds:[],mediaIds:[],layout:'image'}];
+ const result=await renderGeneration(request,validatePlan(plan,request),{documentRoot:dir,outputDir:'unverified-local'});
+ const arranged=await readFile(path.join(dir,result.outputs.find(output=>output.kind==='arranged-html')!.relativePath),'utf8');
+ assert.ok(!arranged.includes('assets/private.mp4'));assert.match(arranged,/link only, not embedded/);assert.ok(!result.outputs.some(output=>output.kind==='asset'));
+});
 
 test('PPTX uses real editable text/table, exact blocks and actual renderer previews with an inspected matching style guide',async t=>{
  const dir=await root(t);const stages:string[]=[];const result=await renderGeneration(sampleRequest(),samplePlan(),{documentRoot:dir,outputDir:path.join(dir,'exports/result'),onProgress:s=>stages.push(s)});

@@ -1,10 +1,10 @@
-export {serializeHTML,parseHTML,serializeMarkdown,parseMarkdown,sanitizeContentHTML} from './standard.ts';
+export {serializeHTML,parseHTML,serializeMarkdown,parseMarkdown,sanitizeContentHTML,documentAssetPaths,localAssetPath} from './standard.ts';
 export {serializePlainText,TextLossConfirmationRequiredError} from './plain-text.ts';
 import {imageFormat} from './image.ts';
 import {readFile,writeFile,mkdir,mkdtemp,rm,stat,lstat,realpath} from 'node:fs/promises';import path from 'node:path';import {createHash} from 'node:crypto';import {DOMParser} from 'linkedom';
 import AdmZip from 'adm-zip';import {parseXML,children,attribute} from './xml.ts';
 import {newDocument,assertDocument} from '../../contracts/src/index.ts';import type {ImportResult,DocumentSnapshot,ImportIssue} from '../../contracts/src/index.ts';
-import {parseHTML,parseMarkdown,sanitizeContentHTML,escapeHTML as e,id,safeRelative} from './standard.ts';import {extractDOCX} from './ooxml.ts';import type {ExtractedAsset} from './ooxml.ts';import {inspectCFB} from './cfb.ts';import {convertDOC,extractPDFText,checkCancelled} from './convert.ts';
+import {parseHTML,parseMarkdown,sanitizeContentHTML,escapeHTML as e,id,safeRelative,localAssetPath} from './standard.ts';import {extractDOCX} from './ooxml.ts';import type {ExtractedAsset} from './ooxml.ts';import {inspectCFB} from './cfb.ts';import {convertDOC,extractPDFText,checkCancelled} from './convert.ts';
 const sha=(data:Buffer)=>createHash('sha256').update(data).digest('hex');const PARSER_VERSION='maviso-document/0.1.0';
 const MAX_INPUT=64_000_000;
 const EDITABLE_IMPORTS='DOC、DOCX、HTML、Markdown、TXT 和 PDF 文字层';
@@ -86,7 +86,7 @@ async function localHTMLReferences(snapshot:DocumentSnapshot,input:string,assets
   const document=new DOMParser().parseFromString('<html><body>'+block.html+'</body></html>','text/html');
   for(const anchor of document.querySelectorAll('a[href]')){
    const href=anchor.getAttribute('href')??'';
-   if(!href||/^(?:[a-z][a-z0-9+.-]*:|#|\?|\/\/)/i.test(href)||declared.has(href.split(/[?#]/)[0]))continue;
+   if(!href||/^(?:[a-z][a-z0-9+.-]*:|#|\?|\/\/)/i.test(href)||declared.has(localAssetPath(href)??href.split(/[?#]/)[0]))continue;
    const sourceLocator='link:'+href,existing=issues.find(issue=>issue.code==='local_link_not_copied'&&issue.sourceLocator===sourceLocator);
    if(existing){existing.blockId=block.id;continue;}
    issues.push({code:'local_link_not_copied',severity:'review',blockId:block.id,sourceLocator,originalPath,message:`本地链接“${href}”的附加文件未复制；它不能随整理稿迁移。请从原位置打开，或另行导入所需附件。`});
@@ -101,13 +101,12 @@ async function localHTMLReferences(snapshot:DocumentSnapshot,input:string,assets
  let copiedBytes=0;
  const replacements=new Map<string,string>(),copies=new Map<string,{relativePath:string;hash:string;data:Buffer}>(),missing=new Set<string>();
  const copy=async(relative:string,folder:'assets'|'sources',limit:number)=>{
-  checkCancelled(signal);if(!safeRelative(relative))throw new Error('unsafe local reference');const previous=copies.get(relative);if(previous)return previous;
-  const rawPath=relative.split(/[?#]/)[0],suffix=relative.slice(rawPath.length);let decoded:string;try{decoded=decodeURIComponent(rawPath);}catch{throw new Error('invalid resource path encoding');}
-  const src=await realpath(path.join(base,decoded));if(src!==base&&!src.startsWith(base+path.sep))throw new Error('resource leaves input folder');
+  checkCancelled(signal);if(!safeRelative(relative))throw new Error('unsafe local reference');const normalized=localAssetPath(relative);if(!normalized)throw new Error('invalid local reference');const previous=copies.get(normalized);if(previous)return previous;
+  const src=await realpath(path.join(base,normalized));if(src!==base&&!src.startsWith(base+path.sep))throw new Error('resource leaves input folder');
   const st=await stat(src);if(!st.isFile()||st.size>limit)throw new Error('resource exceeds size limit');
   const data=await readFile(src);if(data.length>limit||(copiedBytes+=data.length)>256_000_000)throw new Error('resource bytes exceed import limit');checkCancelled(signal);
-  const hash=sha(data),extension=path.extname(decoded).toLowerCase(),ext=/^\.[a-z0-9]{1,12}$/.test(extension)?extension:'.bin';
-  const relativePath=`${folder}/${hash}${ext}`;const result={relativePath,hash,data};copies.set(relative,result);replacements.set(relative,relativePath+suffix);
+  const hash=sha(data),extension=path.extname(normalized).toLowerCase(),ext=/^\.[a-z0-9]{1,12}$/.test(extension)?extension:'.bin';
+  const relativePath=`${folder}/${hash}${ext}`;const result={relativePath,hash,data};copies.set(normalized,result);replacements.set(normalized,relativePath);
   assets.push({relativePath,data});return result;
  };
  // Originals are stronger than ordinary optional links: a missing/tampered original must not
@@ -119,14 +118,14 @@ async function localHTMLReferences(snapshot:DocumentSnapshot,input:string,assets
  for(const media of snapshot.media){
   for(const field of ['relativePath','posterPath'] as const){const relative=media[field];if(!relative)continue;
    try{const copied=await copy(relative,'assets',32_000_000);const ext=path.extname(copied.relativePath);if((media.kind==='image'||field==='posterPath')&&!imageFormat(copied.data))throw new Error('resource is not a supported image signature');if(!['.png','.jpg','.jpeg','.gif','.webp','.bmp','.mp4','.mov','.m4v','.webm','.mkv','.mp3','.m4a','.wav','.ogg','.opus'].includes(ext))throw new Error('resource type is not supported for inline display');media[field]=copied.relativePath;if(media.state!=='failed'&&media.state!=='cancelled')media.state='unverified';}
-   catch(error){checkCancelled(signal);issues.push({code:'missing_local_media',severity:'review',message:`本地资源未复制：${relative}（${error instanceof Error?error.message:String(error)}）`,originalPath});missing.add(relative);delete media[field];if(media.state!=='failed'&&media.state!=='cancelled')media.state='unverified';}
+   catch(error){checkCancelled(signal);issues.push({code:'missing_local_media',severity:'review',message:`本地资源未复制：${relative}（${error instanceof Error?error.message:String(error)}）`,originalPath});missing.add(localAssetPath(relative)??relative);delete media[field];if(media.state!=='failed'&&media.state!=='cancelled')media.state='unverified';}
   }
  }
- for(const source of snapshot.sources){const relative=source.relativePath;if(!relative)continue;try{const copied=await copy(relative,'sources',128_000_000);source.relativePath=copied.relativePath;}catch(error){checkCancelled(signal);issues.push({code:'missing_local_source',severity:'review',message:`本地来源文件未复制：${relative}（${error instanceof Error?error.message:String(error)}）`,originalPath});missing.add(relative);delete source.relativePath;}}
- for(const issue of issues)if(issue.originalPath&&replacements.has(issue.originalPath))issue.originalPath=replacements.get(issue.originalPath)!;
+ for(const source of snapshot.sources){const relative=source.relativePath;if(!relative)continue;try{const copied=await copy(relative,'sources',128_000_000);source.relativePath=copied.relativePath;}catch(error){checkCancelled(signal);issues.push({code:'missing_local_source',severity:'review',message:`本地来源文件未复制：${relative}（${error instanceof Error?error.message:String(error)}）`,originalPath});missing.add(localAssetPath(relative)??relative);delete source.relativePath;}}
+ for(const issue of issues)if(issue.originalPath){const normalized=localAssetPath(issue.originalPath);if(normalized&&replacements.has(normalized))issue.originalPath=replacements.get(normalized)!;}
  for(const section of snapshot.sections)for(const block of section.blocks){
   const doc=new DOMParser().parseFromString(`<html><body>${block.html}</body></html>`,'text/html');
-  for(const el of Array.from(doc.querySelectorAll('[src],[poster],[href]')) as any[])for(const attr of ['src','poster','href']){const value=el.getAttribute(attr);if(!value)continue;if(missing.has(value))el.removeAttribute(attr);else if(replacements.has(value))el.setAttribute(attr,replacements.get(value)!);}
+  for(const el of Array.from(doc.querySelectorAll('[src],[poster],[href]')) as any[])for(const attr of ['src','poster','href']){const value=el.getAttribute(attr);if(!value)continue;const normalized=localAssetPath(value);if(normalized&&missing.has(normalized))el.removeAttribute(attr);else if(normalized&&replacements.has(normalized)){const rawPath=value.split(/[?#]/)[0];el.setAttribute(attr,replacements.get(normalized)!+value.slice(rawPath.length));}}
   block.html=sanitizeContentHTML(doc.body.innerHTML);
  }
 }

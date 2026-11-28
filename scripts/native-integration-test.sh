@@ -2,14 +2,24 @@
 set -euo pipefail
 # Keep the key in this shell's unexported memory. No build tool, fixture server,
 # logger, codesigner, or preference command inherits it.
-NATIVE_SECRET="${MAVISO_DEEPSEEK_TEST_KEY:-}"
-unset MAVISO_DEEPSEEK_TEST_KEY
+NATIVE_SECRET="${MAVISO_MODEL_TEST_KEY:-${MAVISO_DEEPSEEK_TEST_KEY:-}}"
+unset MAVISO_MODEL_TEST_KEY MAVISO_DEEPSEEK_TEST_KEY
+FORMAL_LIVE="${NATIVE_FORMAL_LIVE:-0}"
+LIVE_GATES="${NATIVE_INCLUDE_LIVE_GATES:-0}"
+MODEL_PROVIDER="${MAVISO_TEST_PROVIDER:-deepseek}"
+MODEL_BASE_URL="${MAVISO_TEST_BASE_URL:-https://api.deepseek.com}"
+MODEL_ID="${MAVISO_TEST_MODEL:-}"
+[[ "$FORMAL_LIVE" == 0 || "$FORMAL_LIVE" == 1 ]] || { echo 'NATIVE_FORMAL_LIVE must be 0 or 1.' >&2;exit 64; }
+[[ "$LIVE_GATES" == 0 || "$LIVE_GATES" == 1 ]] || { echo 'NATIVE_INCLUDE_LIVE_GATES must be 0 or 1.' >&2;exit 64; }
 if [[ "$(uname -s)" != Darwin ]];then echo 'Full native integration requires macOS 26+; no native product test was run.' >&2;exit 78;fi
 if [[ "${NATIVE_LIVE_REQUIRED:-0}" == 1 && -z "$NATIVE_SECRET" ]];then echo 'Required live acceptance secret is absent; a skipped live gate cannot pass.' >&2;exit 65;fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)";cd "$ROOT"
 MODE="${1:---all}"
 [[ "$MODE" == --all || "$MODE" == --build-only || "$MODE" == --run-only ]] || { echo 'Usage: native-integration-test.sh [--build-only|--run-only]' >&2;exit 64; }
 if [[ -n "$NATIVE_SECRET" && "$MODE" != --run-only ]];then echo 'Secret-enabled acceptance requires --run-only after a separate secret-free --build-only step.' >&2;exit 64;fi
+[[ "$MODEL_PROVIDER" == deepseek || "$MODEL_PROVIDER" == openai-compatible ]] || { echo 'MAVISO_TEST_PROVIDER must be deepseek or openai-compatible.' >&2;exit 64; }
+if [[ "$FORMAL_LIVE" == 1 && -z "$NATIVE_SECRET" ]];then echo 'Formal live acceptance requires MAVISO_MODEL_TEST_KEY.' >&2;exit 65;fi
+if [[ "$LIVE_GATES" == 1 && ( "$FORMAL_LIVE" != 1 || -z "$NATIVE_SECRET" ) ]];then echo 'Supplemental live gates require formal live acceptance with MAVISO_MODEL_TEST_KEY.' >&2;exit 65;fi
 OUT="${NATIVE_INTEGRATION_ARTIFACTS:-$ROOT/artifacts/native-integration}"
 mkdir -p "$OUT" dist/native-acceptance
 OUT="$(cd "$OUT" && pwd -P)"
@@ -42,25 +52,33 @@ ORIGINAL="$(normalize_preference_bool "$(defaults read com.apple.universalaccess
 cleanup(){
  local status=$?
  stop_native_fixture_server
+ bash scripts/native-keychain-recover.sh "$BIN" "$OUT" || status=1
+ if [[ "$LIVE_GATES" == 1 ]];then
+  for gate in invalid-key generation-race;do
+   bash scripts/native-keychain-recover.sh "$BIN" "$OUT/integration-gates/$gate" || status=1
+  done
+ fi
  if [[ "$ORIGINAL" == absent ]];then defaults delete com.apple.universalaccess reduceTransparency 2>/dev/null || true;else defaults write com.apple.universalaccess reduceTransparency -bool "$ORIGINAL";fi
  if [[ -n "$NATIVE_SECRET" ]];then
-  if python3 - "$OUT/results.json" "$OUT/private-test-session" <<'PY'
+  if python3 - "$OUT/results.json" "$OUT/private-test-session" "$FORMAL_LIVE" <<'PY'
 import json,pathlib,sys
 result=json.loads(pathlib.Path(sys.argv[1]).read_text())
 gate=result.get('liveModelGate',{})
+formal=sys.argv[3]=='1'
 assert gate.get('status')=='passed'
-assert gate.get('credentialStore')=='in-memory native test session'
-assert gate.get('keychainPersistence')=='not used'
-assert gate.get('credentialCleanup')=='cleared'
+assert gate.get('credentialStore')==('unique temporary real Keychain item' if formal else 'in-memory native test session')
+assert gate.get('credentialCleanup')==('deleted and absent' if formal else 'cleared')
+if not formal:assert gate.get('keychainPersistence')=='not used'
 assert not pathlib.Path(sys.argv[2]).exists(), 'temporary public model config and session root must be removed'
+assert pathlib.Path(sys.argv[1],'keychain-recovery.txt').read_text().strip() in {'confirmed_absent','recovered_and_absent'}, 'post-run Keychain absence was not confirmed'
 PY
-  then printf 'cleared; session-memory only; temporary public config removed\n' > "$OUT/session-credential-cleanup.txt";else printf 'failed\n' > "$OUT/session-credential-cleanup.txt";status=1;fi
+  then printf 'cleared; temporary credential storage cleaned; temporary public config removed\n' > "$OUT/session-credential-cleanup.txt";else printf 'failed\n' > "$OUT/session-credential-cleanup.txt";status=1;fi
  else printf 'not_requested\n' > "$OUT/session-credential-cleanup.txt";fi
  # The only additional recipient of the env key is this explicitly secret-aware
  # literal scanner. Matching artifacts are deleted; neither key nor matching bytes print.
- if ! MAVISO_DEEPSEEK_TEST_KEY="$NATIVE_SECRET" python3 - "$OUT" "$ROOT" <<'PY'
+ if ! MAVISO_MODEL_TEST_KEY="$NATIVE_SECRET" python3 - "$OUT" "$ROOT" <<'PY'
 import json,os,pathlib,sys,zipfile
-secret=os.environ.get('MAVISO_DEEPSEEK_TEST_KEY','').encode()
+secret=os.environ.get('MAVISO_MODEL_TEST_KEY','').encode()
 out=pathlib.Path(sys.argv[1]);root=pathlib.Path(sys.argv[2]);leaked=False;scan_failed=False
 scopes=[out]+[root/name for name in ['apps','packages','workers','scripts','tests','docs','runtime','dist/workspace','dist/worker','dist/Maviso.app','dist/Maviso-macos26-arm64.zip','dist/native-acceptance']]
 def contains(stream):
@@ -80,7 +98,7 @@ if secret:
             seen.add(file)
             try:
                 with file.open('rb') as stream:found=contains(stream)
-                if file.suffix.lower()=='.zip' and not found:
+                if not found and zipfile.is_zipfile(file):
                     with zipfile.ZipFile(file) as archive:
                         for item in archive.infolist():
                             if not item.is_dir():
@@ -99,16 +117,40 @@ PY
  NATIVE_SECRET='';trap - EXIT;exit "$status"
 }
 trap cleanup EXIT
-defaults write com.apple.universalaccess reduceTransparency -bool false
+trap 'exit 130' INT
+trap 'exit 143' TERM
+bash scripts/native-keychain-recover.sh "$BIN" "$OUT"
+defaults write com.apple.universalaccess reduceTransparency -bool false 2>/dev/null || true
 start_native_fixture_server "$ROOT/tests/native/fixtures" "$OUT/fixture-server.log"
 # This precompiled test target uses exact shipped Resources. The shipped Maviso
 # executable never reads acceptance secrets or enables test policy from environment.
-MAVISO_DEEPSEEK_TEST_KEY="$NATIVE_SECRET" "$BIN" --resources "$RELOCATED_APP/Contents/Resources" --output "$OUT" 2>&1 | tee "$OUT/runtime.log"
-python3 - "$OUT/results.json" <<'PY'
-import json,sys
-result=json.load(open(sys.argv[1]))
+LIVE_ARGS=(--model-provider "$MODEL_PROVIDER" --model-base-url "$MODEL_BASE_URL")
+if [[ -n "$MODEL_ID" ]];then LIVE_ARGS+=(--model-id "$MODEL_ID");fi
+if [[ "$LIVE_GATES" == 1 ]];then
+ for gate in invalid-key generation-race;do [[ ! -e "$OUT/integration-gates/$gate" ]] || { echo "Supplemental live gate output already exists: $gate" >&2;exit 66; };done
+ mkdir -p "$OUT/integration-gates/invalid-key" "$OUT/integration-gates/generation-race"
+ "$BIN" --invalid-key-preflight "${LIVE_ARGS[@]}" --resources "$RELOCATED_APP/Contents/Resources" --output "$OUT/integration-gates/invalid-key" 2>&1 | tee "$OUT/integration-gates/invalid-key/runtime.log"
+ printf '%s\n' "$NATIVE_SECRET" | "$BIN" --generation-race-live "${LIVE_ARGS[@]}" --resources "$RELOCATED_APP/Contents/Resources" --output "$OUT/integration-gates/generation-race" 2>&1 | tee "$OUT/integration-gates/generation-race/runtime.log"
+fi
+if [[ "$FORMAL_LIVE" == 1 ]];then
+ printf '%s\n' "$NATIVE_SECRET" | "$BIN" "${LIVE_ARGS[@]}" --formal-live --resources "$RELOCATED_APP/Contents/Resources" --output "$OUT" 2>&1 | tee "$OUT/runtime.log"
+else
+ MAVISO_MODEL_TEST_KEY="$NATIVE_SECRET" "$BIN" "${LIVE_ARGS[@]}" --resources "$RELOCATED_APP/Contents/Resources" --output "$OUT" 2>&1 | tee "$OUT/runtime.log"
+fi
+python3 - "$OUT/results.json" "$OUT" "$LIVE_GATES" <<'PY'
+import json,pathlib,sys
+result=json.load(open(sys.argv[1]));out=pathlib.Path(sys.argv[2]);include=sys.argv[3]=='1'
 assert result['status']=='passed',result
 assert all(check['passed'] for check in result['checks']),result
 assert len(result['screenshots'])>=5,result
 if __import__('os').environ.get('NATIVE_LIVE_REQUIRED')=='1':assert result.get('liveModelGate',{}).get('status')=='passed','Required live acceptance did not pass'
+if include:
+ invalid=json.load(open(out/'integration-gates/invalid-key/invalid-credential-results.json'))
+ assert invalid['status']=='passed' and len(invalid['http'])==len(invalid['httpOutcomes'])==1,invalid
+ assert invalid['httpOutcomes'][0]['httpStatus']==401 and invalid['credentialCleanup']=='deleted and absent' and invalid['workerStopped'] is True,invalid
+ race=json.load(open(out/'integration-gates/generation-race/generation-race-results.json'))
+ assert race['status']=='passed' and all(check['passed'] for check in race['checks']),race
+ assert race['credentialCleanup']=='deleted and absent' and race['workerStopped'] is True,race
+ for gate in ['invalid-key','generation-race']:
+  assert (out/'integration-gates'/gate/'keychain-recovery.txt').read_text().strip() in {'confirmed_absent','recovered_and_absent'}
 PY

@@ -10,6 +10,24 @@ export function safeRelative(s:string):boolean {
  if(!s || s.length>2048 || /[\\\x00-\x1f]/.test(s) || /^[\/]/.test(s) || /^[a-z][\w+.-]*:/i.test(s))return false;
  try { const decoded=decodeURIComponent(s).split(/[?#]/)[0];return !/^[a-z][\w+.-]*:/i.test(decoded)&&!/[\\\x00-\x1f]/.test(decoded)&&!decoded.split('/').some(x=>x==='..'||x==='.')&&!decoded.startsWith('/'); }catch{return false;}
 }
+export function localAssetPath(value:string|null|undefined):string|undefined{
+ if(!value||!safeRelative(value))return undefined;
+ try{return decodeURIComponent(value.split(/[?#]/)[0]);}catch{return undefined;}
+}
+export function documentAssetPaths(snapshot:DocumentSnapshot):string[]{
+ const paths=new Set<string>();
+ for(const section of snapshot.sections)for(const block of section.blocks){
+  const dom=new DOMParser().parseFromString(`<html><body>${block.html}</body></html>`,'text/html');
+  for(const element of Array.from(dom.querySelectorAll('img[src],video[src],video[poster],audio[src],source[src]')) as Element[]){
+   const path=localAssetPath(element.getAttribute('src'))??(element.localName==='video'?localAssetPath(element.getAttribute('poster')):undefined);
+   if(path)paths.add(path);
+   if(element.localName==='video'){
+    const poster=localAssetPath(element.getAttribute('poster'));if(poster)paths.add(poster);
+   }
+  }
+ }
+ return [...paths];
+}
 export function safeHref(s:string):boolean{return s.startsWith('#')||safeRelative(s)||/^https?:\/\//i.test(s)||/^mailto:[^\s<>]+$/i.test(s);}
 export function sanitizeContentHTML(html:string):string {
  if(html.length>32_000_000)throw new Error('HTML exceeds the 32 MB text limit');
@@ -28,6 +46,15 @@ export function sanitizeContentHTML(html:string):string {
  });
 }
 function kindFor(tag:string):BlockKind {if(/^h[1-6]$/.test(tag))return 'heading';if(tag==='table')return 'table';if(['ul','ol'].includes(tag))return 'list';if(tag==='blockquote')return 'quote';if(tag==='img')return 'image';if(tag==='video'||tag==='audio')return tag;if(tag==='figure'||tag==='aside')return 'object';return 'paragraph';}
+function mediaKindFor(element:Element):MediaAsset['kind']{
+ if(element.localName==='img')return 'image';
+ const parent=element.closest('video,audio')?.localName;if(parent==='video'||parent==='audio')return parent;
+ const extension=(localAssetPath(element.getAttribute('src'))??'').split('.').pop()?.toLowerCase();
+ if(/^(?:mp4|webm|mov|m4v|mkv)$/.test(extension??''))return 'video';
+ if(/^(?:mp3|m4a|wav|ogg|opus)$/.test(extension??''))return 'audio';
+ if(/^(?:png|jpe?g|gif|webp|bmp)$/.test(extension??''))return 'image';
+ return 'web';
+}
 const documentMetadata=new Set(['head','title','base','link','meta']);
 const headMetadata=new Set([...documentMetadata,'style','script','noscript','template']);
 export function parseHTML(html:string,title?:string):DocumentSnapshot {
@@ -103,7 +130,7 @@ function parseStandardHTML(html:string,title?:string,markdownTitle?:string):Docu
   const kind=entry.getAttribute('data-media-kind');if(!['image','video','audio','web'].includes(kind))continue;
   const savedState=entry.getAttribute('data-media-state');const state=['link_only','failed','cancelled','unverified'].includes(savedState)?savedState:'unverified';
   const media:MediaAsset={id:id(),kind,title:entry.querySelector('[data-media-title]')?.textContent||'素材',state};
-  for(const [field,attr] of [['relativePath','data-media-local'],['posterPath','data-media-poster'],['url','data-media-online'],['captureURL','data-media-capture']] as const){const href=entry.querySelector(`[${attr}]`)?.getAttribute('href');if(href&&((field==='url'||field==='captureURL')?/^https?:\/\//i.test(href)&&safeHref(href):safeRelative(href)))media[field]=href;}
+  for(const [field,attr] of [['relativePath','data-media-local'],['posterPath','data-media-poster'],['url','data-media-online'],['captureURL','data-media-capture']] as const){const href=entry.querySelector(`[${attr}]`)?.getAttribute('href');if(!href)continue;if(field==='url'||field==='captureURL'){if(/^https?:\/\//i.test(href)&&safeHref(href))media[field]=href;}else{const path=localAssetPath(href);if(path)media[field]=path;}}
   const error=entry.querySelector('[data-media-error]')?.textContent;if(error)media.error=error;
   const duration=Number(entry.getAttribute('data-media-duration'));if(Number.isFinite(duration)&&duration>0)media.duration=duration;
   const start=entry.getAttribute('data-media-range-start'),end=entry.getAttribute('data-media-range-end');
@@ -123,7 +150,7 @@ function parseStandardHTML(html:string,title?:string,markdownTitle?:string):Docu
   if(!library.hasAttribute('data-media-library')&&!/^素材库(?:\s*[（(]|$)/.test(heading))continue;
   for(const entry of Array.from(library.querySelectorAll(':scope > li:not([data-media-record])'))){
    const links=Array.from(entry.querySelectorAll('a[href]')) as any[];
-   const local=links.map(a=>a.getAttribute('href')).find(h=>h&&safeRelative(h)&&!h.startsWith('#')) as string|undefined;
+   const local=links.map(a=>a.getAttribute('href')).map(h=>h?localAssetPath(h):undefined).find((h):h is string=>!!h);
    const url=links.map(a=>a.getAttribute('href')).find(h=>h&&/^https?:\/\//i.test(h)&&safeHref(h)) as string|undefined;
    if(!local&&!url)continue;
    const extension=(local||url||'').split(/[?#]/)[0].split('.').pop()?.toLowerCase()||'';
@@ -133,7 +160,19 @@ function parseStandardHTML(html:string,title?:string,markdownTitle?:string):Docu
    result.media.push({id:id(),kind,title,...(local?{relativePath:local}:{}),...(url?{url}:{}),state,...(error?{error}:{})});
   }
  }
- for(const el of Array.from(clean.querySelectorAll('img[src],video[src],audio[src]')) as any[]){const path=el.getAttribute('src');if(safeRelative(path)&&!result.media.some(x=>x.relativePath===path||x.posterPath===path)){const sourceId=byOldId.get(el.closest('[data-source-id]')?.getAttribute('data-source-id'));result.media.push({id:id(),kind:el.localName==='img'?'image':el.localName,title:el.getAttribute('alt')||path,relativePath:path,state:'unverified',...(sourceId?{sourceId}:{})});}}
+ for(const el of Array.from(clean.querySelectorAll('img[src],video[src],audio[src],source[src]')) as Element[]){
+  const path=localAssetPath(el.getAttribute('src'));if(!path)continue;
+  const kind=mediaKindFor(el),existing=result.media.find(x=>x.kind===kind&&(localAssetPath(x.relativePath)===path||localAssetPath(x.posterPath)===path));
+  if(existing)continue;
+  const oldSource=el.closest('[data-source-id]')?.getAttribute('data-source-id'),sourceId=oldSource?byOldId.get(oldSource):undefined;
+  const poster=el.localName==='video'?localAssetPath(el.getAttribute('poster')):undefined;
+  result.media.push({id:id(),kind,title:el.getAttribute('alt')||el.getAttribute('title')||path,relativePath:path,...(poster?{posterPath:poster}:{}),state:'unverified',...(sourceId?{sourceId}:{})});
+ }
+ for(const el of Array.from(clean.querySelectorAll('video[poster]')) as Element[]){
+  const poster=localAssetPath(el.getAttribute('poster'));if(!poster||result.media.some(x=>x.kind==='image'&&(localAssetPath(x.relativePath)===poster||localAssetPath(x.posterPath)===poster)))continue;
+  const oldSource=el.closest('[data-source-id]')?.getAttribute('data-source-id'),sourceId=oldSource?byOldId.get(oldSource):undefined;
+  result.media.push({id:id(),kind:'image',title:el.getAttribute('title')||poster,relativePath:poster,state:'unverified',...(sourceId?{sourceId}:{})});
+ }
  for(const {block,oldId,element} of pendingMedia){
   const record=exportedMedia.get(oldId);if(!record)continue;
   const {media,savedState}=record;
@@ -180,13 +219,26 @@ function mediaFigure(media:MediaAsset,playable=mediaPlayable(media)):string {
 }
 function serializeBlock(block:ContentBlock,snapshot:DocumentSnapshot):string {
  const doc=new DOMParser().parseFromString(`<html><body>${sanitizeContentHTML(block.html)}</body></html>`,'text/html');
+ const figureFor=(item:MediaAsset):Element=>{const holder=doc.createElement('div',undefined);holder.innerHTML=mediaFigure(item);return holder.firstElementChild!;};
  const media=block.mediaId?snapshot.media.find(m=>m.id===block.mediaId):undefined;
  if(media){
-  const rendered=(Array.from(doc.querySelectorAll('figure[data-media-rendered]')) as Element[]).find(node=>node.getAttribute('data-media-rendered')===media.id);
-  const represented=Array.from(doc.querySelectorAll('img,video,audio,source')).some((node:any)=>[media.relativePath,media.url,media.posterPath].filter(Boolean).includes(node.getAttribute('src')));
-  const unsafePlayer=!mediaPlayable(media)&&['video','audio'].includes(media.kind)?Array.from(doc.querySelectorAll('video,audio')).find((node:any)=>node.getAttribute('src')===media.relativePath):undefined;
-  if(rendered||unsafePlayer){const holder=doc.createElement('div',undefined);holder.innerHTML=mediaFigure(media);(rendered||unsafePlayer as any).replaceWith(holder.firstElementChild!);}
-  else if(!represented){const holder=doc.createElement('div',undefined);holder.innerHTML=mediaFigure(media);doc.body.appendChild(holder.firstElementChild!);}
+  const rendered=Array.from(doc.querySelectorAll('figure[data-media-rendered]')) as Element[];
+  const localPaths=new Set([media.relativePath,media.posterPath].map(value=>localAssetPath(value)).filter((value):value is string=>!!value));
+  const references=(node:Element)=>localPaths.has(localAssetPath(node.getAttribute('src'))??'')||(node.localName==='video'&&localPaths.has(localAssetPath(node.getAttribute('poster'))??''));
+  const represented=(Array.from(doc.querySelectorAll('img,video,audio,source')) as Element[]).some(references);
+  const targets=rendered.filter(node=>node.getAttribute('data-media-rendered')===media.id);
+  if(!mediaPlayable(media)&&['video','audio'].includes(media.kind))for(const player of Array.from(doc.querySelectorAll('video,audio')) as Element[]){
+   if(localAssetPath(player.getAttribute('src'))&&references(player)||Array.from(player.querySelectorAll('source[src]')).some(references))targets.push(player);
+  }
+  if(targets.length)for(const target of targets)target.replaceWith(figureFor(media));
+  else if(!represented)doc.body.appendChild(figureFor(media));
+ }
+ const mediaByPath=new Map<string,MediaAsset[]>();
+ for(const item of snapshot.media)for(const value of [item.relativePath,item.posterPath]){const normalized=localAssetPath(value);if(normalized){const items=mediaByPath.get(normalized)??[];if(!items.includes(item))items.push(item);mediaByPath.set(normalized,items);}}
+ for(const player of Array.from(doc.querySelectorAll('video,audio')) as Element[]){
+  const paths=[player.getAttribute('src'),...Array.from(player.querySelectorAll('source[src]')).map(source=>source.getAttribute('src'))];
+  const item=paths.map(value=>localAssetPath(value)).flatMap(value=>value?mediaByPath.get(value)??[]:[]).find(media=>media.kind===player.localName&&!mediaPlayable(media));
+  if(item)player.replaceWith(figureFor(item));
  }
  let el=doc.body.children.length===1?doc.body.firstElementChild:undefined;
  if(!el){const wrapper=doc.createElement('div',undefined);while(doc.body.firstChild)wrapper.appendChild(doc.body.firstChild);doc.body.appendChild(wrapper);el=wrapper;}

@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ModelAdapter, ModelAdapterError } from '../../packages/models/src/index.ts';
+import { createServer } from 'node:http';
+import { ModelAdapter, ModelAdapterError, researchURL } from '../../packages/models/src/index.ts';
+import { pinnedPublicFetch, publicDNSAnswers } from '../../packages/models/src/deepseek.ts';
 import type { ModelConnection } from '../../packages/models/src/index.ts';
 
 const config: ModelConnection = { id: 'test', name: 'Test', provider: 'deepseek', protocol: 'openai', baseURL: 'https://api.deepseek.com', model: 'deepseek-flash', credentialOrigin: 'https://api.deepseek.com', timeoutMs: 1000, maxOutputTokens: 128, thinking: 'disabled' };
@@ -131,9 +133,108 @@ test('search/fetch are official standalone endpoints with normalized public resu
   const page = await a.fetchPage('https://example.com/page'); assert.equal(page.content, '# Public'); assert.equal(page.url, 'https://example.com/page');
   assert.equal(f.calls[1].url, 'https://api.deepseek.com/v1/tools/fetch');
 });
-test('generic compatible provider never claims DeepSeek search support or sends its key', async () => {
-  const f = queue([]); const a = new ModelAdapter({ ...config, provider: 'openai-compatible', baseURL: 'https://other.example/v1', credentialOrigin: 'https://other.example' }, 'synthetic-secret', f);
-  await assert.rejects(a.search('test'), errorCode('unsupported')); assert.equal(f.calls.length, 0);
+test('generic compatible provider uses public research without transmitting the model key', async () => {
+  const encoded = Buffer.from('https://example.com/public').toString('base64url');
+  const html = `<html><body><li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=a1${encoded}">Public title</a></h2><div class="b_caption"><p>Public excerpt</p></div></li><li class="b_algo"><h2><a href="http://127.0.0.1/private">Private</a></h2></li></body></html>`;
+  const page = '<html><head><title>Public page</title></head><body><nav>Menu</nav><article><h1>Verified</h1><p>Public body text.</p><script>bad()</script></article></body></html>';
+  const f = queue([new Response(html, { headers: { 'content-type': 'text/html' } }), new Response(null, { status: 302, headers: { location: 'https://example.com/final' } }), new Response(page, { headers: { 'content-type': 'text/html; charset=utf-8' } })]);
+  const lookup = async (_hostname: string, _options: { all: true }) => [{ address: '93.184.216.34', family: 4 }];
+  const a = new ModelAdapter({ ...config, provider: 'openai-compatible', baseURL: 'https://other.example/v1', credentialOrigin: 'https://other.example' }, 'synthetic-secret', { fetch: f.fetch, publicFetch: f.fetch, lookup });
+  const found = await a.search('public test', 2);
+  assert.deepEqual(found.map(row => row.url), ['https://example.com/public']); assert.equal(found[0].title, 'Public title');
+  assert.equal(new URL(f.calls[0].url).hostname, 'www.bing.com'); assert.equal(new URL(f.calls[0].url).searchParams.get('q'), 'public test');
+  assert.equal(new Headers(f.calls[0].init.headers).has('authorization'), false); assert.equal(JSON.stringify(f.calls[0]).includes('synthetic-secret'), false);
+  assert.deepEqual(await a.fetchPage('https://example.com/page'), { url: 'https://example.com/page', title: 'Public page', content: 'Verified Public body text.' });
+  assert.equal(f.calls[2].url, 'https://example.com/final'); assert.ok(f.calls.every(call => !new Headers(call.init.headers).has('authorization')));
+});
+test('public research rejects private DNS and redirect targets before requesting them', async () => {
+  const f = queue([new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/private' } }), new Response('unused')]);
+  const connection = { ...config, provider: 'openai-compatible' as const, baseURL: 'https://other.example/v1', credentialOrigin: 'https://other.example' };
+  const lookup = async (hostname: string, _options: { all: true }) => [{ address: hostname === 'private.example' ? '10.0.0.1' : '93.184.216.34', family: 4 }];
+  const a = new ModelAdapter(connection, 'synthetic-secret', { fetch: f.fetch, publicFetch: f.fetch, lookup });
+  await assert.rejects(a.fetchPage('https://example.com/page'), errorCode('redirect_refused')); assert.equal(f.calls.length, 1);
+  await assert.rejects(a.fetchPage('https://private.example/page'), errorCode('redirect_refused')); assert.equal(f.calls.length, 1);
+});
+test('public research independently verifies synthetic TUN DNS and still fails closed on private answers', async () => {
+  const connection = { ...config, provider: 'openai-compatible' as const, baseURL: 'https://other.example/v1', credentialOrigin: 'https://other.example' };
+  const html = '<html><body><li class="b_algo"><h2><a href="https://example.com/public">Public title</a></h2></li></body></html>';
+  let secureResolutions = 0, publicRequests = 0;
+  const publicFetch = async (url: string | URL | Request) => {
+    publicRequests++; assert.equal(new URL(String(url)).hostname, 'www.bing.com');
+    return new Response(html, { headers: { 'content-type': 'text/html' } });
+  };
+  const adapter = new ModelAdapter(connection, 'synthetic-secret', {
+    publicFetch: publicFetch as typeof fetch,
+    lookup: async () => [{ address: '198.18.0.28', family: 4 }],
+    secureResolve: async hostname => { secureResolutions++; assert.equal(hostname, 'www.bing.com'); return [{ address: '93.184.216.34', family: 4 }]; }
+  });
+  assert.deepEqual((await adapter.search('public test', 1)).map(row => row.url), ['https://example.com/public']);
+  assert.equal(secureResolutions, 1); assert.equal(publicRequests, 1);
+  await assert.rejects(new ModelAdapter(connection, 'synthetic-secret', {
+    publicFetch: publicFetch as typeof fetch,
+    lookup: async () => [{ address: '198.19.0.1', family: 4 }],
+    secureResolve: async () => [{ address: '127.0.0.1', family: 4 }]
+  }).search('public test', 1), errorCode('redirect_refused'));
+  await assert.rejects(new ModelAdapter(connection, 'synthetic-secret', {
+    publicFetch: publicFetch as typeof fetch,
+    lookup: async () => [{ address: '10.0.0.1', family: 4 }],
+    secureResolve: async () => { throw new Error('ordinary private DNS must not use DoH'); }
+  }).search('public test', 1), errorCode('redirect_refused'));
+  assert.equal(publicRequests, 1);
+});
+test('public DNS follows only the queried CNAME chain and ignores unrelated addresses', () => {
+  const payload = { Status: 0, Answer: [
+    { name: 'www.bing.com.', type: 5, data: 'www.bing.com.edgekey.net.' },
+    { name: 'unrelated.example.', type: 1, data: '127.0.0.1' },
+    { name: 'www.bing.com.edgekey.net.', type: 5, data: 'edge.example.' },
+    { name: 'edge.example.', type: 1, data: '23.15.241.99' },
+    { name: 'edge.example.', type: 1, data: 'not-an-ip' }
+  ] };
+  assert.deepEqual(publicDNSAnswers(payload, 'www.bing.com', 'A'), [{ address: '23.15.241.99', family: 4 }]);
+  assert.deepEqual(publicDNSAnswers(payload, 'other.example', 'A'), []);
+  assert.deepEqual(publicDNSAnswers({ ...payload, Status: 2 }, 'www.bing.com', 'A'), []);
+});
+test('public research refuses reflected credentials and unsupported page types', async () => {
+  const lookup = async (_hostname: string, _options: { all: true }) => [{ address: '93.184.216.34', family: 4 }];
+  const connection = { ...config, provider: 'openai-compatible' as const, baseURL: 'https://other.example/v1', credentialOrigin: 'https://other.example' };
+  const f = queue([new Response('Bearer synthetic-secret', { headers: { 'content-type': 'text/plain' } }), new Response('binary', { headers: { 'content-type': 'application/octet-stream' } })]);
+  const a = new ModelAdapter(connection, 'synthetic-secret', { fetch: f.fetch, publicFetch: f.fetch, lookup });
+  await assert.rejects(a.fetchPage('https://example.com/page'), errorCode('invalid_response'));
+  await assert.rejects(a.fetchPage('https://example.com/page'), errorCode('invalid_response'));
+});
+test('public research blocks all non-public IPv4 and IPv6 special-use targets', () => {
+  const blocked = [
+    'http://0.0.0.0/', 'http://10.0.0.1/', 'http://127.0.0.1/', 'http://169.254.1.1/',
+    'http://172.16.0.1/', 'http://192.168.1.1/', 'http://100.64.0.1/', 'http://192.0.0.1/',
+    'http://192.0.2.1/', 'http://192.88.99.1/', 'http://198.18.0.1/', 'http://198.19.0.1/', 'http://198.51.100.1/',
+    'http://203.0.113.1/', 'http://224.0.0.1/', 'http://240.0.0.1/', 'http://[::]/',
+    'http://[::1]/', 'http://[fc00::1]/', 'http://[fd00::1]/', 'http://[fe80::1]/',
+    'http://[fec0::1]/', 'http://[ff00::1]/', 'http://[100::1]/', 'http://[2001::1]/',
+    'http://[2001:db8::1]/', 'http://[2002:0808:0808::1]/', 'http://[3fff:0001::1]/',
+    'http://[::ffff:127.0.0.1]/', 'http://[2001:db8::192.0.2.1]/'
+  ];
+  for (const url of blocked) assert.equal(researchURL(url), undefined, url);
+  for (const url of ['https://example.com/', 'http://93.184.216.34/', 'http://[2606:4700:4700::1111]/']) assert.ok(researchURL(url), url);
+});
+test('pinned public transport uses only the selected address while preserving Host', async () => {
+  const server = createServer((request, response) => {
+    response.setHeader('content-type', 'text/plain'); response.end(`${request.headers.host}\n${request.url}`);
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address(); assert.ok(address && typeof address !== 'string');
+    const response = await pinnedPublicFetch(`http://does-not-resolve.invalid:${address.port}/page`, [{ address: '127.0.0.1', family: 4 }], AbortSignal.timeout(2000));
+    assert.equal(await response.text(), `does-not-resolve.invalid:${address.port}\n/page`);
+    assert.equal(response.url, `http://does-not-resolve.invalid:${address.port}/page`);
+  } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
+});
+test('pinned public transport rejects unsupported informational HTTP status without escaping the promise', async () => {
+  const server = createServer((_request, response) => { response.writeHead(101); response.end(); });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address(); assert.ok(address && typeof address !== 'string');
+    await assert.rejects(pinnedPublicFetch(`http://does-not-resolve.invalid:${address.port}/upgrade`, [{ address: '127.0.0.1', family: 4 }], AbortSignal.timeout(2000)), errorCode('invalid_response'));
+  } finally { server.closeAllConnections(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
 });
 test('invalid research inputs are rejected locally rather than sent to provider', async () => {
   const f = queue([]); const a = new ModelAdapter(config, 'synthetic-secret', f);
@@ -253,7 +354,7 @@ test('official compatible connection extracts trustworthy URLs from mixed search
     '1. [Markdown title](https://en.wikipedia.org/wiki/Thing_(example))\n2. <https://example.com/a#different>\n3. https://example.com/c。'
   ] });
   const f = queue([new Response(response), new Response('1. https://example.com/d\n2. damaged\n3. http://example.com/e'), new Response(null,{status:302,headers:{location:'https://outside.example'}})]);
-  const a = new ModelAdapter({...config,provider:'openai-compatible',baseURL:'https://api.deepseek.com/v1'},'synthetic-secret',f);
+  const a = new ModelAdapter(config,'synthetic-secret',f);
   const rows=await a.search('public example',4);
   assert.deepEqual(rows.map(r=>r.url),['https://example.com/a','https://example.com/b','https://en.wikipedia.org/wiki/Thing_(example)','https://example.com/c']);
   assert.equal(rows[2].title,'Markdown title');

@@ -89,6 +89,35 @@ extension IntegrationVerifier {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
+    func saveDocumentReviewSessionDiagnostic() async {
+        var sessions: [[String: Any]] = []
+        let documents = privateRoot.appendingPathComponent("Documents")
+        if let roots = try? FileManager.default.contentsOfDirectory(at: documents, includingPropertiesForKeys: [.isDirectoryKey]) {
+            for root in roots.sorted(by: { $0.path < $1.path }) {
+                guard let snapshot = try? readSession(at: root) else { continue }
+                let originals = snapshot["originals"] as? [[String: Any]] ?? []
+                sessions.append([
+                    "directory": root.lastPathComponent,
+                    "snapshotID": snapshot["id"] as? String ?? "missing",
+                    "snapshotKeys": (snapshot.keys.sorted()),
+                    "originalCount": originals.count,
+                    "originalPaths": originals.compactMap { $0["relativePath"] as? String },
+                    "sectionCount": (snapshot["sections"] as? [[String: Any]] ?? []).count,
+                    "mediaCount": (snapshot["media"] as? [[String: Any]] ?? []).count
+                ])
+            }
+        }
+        var page: [String: Any] = ["available": false]
+        if let raw = try? await evaluate(controller.workspace, "JSON.stringify({home:!!document.querySelector('.home-import-card')&&!document.querySelector('.home-import-card').closest('[hidden]'),editor:!!document.querySelector('[data-testid=document-editor]'),editorCharacters:document.querySelector('[data-testid=document-editor]')?.textContent?.length??0,importing:[...document.querySelectorAll('.save-state,.notice,.inline-error')].map(e=>e.textContent?.trim()??'').filter(Boolean).slice(0,10),title:document.querySelector('input[aria-label=\"文档标题\"]')?.value??''})") as? String,
+           let value = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] {
+            page = value
+        }
+        let diagnostic: [String: Any] = ["applicationRoot": privateRoot.path, "documentsDirectoryExists": FileManager.default.fileExists(atPath: documents.path), "sessions": sessions, "page": page]
+        if let data = try? JSONSerialization.data(withJSONObject: diagnostic, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: output.appendingPathComponent("document-review-session-diagnostic.json"), options: .atomic)
+        }
+    }
+
     func runDocumentReviewPreflight() async throws {
         _ = try await evaluate(controller.workspace, "window.maviso.request('host.ready').then(x=>window.__documentReviewReady=x);void 0")
         try await wait("bundled worker initialized", seconds: 15) {
@@ -132,6 +161,10 @@ extension IntegrationVerifier {
             throw HostError.unavailable("The synthetic original-layout preview did not complete; sanitized diagnostic recorded")
         }
 
+        try await wait("isolated import original source record persisted", seconds: 30) {
+            guard let session = try? self.readSession(self.privateRoot) else { return false }
+            return !(session.snapshot["originals"] as? [[String: Any]] ?? []).isEmpty
+        }
         guard let session = try readSession(privateRoot),
               let originals = session.snapshot["originals"] as? [[String: Any]],
               let relative = originals.first?["relativePath"] as? String else {

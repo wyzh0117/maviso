@@ -1,13 +1,13 @@
 {
   "name": "maviso",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=24.22.1"
   },
   "scripts": {
-    "test": "node --test tests/**/*.test.ts tests/**/*.test.mjs",
+    "test": "node --test --test-concurrency=4 tests/**/*.test.ts tests/**/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "dev": "vite --config apps/workspace/vite.config.ts",

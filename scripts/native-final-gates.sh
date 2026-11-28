@@ -1,0 +1,88 @@
+#!/bin/bash
+set -euo pipefail
+if [[ $# -ne 4 ]];then echo 'Usage: native-final-gates.sh HARNESS RESOURCES OUTPUT_DIRECTORY APP' >&2;exit 64;fi
+ROOT="$(cd "$(dirname "$0")/.." && pwd)";cd "$ROOT"
+BIN="$1";RES="$2";OUT="$3";APP="$4"
+[[ -x "$BIN" && ! -L "$BIN" && -d "$RES" && -d "$APP" ]] || { echo 'Native gate inputs are missing.' >&2;exit 66; }
+[[ ! -L "$OUT" ]] || { echo 'Native gate output must not be a symlink.' >&2;exit 66; }
+unset MAVISO_MODEL_TEST_KEY MAVISO_DEEPSEEK_TEST_KEY OPENAI_API_KEY DEEPSEEK_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GROQ_API_KEY MISTRAL_API_KEY COHERE_API_KEY AZURE_OPENAI_API_KEY
+mkdir -p "$OUT/gates" "$OUT/logs"
+[[ ! -L "$OUT/gates" && ! -L "$OUT/logs" ]] || { echo 'Native gate output directories must not be symlinks.' >&2;exit 66; }
+source scripts/native-fixture-server.sh
+REVIEW=""
+cleanup(){
+ local status=$?
+ stop_native_fixture_server || true
+ if [[ -n "$REVIEW" && -d "$REVIEW" && ! -L "$REVIEW" ]];then rm -r -- "$REVIEW";fi
+ return "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+start_native_fixture_server "$ROOT/tests/native/fixtures" "$OUT/logs/fixture-server.log"
+
+validate_gate(){
+ python3 - "$1" "$2" <<'PY'
+import json,pathlib,sys
+path,name=sys.argv[1:]
+p=pathlib.Path(path)
+assert p.is_file() and not p.is_symlink(),(name,'unsafe or missing result')
+r=json.loads(p.read_text())
+assert r.get('status')!='failed',(name,r.get('status'),r.get('reason'))
+assert r.get('checks') and all(x.get('passed') is True for x in r['checks']),(name,r.get('status'),r.get('checks'))
+if name=='acceptance-gaps':assert r['status']=='partial_ui_passed',(name,r['status'])
+elif name=='document-review':assert r['status']=='document_review_preflight_passed',(name,r['status'])
+else:assert r['status'] in {'partial_ui_passed','document_review_preflight_passed','passed'},(name,r['status'])
+PY
+}
+
+run_gate(){
+ local name="$1";shift
+ local dir="$OUT/gates/$name"
+ local result="$dir/results.json"
+ [[ "$name" != shipped-lifecycle ]] || result="$dir/shipped-lifecycle-results.json"
+ [[ ! -e "$dir" && ! -L "$dir" ]] || { echo "Native gate output already exists: $name" >&2;exit 66; }
+ mkdir -p "$dir"
+ printf 'START %s\n' "$name"
+ "$BIN" "$@" --resources "$RES" --output "$dir" > "$OUT/logs/$name.log" 2>&1
+ validate_gate "$result" "$name"
+}
+
+run_gate workspace --workspace-preflight
+run_gate editor --editor-preflight
+run_gate ime --ime-preflight
+run_gate import --import-preflight
+run_gate save-picker --save-picker-preflight
+run_gate model-cancel --model-cancel-preflight
+run_gate real-browser --real-browser-preflight
+run_gate public-media --public-media-preflight
+run_gate acceptance-gaps --acceptance-gaps-preflight
+
+[[ ! -e "$OUT/gates/document-review" && ! -L "$OUT/gates/document-review" ]] || { echo 'Native gate output already exists: document-review' >&2;exit 66; }
+REVIEW="$(mktemp -d "$HOME/Downloads/maviso-document-review-XXXXXX")"
+chmod 700 "$REVIEW"
+printf 'START document-review\n'
+set +e
+"$BIN" --document-review-preflight --resources "$RES" --output "$REVIEW" > "$OUT/logs/document-review.log" 2>&1
+REVIEW_STATUS=$?
+set -e
+mv "$REVIEW" "$OUT/gates/document-review"
+REVIEW=""
+validate_gate "$OUT/gates/document-review/results.json" document-review
+[[ "$REVIEW_STATUS" == 0 ]]
+
+run_gate shipped-lifecycle --shipped-lifecycle-preflight --app "$APP" --cold-bundle-manifest "$OUT/gates/acceptance-gaps/c08-cold-reopen-input.json"
+
+python3 - "$OUT" <<'PY'
+import json,pathlib,subprocess,sys
+out=pathlib.Path(sys.argv[1]);entries=[]
+for directory in sorted((out/'gates').iterdir()):
+ if not directory.is_dir():continue
+ path=directory/'shipped-lifecycle-results.json' if directory.name=='shipped-lifecycle' else directory/'results.json'
+ r=json.loads(path.read_text())
+ entries.append({'name':directory.name,'status':r['status'],'checks':len(r['checks']),'screenshots':len(r.get('screenshots',[])),'result':str(path.relative_to(out))})
+assert len(entries)==11,entries
+summary={'status':'passed','sourceCommit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'gates':entries}
+(out/'gate-summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2)+'\n')
+print('ALL SECRET-FREE NATIVE GATES PASSED')
+PY

@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)";cd "$ROOT"
 [[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ]] || { echo 'macOS 26+ is required.' >&2; exit 78; }
 APP_VERSION="$(node -p 'require("./package.json").version')"
 [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid application version.' >&2; exit 65; }
-APP_BUILD=35
+APP_BUILD=37
 [[ "$APP_BUILD" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid application build number.' >&2; exit 65; }
 MODE="${1:---full}"
 [[ "$MODE" == --full || "$MODE" == --proof-only ]] || { echo 'Usage: native-build.sh [--full|--proof-only]' >&2;exit 64; }
@@ -17,6 +17,7 @@ if [[ -n "${MAVISO_NATIVE_OUTPUT_ROOT:-}" ]];then
 fi
 RUNTIME_ROOT="${MAVISO_NATIVE_RUNTIME_ROOT:-$ROOT/dist/runtime}"
 if [[ "$MODE" == --full ]];then
+ npm run build
  [[ "$RUNTIME_ROOT" == /* && -d "$RUNTIME_ROOT" && ! -L "$RUNTIME_ROOT" ]] || { echo 'Selected runtime root must be an absolute existing directory, not a symlink.' >&2;exit 65; }
  EXPECTED_RUNTIME_FINGERPRINT="$(node scripts/runtime-fingerprint.mjs)"
  source scripts/native-package-policy.sh
@@ -119,6 +120,11 @@ PLIST
  { sw_vers;uname -m;xcodebuild -version;xcrun --sdk macosx --show-sdk-version;swift --version; } > "$APP/Contents/Resources/build-toolchain.txt"
  codesign --force --sign - "$APP/Contents/Resources/Helpers/MavisoRenderPDF"
  codesign --force --sign - "$APP"
+ if [[ "$PROOF" == false ]];then
+  python3 scripts/native-package-sanitize.py sanitize "$APP"
+  codesign --force --sign - "$APP/Contents/Resources/Helpers/MavisoRenderPDF"
+  codesign --force --sign - "$APP"
+ fi
  codesign --verify --strict "$APP"
  if [[ "$PROOF" == false ]];then python3 scripts/native-package-sanitize.py scan "$APP";fi
  # Archives preserve executable modes; raw Actions artifact uploads do not.

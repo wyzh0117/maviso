@@ -1,4 +1,5 @@
 import{createAcceptanceFetch}from'./acceptance-policy.ts';
+import{crc32,deflateSync}from'node:zlib';
 import{isAbsolute,join}from'node:path';import{mkdir,realpath}from'node:fs/promises';
 import{performance}from'node:perf_hooks';
 import{freezeSnapshot,type GenerationRequest}from'../../../packages/contracts/src/index.ts';
@@ -12,7 +13,8 @@ const methods=new Set(['initialize','document.new','document.open','document.pre
 export interface PrivateRequest{id:string;method:string;params:Record<string,any>}
 export function parseRequest(line:string):PrivateRequest{if(Buffer.byteLength(line)>MAX_MESSAGE_BYTES)throw new Error('Message exceeds limit');const value=JSON.parse(line);if(!value||typeof value.id!=='string'||value.id.length>100||!value.id||!methods.has(value.method)||!value.params||typeof value.params!=='object'||Array.isArray(value.params))throw new Error('Invalid private request');return value;}
 const noAuth=()=>Object.assign(new Error('Configure a model credential before this operation.'),{code:'authentication'});
-const IMAGE_PROBE='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+function imageProbe():string{const width=512,height=512,row=Buffer.alloc(1+width*4);for(let x=0;x<width;x++)Buffer.from([40,110,220,255]).copy(row,1+x*4);const pixels=Buffer.alloc(row.length*height);for(let y=0;y<height;y++)row.copy(pixels,y*row.length);const chunk=(type:Buffer,data:Buffer)=>{const length=Buffer.alloc(4);length.writeUInt32BE(data.length);const checksum=Buffer.alloc(4);checksum.writeUInt32BE(crc32(Buffer.concat([type,data])));return Buffer.concat([length,type,data,checksum])};const header=Buffer.alloc(13);header.writeUInt32BE(width);header.writeUInt32BE(height,4);header[8]=8;header[9]=6;return 'data:image/png;base64,'+Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk(Buffer.from('IHDR'),header),chunk(Buffer.from('IDAT'),deflateSync(pixels)),chunk(Buffer.from('IEND'),Buffer.alloc(0))]).toString('base64')}
+const IMAGE_PROBE=imageProbe();
 export class WorkerService{
  #store?:DocumentStore;#tools?:DocumentTools;#dataRoot?:string;#jobs:JobManager;#fetch:typeof fetch=fetch;#observer:(event:WorkerEvent)=>void;#catalogControllers=new Map<string,AbortController>();#previewControllers=new Set<AbortController>();#previewOperations=new Set<Promise<unknown>>();#previewArtifacts=new Map<string,Promise<void>|null>();#discardedPreviews=new Set<string>();#stopping=false;#shutdownPromise?:Promise<void>;
  constructor(observer:(event:WorkerEvent)=>void=()=>{}){this.#observer=observer;this.#jobs=new JobManager(observer);}

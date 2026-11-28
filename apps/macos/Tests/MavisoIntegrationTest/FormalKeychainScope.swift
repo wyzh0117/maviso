@@ -5,7 +5,7 @@ import Darwin
 
 /// Test-target only. A new random service and a single exact account, never a user-wide query.
 final class FormalKeychainScope:KeychainItemBackend,@unchecked Sendable {
- let directory:URL,service:String,nonce:String
+ let directory:URL,service:String,nonce:String,origin:String
  private let stateLock=NSLock()
  private var state=State()
  private struct State {
@@ -27,16 +27,26 @@ final class FormalKeychainScope:KeychainItemBackend,@unchecked Sendable {
  var failUpdateForFixture:Bool{get{synchronized{$0.failUpdateForFixture}}set{synchronized{$0.failUpdateForFixture=newValue}}}
  var failOwnedClaimForFixture:Bool{get{synchronized{$0.failOwnedClaimForFixture}}set{synchronized{$0.failOwnedClaimForFixture=newValue}}}
  lazy var vault=KeychainVault(service:service,backend:self)
+ static func create(directory:URL,origin:String)throws->FormalKeychainScope{
+  guard let url=URL(string:origin),url.scheme=="https",url.user==nil,url.password==nil,url.query==nil,url.fragment==nil,["","/"].contains(url.path),url.host != nil,"https://"+(url.host ?? "")+(url.port.map{":\($0)"} ?? "")==origin else{throw HostError.denied("Invalid dedicated test origin")}
+  let file=directory.appendingPathComponent("scope.json")
+  if !FileManager.default.fileExists(atPath:file.path){
+   let service="app.maviso.formal."+UUID().uuidString.lowercased(),nonce=UUID().uuidString
+   let data=try JSONSerialization.data(withJSONObject:["service":service,"nonce":nonce,"origin":origin],options:[.sortedKeys])
+   try data.write(to:file,options:.atomic)
+  }
+  return try FormalKeychainScope(directory:directory)
+ }
  init(directory:URL)throws{
   self.directory=directory
   let data=try Data(contentsOf:directory.appendingPathComponent("scope.json"))
-  guard let value=try JSONSerialization.jsonObject(with:data) as? [String:String],let service=value["service"],service.hasPrefix("app.maviso.formal."),UUID(uuidString:String(service.dropFirst("app.maviso.formal.".count))) != nil,let nonce=value["nonce"],UUID(uuidString:nonce) != nil else{throw HostError.denied("Invalid dedicated test identity")}
-  self.service=service;self.nonce=nonce
+  guard let value=try JSONSerialization.jsonObject(with:data) as? [String:String],let service=value["service"],service.hasPrefix("app.maviso.formal."),UUID(uuidString:String(service.dropFirst("app.maviso.formal.".count))) != nil,let nonce=value["nonce"],UUID(uuidString:nonce) != nil,let origin=value["origin"],let url=URL(string:origin),url.scheme=="https",url.user==nil,url.password==nil,url.query==nil,url.fragment==nil,["","/"].contains(url.path),url.host != nil,"https://"+(url.host ?? "")+(url.port.map{":\($0)"} ?? "")==origin else{throw HostError.denied("Invalid dedicated test identity")}
+  self.service=service;self.nonce=nonce;self.origin=origin
  }
  private func valid(_ query:[String:Any])->String?{
   guard query[kSecAttrService as String] as? String==service,let key=query[kSecAttrAccount as String] as? String else{return nil}
   let parts=key.components(separatedBy:"|")
-  guard parts.count==2,UUID(uuidString:parts[0]) != nil,parts[1]=="https://api.deepseek.com",account==nil || account==key else{return nil};return key
+  guard parts.count==2,UUID(uuidString:parts[0]) != nil,parts[1]==origin,account==nil || account==key else{return nil};return key
  }
  private func claim(_ phase:String)throws{
   if phase=="owned" && failOwnedClaimForFixture{throw HostError.unavailable("Injected ownership record failure")}
@@ -86,27 +96,47 @@ final class FormalKeychainScope:KeychainItemBackend,@unchecked Sendable {
    guard [errSecSuccess,errSecItemNotFound].contains(delete(query)) else{return false}
   }
   guard created,let account else{return !owned}
-  let query:[String:Any]=[kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:service,kSecAttrAccount as String:account,kSecReturnAttributes as String:true,kSecMatchLimit as String:kSecMatchLimitOne,kSecAttrGeneric as String:Data(nonce.utf8)]
-  var result:CFTypeRef?;return SecItemCopyMatching(query as CFDictionary,&result)==errSecItemNotFound
+  let query:[String:Any]=[kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:service,kSecAttrAccount as String:account,kSecReturnAttributes as String:true,kSecMatchLimit as String:kSecMatchLimitOne]
+  var result:CFTypeRef?
+  if SecItemCopyMatching(query as CFDictionary,&result)==errSecItemNotFound{return true}
+  guard let attributes=result as? [String:Any],(attributes[kSecAttrGeneric as String] as? Data)==Data(nonce.utf8) else{return false}
+  return [errSecSuccess,errSecItemNotFound].contains(delete([kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:service,kSecAttrAccount as String:account]))
  }
- /// Only a recorded successful add from this scope permits watchdog fallback; uncertain attempts are not claimed clean.
+ /// A pre-add ownership claim identifies the exact scoped item even if the process dies before recording success.
  static func cleanupRecorded(directory:URL)async throws->Bool{
   let scope=try FormalKeychainScope(directory:directory),file=directory.appendingPathComponent("keychain-owner.json")
   guard FileManager.default.fileExists(atPath:file.path) else{return true}
-  guard let claim=try JSONSerialization.jsonObject(with:Data(contentsOf:file)) as? [String:String],claim["service"]==scope.service,claim["nonce"]==scope.nonce,let account=claim["account"],UUID(uuidString:account.components(separatedBy:"|").first ?? "") != nil,account.hasSuffix("|https://api.deepseek.com") else{return false}
-  guard ["owned","deleted"].contains(claim["phase"] ?? "") else{return false}
-  scope.account=account;scope.created=true;scope.owned=claim["phase"]=="owned"
+  guard let claim=try JSONSerialization.jsonObject(with:Data(contentsOf:file)) as? [String:String],claim["service"]==scope.service,claim["nonce"]==scope.nonce,let account=claim["account"],UUID(uuidString:account.components(separatedBy:"|").first ?? "") != nil,account.hasSuffix("|"+scope.origin) else{return false}
+  guard ["attempting","owned","deleted"].contains(claim["phase"] ?? "") else{return false}
+  scope.account=account;scope.created=true;scope.owned=claim["phase"] != "deleted"
   return await scope.cleanup()
  }
 }
 
 func runFormalKeychainFixture(directory:URL,scenario:String,payload:String?=nil)async->Int32{
  var result:[String:Any]=["kind":"offline-keychain-fixture","scenario":scenario,"realAPIRequests":0,"passed":false]
- var scope:FormalKeychainScope?,injected=false
+ var scope:FormalKeychainScope?,injected=false,cleanupExpected=true
  do{
   if scenario=="cleanup"{let clean=try await FormalKeychainScope.cleanupRecorded(directory:directory);result["cleanupConfirmed"]=clean;result["passed"]=clean}
+  else if scenario=="attempting-cleanup"{
+   let active=try FormalKeychainScope.create(directory:directory,origin:"https://api.deepseek.com");scope=active
+   let id=UUID().uuidString.lowercased(),origin="https://api.deepseek.com",fake="MAVISO_INVALID_OFFLINE_ONLY_"+UUID().uuidString
+   try await active.vault.set(fake,connectionID:id,origin:origin)
+   guard let account=active.account else{throw HostError.invalid("Missing scoped Keychain account")}
+   let file=directory.appendingPathComponent("keychain-owner.json")
+   var claim=try JSONSerialization.jsonObject(with:Data(contentsOf:file)) as! [String:String]
+   claim["phase"]="attempting";try JSONSerialization.data(withJSONObject:claim,options:[.sortedKeys]).write(to:file,options:.atomic)
+   let clean=try await FormalKeychainScope.cleanupRecorded(directory:directory),absent=try await !active.vault.has(connectionID:id,origin:origin)
+   result["cleanupConfirmed"]=clean;result["itemAbsent"]=absent;result["passed"]=clean&&absent
+  }
+  else if scenario=="collision-cleanup-refused"{
+   let active=try FormalKeychainScope.create(directory:directory,origin:"https://api.deepseek.com"),file=directory.appendingPathComponent("keychain-owner.json")
+   let claim=["service":active.service,"account":UUID().uuidString.lowercased()+"|https://api.deepseek.com","nonce":active.nonce,"origin":"https://api.deepseek.com","phase":"collision_refused"]
+   try JSONSerialization.data(withJSONObject:claim,options:[.sortedKeys]).write(to:file,options:.atomic)
+   let clean=try await FormalKeychainScope.cleanupRecorded(directory:directory);result["cleanupConfirmed"]=clean;result["passed"] = !clean;cleanupExpected=false
+  }
   else{
-   let active=try FormalKeychainScope(directory:directory);scope=active;active.failOwnedClaimForFixture=scenario=="owner-record-failure"
+   let active=try FormalKeychainScope.create(directory:directory,origin:"https://api.deepseek.com");scope=active;active.failOwnedClaimForFixture=scenario=="owner-record-failure"
    let id=UUID().uuidString.lowercased(),origin="https://api.deepseek.com",fake=payload ?? "MAVISO_INVALID_OFFLINE_ONLY_"+UUID().uuidString
    try await active.vault.set(fake,connectionID:id,origin:origin)
    guard try await active.vault.read(connectionID:id,origin:origin)==fake else{throw HostError.denied("Synthetic scoped read failed")}
@@ -117,9 +147,9 @@ func runFormalKeychainFixture(directory:URL,scenario:String,payload:String?=nil)
    if scenario=="timeout"{print("FORMAL_FIXTURE_OWNED");fflush(stdout);sleep(30)}
    result["passed"]=true
   }
- }catch{if scenario=="owner-record-failure",let scope,scope.created,!scope.owned,scope.lastOperation=="ownership-record-rollback"{injected=true};result["expectedInjectedBranch"]=injected;result["passed"]=result["expectedInjectedBranch"] as? Bool==true}
+ }catch{if scenario=="owner-record-failure",let scope,scope.created,!scope.owned,scope.lastOperation=="ownership-record-rollback"{injected=true};result["expectedInjectedBranch"]=injected;result["failure"]=String(describing:error);result["passed"]=result["expectedInjectedBranch"] as? Bool==true}
  let clean=await scope?.cleanup() ?? result["cleanupConfirmed"] as? Bool ?? false
- result["cleanupConfirmed"]=clean;result["lastSystemStatus"]=scope?.lastStatus ?? 0;result["lastOperation"]=scope?.lastOperation ?? "none";if !clean{result["passed"]=false}
+ result["cleanupConfirmed"]=clean;result["lastSystemStatus"]=scope?.lastStatus ?? 0;result["lastOperation"]=scope?.lastOperation ?? "none";if !clean&&cleanupExpected{result["passed"]=false}
  if let data=try? JSONSerialization.data(withJSONObject:result,options:[.sortedKeys]),let text=String(data:data,encoding:.utf8){print(text)}
  return result["passed"] as? Bool==true ? 0:1
 }

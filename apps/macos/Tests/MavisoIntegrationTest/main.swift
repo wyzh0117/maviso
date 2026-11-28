@@ -6,27 +6,62 @@ import Darwin
 import MavisoAcceptanceSupport
 
 struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
+struct AcceptanceModelTarget{
+ let provider:String,baseURL:String,origin:String,model:String?
+ var pathPrefix:String{URL(string:baseURL)!.path.replacingOccurrences(of:"/+$",with:"")}
+ var isAuthorizedQwen:Bool{provider=="openai-compatible"&&origin=="https://maas.qianwenaiapi.com"&&baseURL=="https://maas.qianwenaiapi.com/compatible-mode/v1"&&model=="qwen3.8-flash"}
+ static let deepseek=AcceptanceModelTarget(provider:"deepseek",baseURL:"https://api.deepseek.com",origin:"https://api.deepseek.com",model:nil)
+ static func parse(_ arguments:[String])throws->AcceptanceModelTarget{
+  func value(_ name:String)->String?{guard let index=arguments.firstIndex(of:name),arguments.indices.contains(index+1) else{return nil};return arguments[index+1]}
+  let provider=value("--model-provider") ?? "deepseek",base=value("--model-base-url") ?? "https://api.deepseek.com",model=value("--model-id")
+  guard ["deepseek","openai-compatible"].contains(provider),let url=URL(string:base),url.scheme=="https",url.user==nil,url.password==nil,url.query==nil,url.fragment==nil,let host=url.host else{throw HostError.invalid("Invalid acceptance model target")}
+  let origin="https://"+host+(url.port.map{":\($0)"} ?? "")
+  let path=url.path.replacingOccurrences(of:"/+$",with:""),normalized=origin+path
+  if provider=="deepseek"{guard origin=="https://api.deepseek.com",["","/v1"].contains(path) else{throw HostError.invalid("Invalid DeepSeek acceptance origin")}}
+  if let model,model.isEmpty || model.count>256 || model.contains("\r") || model.contains("\n"){throw HostError.invalid("Invalid acceptance model identifier")}
+  return AcceptanceModelTarget(provider:provider,baseURL:normalized,origin:origin,model:model)
+ }
+}
 @MainActor final class IntegrationVerifier:NSObject,NSApplicationDelegate{
     var controller:WorkspaceWindowController!
     var checks:[IntegrationCheck]=[],screenshots:[String]=[]
     var originalMode:CGDisplayMode?
     var liveGate:[String:Any]=["status":"not_requested","reason":"No acceptance secret supplied; no live API requests made"]
     private var acceptanceSecret:String?
+    let modelTarget:AcceptanceModelTarget
     let sessionCredentialStore=SessionMemoryCredentialStore()
-    init(acceptanceSecret:String?=nil){self.acceptanceSecret=acceptanceSecret;super.init()}
+    init(acceptanceSecret: String? = nil, modelTarget: AcceptanceModelTarget = .deepseek){self.acceptanceSecret=acceptanceSecret;self.modelTarget=modelTarget;super.init()}
     let arguments=CommandLine.arguments
     var modelCancelPreflight:Bool{arguments.contains("--model-cancel-preflight")}
     var documentReviewPreflight:Bool{arguments.contains("--document-review-preflight")}
     var realBrowserPreflight:Bool{arguments.contains("--real-browser-preflight")}
     var importPreflight:Bool{arguments.contains("--import-preflight")}
-    var preflight:Bool{arguments.contains("--workspace-preflight") || modelCancelPreflight || documentReviewPreflight || realBrowserPreflight || importPreflight}
+    var editorPreflight:Bool{arguments.contains("--editor-preflight")}
+    var imePreflight:Bool{arguments.contains("--ime-preflight")}
+    var acceptanceGapsPreflight:Bool{arguments.contains("--acceptance-gaps-preflight")}
+    var savePickerPreflight:Bool{arguments.contains("--save-picker-preflight")}
+    var publicMediaPreflight:Bool{arguments.contains("--public-media-preflight")}
+    var invalidCredentialPreflight:Bool{arguments.contains("--invalid-key-preflight")}
+    var shippedLifecyclePreflight:Bool{arguments.contains("--shipped-lifecycle-preflight")}
+    var generationRaceLive:Bool{arguments.contains("--generation-race-live")}
+    var preflight:Bool{arguments.contains("--workspace-preflight") || modelCancelPreflight || documentReviewPreflight || realBrowserPreflight || importPreflight || editorPreflight || imePreflight || acceptanceGapsPreflight || savePickerPreflight || publicMediaPreflight || invalidCredentialPreflight || shippedLifecyclePreflight}
     var resources:URL{URL(fileURLWithPath:argument("--resources") ?? "dist/Maviso.app/Contents/Resources")}
     var output:URL{URL(fileURLWithPath:argument("--output") ?? "artifacts/native-integration")}
     lazy var privateRoot=output.appendingPathComponent("private-test-session")
     func argument(_ name:String)->String?{guard let i=arguments.firstIndex(of:name),arguments.indices.contains(i+1) else{return nil};return arguments[i+1]}
     func applicationDidFinishLaunching(_ notification:Notification){
         if documentReviewPreflight{do{try validateDocumentReviewInvocation()}catch{fputs("Document review preflight refused: \(error.localizedDescription)\n",stderr);exit(64)}}
-        Task{@MainActor in if arguments.contains("--formal-credential-ui-fixture"){await runFormalCredentialUIFixture()}else if (arguments.contains("--formal-live") || arguments.contains("--formal-offline")),let secret=acceptanceSecret{acceptanceSecret=nil;await runFormalOnly(secret:secret)}else if arguments.contains("--launch-smoke"){await runShippedLauncherSmoke()}else{await run()}}
+        Task{@MainActor in
+            if arguments.contains("--formal-credential-ui-fixture"){await runFormalCredentialUIFixture()}
+            else if invalidCredentialPreflight{await runInvalidCredentialGate()}
+            else if shippedLifecyclePreflight{await runShippedLifecycleGate()}
+            else if generationRaceLive{
+                guard let secret=acceptanceSecret else{fputs("Generation race live gate requires the authorized Qwen credential through its secret-aware stdin launcher.\n",stderr);exit(65)}
+                acceptanceSecret=nil;await runGenerationRaceGate(secret:secret)
+            }else if (arguments.contains("--formal-live") || arguments.contains("--formal-offline")),let secret=acceptanceSecret{acceptanceSecret=nil;await runFormalOnly(secret:secret)}
+            else if arguments.contains("--launch-smoke"){await runShippedLauncherSmoke()}
+            else{await run()}
+        }
     }
     func mark(_ stage:String){print("STAGE \(stage)");try? Data(stage.utf8).write(to:output.appendingPathComponent("runtime-stage.txt"))}
     func record(_ name:String,_ pass:Bool,_ detail:String=""){let recordedName=arguments.contains("--formal-offline") ? "OFFLINE / "+name:name;checks.append(IntegrationCheck(name:recordedName,passed:pass,detail:detail));print("\(pass ? "PASS":"FAIL") \(recordedName): \(detail)")}
@@ -90,6 +125,26 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
         }
     }
     func click(_ point:NSPoint){mouse(.leftMouseDown,at:point);mouse(.leftMouseUp,at:point)}
+    func clickWebHID(_ rootPoint:NSPoint)async throws{
+        NSApp.activate(ignoringOtherApps:true);controller.window?.makeKeyAndOrderFront(nil)
+        guard let window=controller.window,let root=window.contentView,let screen=window.screen,let number=screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else{throw HostError.unavailable("Missing native HID click geometry")}
+        let point=window.convertToScreen(NSRect(origin:root.convert(rootPoint,to:nil),size:.zero)).origin,bounds=CGDisplayBounds(CGDirectDisplayID(number.uint32Value))
+        let cg=CGPoint(x:bounds.minX+point.x-screen.frame.minX,y:bounds.minY+screen.frame.maxY-point.y)
+        if let move=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:cg,mouseButton:.left){move.post(tap:.cghidEventTap)}
+        await pause(60)
+        for type in [CGEventType.leftMouseDown,.leftMouseUp]{
+            guard let event=CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:cg,mouseButton:.left)else{throw HostError.unavailable("Cannot construct authorized native pointer event")}
+            event.post(tap:.cghidEventTap);await pause(60)
+        }
+        await pause(200)
+    }
+    func clickWebNativeWindow(_ rootPoint:NSPoint)async throws{
+        guard let window=controller.window,let root=window.contentView else{throw HostError.unavailable("Missing native window")}
+        let point=root.convert(rootPoint,to:nil)
+        func event(_ type:NSEvent.EventType)->NSEvent?{NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:type == .leftMouseDown ? 1:0)}
+        guard let down=event(.leftMouseDown),let up=event(.leftMouseUp) else{throw HostError.unavailable("Cannot create native pointer event")}
+        window.sendEvent(down);await pause(80);window.sendEvent(up);await pause(250)
+    }
     func clickWeb(_ rootPoint:NSPoint)async throws{
         mouse(.mouseMoved,at:rootPoint)
         guard let window=controller.window,let root=window.contentView else{throw HostError.unavailable("Missing native window")}
@@ -119,6 +174,25 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
         }
         _=try await evaluate(controller.workspace,"document.removeEventListener('click',window.\(token)Handler,true);document.querySelectorAll('[data-\(token)]').forEach(e=>e.removeAttribute('data-\(token)'));delete window.\(token);delete window.\(token)Handler;void 0")
     }
+    func clickNativeOnlyElement(_ expression:String,hid:Bool=false)async throws{
+        mark("strict DOM native click: "+String(expression.prefix(140)))
+        _=try await evaluate(controller.workspace,"(()=>{const e=(\(expression));if(!e)throw Error('Missing UI element');if(e.closest('[hidden]'))throw Error('Hidden UI click target');e.scrollIntoView({block:'center',behavior:'instant'});})();void 0")
+        await pause(350)
+        let hoverRaw=try await evaluate(controller.workspace,"JSON.stringify((()=>{const e=(\(expression)),h=e.closest('.content-block')||e,r=h.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})())") as? String ?? "{}"
+        let hoverPoint=try JSONSerialization.jsonObject(with:Data(hoverRaw.utf8)) as? [String:Double] ?? [:]
+        if let hoverX=hoverPoint["x"],let hoverY=hoverPoint["y"]{mouse(.mouseMoved,at:NSPoint(x:controller.workspace.frame.minX+hoverX*controller.workspace.pageZoom,y:controller.workspace.frame.minY+hoverY*controller.workspace.pageZoom))}
+        await pause(250)
+        let raw=try await evaluate(controller.workspace,"JSON.stringify((()=>{const e=(\(expression));if(!e)throw Error('Missing UI element');if(e.closest('[hidden]'))throw Error('Hidden UI click target');const r=e.getBoundingClientRect();if(r.width<=0||r.height<=0)throw Error('Empty UI click geometry');const x=r.x+r.width/2,y=r.y+r.height/2,h=document.elementFromPoint(x,y);if(!h||!(h===e||e.contains(h)))throw Error('Obscured UI click target: target='+e.tagName+'.'+e.className+' rect='+JSON.stringify({x:r.x,y:r.y,width:r.width,height:r.height})+' hit='+(h?.tagName??'none')+'.'+(h?.className??'')+' point='+JSON.stringify({x,y})+' zoom='+window.devicePixelRatio);return {x,y}})())") as? String ?? "{}"
+        let point=try JSONSerialization.jsonObject(with:Data(raw.utf8)) as! [String:Double],frame=controller.workspace.frame,z=controller.workspace.pageZoom
+        guard let x=point["x"],let y=point["y"],x.isFinite,y.isFinite else{throw HostError.invalid("Invalid native click geometry")}
+        let token="mavisoStrictClick"+UUID().uuidString.replacingOccurrences(of:"-",with:"")
+        _=try await evaluate(controller.workspace,"(()=>{const e=(\(expression));e.setAttribute('data-\(token)','1');window.\(token)=0;window.\(token)Handler=event=>{if(event.isTrusted&&event.target.closest('[data-\(token)]'))window.\(token)++};document.addEventListener('click',window.\(token)Handler,true)})();void 0")
+        if hid{try await clickWebNativeWindow(NSPoint(x:frame.minX+x*z,y:frame.minY+y*z))}else{try await clickWeb(NSPoint(x:frame.minX+x*z,y:frame.minY+y*z))}
+        let clicked=(try await evaluate(controller.workspace,"window.\(token)>0")) as? Bool ?? false
+        let focused=hid ? (try await evaluate(controller.workspace,"(()=>{const e=(\(expression));return document.activeElement===e || e.contains(document.activeElement)})()") as? Bool ?? false) : false
+        _=try await evaluate(controller.workspace,"document.removeEventListener('click',window.\(token)Handler,true);document.querySelectorAll('[data-\(token)]').forEach(e=>e.removeAttribute('data-\(token)'));delete window.\(token);delete window.\(token)Handler;void 0")
+        guard clicked || focused else{throw HostError.unavailable("Strict native click was not observed")}
+    }
     func nativeButton(_ id:String)throws->NSButton{guard let button=controller.glassHeader.glass.contentView?.subviews.compactMap({$0 as? NSButton}).first(where:{$0.identifier?.rawValue==id}) else{throw HostError.unavailable("Native button not found: "+id)};return button}
     func capture(_ name:String)async throws{
         guard !secureSheetVisible() else{throw HostError.denied("Screenshot intentionally blocked while native credential sheet is visible")}
@@ -127,10 +201,15 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
         let process=Process();process.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture");process.arguments=["-x","-o","-l",String(window.windowNumber),file.path];process.environment=SubprocessEnvironment.utility();try process.run();try await waitForProcess(process,seconds:30)
         guard process.terminationStatus==0,let image=NSImage(contentsOf:file),image.size.width>500 else{throw HostError.unavailable("Actual AppKit capture failed")};screenshots.append(file.lastPathComponent)
     }
-    func address(_ url:String)async throws{
+    func address(_ url:String,nativeOnly:Bool=false)async throws{
         mark("active browser address entry")
-        try await clickElement("document.querySelector('.right-panel:not([hidden]) input[aria-label=\"网页地址\"]')")
-        NSApp.sendAction(NSSelectorFromString("selectAll:"),to:nil,from:nil);type(url);type("\r",keyCode:36);mark("active browser address submitted")
+        let target="document.querySelector('.right-panel:not([hidden]) input[aria-label=\"网页地址\"]')"
+        if nativeOnly{try await clickNativeOnlyElement(target)}else{try await clickElement(target)}
+        NSApp.sendAction(NSSelectorFromString("selectAll:"),to:nil,from:nil);type(url)
+        try await wait("native browser address entry commits typed URL"){(try? await self.evaluate(self.controller.workspace,"\(target).value")) as? String==url}
+        let submit="document.querySelector('.right-panel:not([hidden]) button[aria-label=\"打开网址\"]')"
+        if nativeOnly{try await clickNativeOnlyElement(submit)}else{try await clickElement(submit)}
+        mark("active browser address submitted")
     }
     func snapshot()throws->[String:Any]?{
         let documents=privateRoot.appendingPathComponent("Documents")
@@ -147,13 +226,16 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
         try await wait(name){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('[data-testid=document-editor]')")) as? Bool==true}
     }
     func runRealBrowserPreflight()async throws{
+        let previousZoom=controller.workspace.pageZoom;defer{controller.workspace.pageZoom=previousZoom}
+        controller.workspace.pageZoom=1.15
         try await newDocumentForAcceptance("new document for real browser acceptance")
-        _=try await evaluate(controller.workspace,"document.querySelector('[aria-label=\"新增工作页\"]').click();void 0")
+        try await clickNativeOnlyElement("document.querySelector('[aria-label=\"新增工作页\"]')")
         try await wait("real browser tab menu"){(try? await self.elementVisible(".add-tab-wrap .popover-menu"))==true}
-        _=try await evaluate(controller.workspace,"Array.from(document.querySelectorAll('.add-tab-wrap .popover-menu button')).find(e=>e.textContent.includes('新网页')).click();void 0")
+        try await clickNativeOnlyElement("Array.from(document.querySelectorAll('.add-tab-wrap .popover-menu button')).find(e=>e.textContent.includes('新网页'))")
+        record("real browser preflight uses strict native clicks at 115% zoom",true)
         let pages=[("example","https://example.com/","example.com","This domain is for use"),("apple-swift","https://developer.apple.com/documentation/swift","developer.apple.com","Swift includes modern features")]
         for (name,addressValue,host,needle) in pages{
-            try await address(addressValue)
+            try await address(addressValue,nativeOnly:true)
             try await wait("real public webpage \(name) renders text",seconds:45){
                 guard let url=self.controller.browser.webView.url,url.host==host,!self.controller.browser.webView.isLoading else{return false}
                 return (try? await self.evaluate(self.controller.browser.webView,"(document.body?.textContent||'').includes('\(needle)')")) as? Bool==true
@@ -163,23 +245,49 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             try await capture("real-browser-\(name)")
             let content=try await controller.browser.readingContent()
             record("real public webpage \(name) native reader extracts text",content["text"]?.contains(needle)==true,"\(content["text"]?.count ?? 0) characters")
-            try await clickElement("Array.from(document.querySelectorAll('.right-panel:not([hidden]) button')).find(e=>e.textContent==='阅读模式')")
+            try await clickNativeOnlyElement("Array.from(document.querySelectorAll('.right-panel:not([hidden]) button')).find(e=>e.textContent==='阅读模式')")
             try await wait("real public webpage \(name) reader UI"){(try? await self.evaluate(self.controller.workspace,"document.querySelector('.browser-reader:not([hidden]) p')?.textContent.includes('\(needle)')")) as? Bool==true}
             try await capture("real-browser-\(name)-reader")
-            try await clickElement("Array.from(document.querySelectorAll('.right-panel:not([hidden]) button')).find(e=>e.textContent==='原网页')")
+            try await clickNativeOnlyElement("Array.from(document.querySelectorAll('.right-panel:not([hidden]) button')).find(e=>e.textContent==='原网页')")
             let geometry=try await evaluate(controller.browser.webView,"JSON.stringify((()=>{const e=Array.from(document.querySelectorAll('h1,h2,p')).find(e=>e.textContent.includes('\(needle)'));if(!e)return null;e.scrollIntoView({block:'center'});const r=document.createRange();r.selectNodeContents(e);return Array.from(r.getClientRects()).filter(r=>r.width>2&&r.height>2).slice(0,2).map(r=>({x:r.x,y:r.y,width:r.width,height:r.height}))})())") as? String ?? "[]"
             let lines=try JSONSerialization.jsonObject(with:Data(geometry.utf8)) as! [[String:Double]]
             guard let first=lines.first,let last=lines.last else{throw HostError.unavailable("No selectable real webpage text rectangle")}
-            let frame=controller.browser.webView.frame,start=NSPoint(x:frame.minX+first["x"]!+1,y:frame.minY+first["y"]!+first["height"]!/2),end=NSPoint(x:frame.minX+last["x"]!+last["width"]!/2-1,y:frame.minY+last["y"]!+last["height"]!/2)
+            let frame=controller.browser.webView.frame,zoom=Double(controller.browser.webView.pageZoom),start=NSPoint(x:frame.minX+(first["x"]!+1)*zoom,y:frame.minY+(first["y"]!+first["height"]!/2)*zoom),end=NSPoint(x:frame.minX+(last["x"]!+last["width"]!/2-1)*zoom,y:frame.minY+(last["y"]!+last["height"]!/2)*zoom)
             mouse(.leftMouseDown,at:start)
             for step in 1...8{let fraction=Double(step)/8;mouse(.leftMouseDragged,at:NSPoint(x:start.x+(end.x-start.x)*fraction,y:start.y+(end.y-start.y)*fraction));await pause(30)}
             mouse(.leftMouseUp,at:end);mouse(.mouseMoved,at:start);await pause(400)
             try await wait("real public webpage \(name) native selection"){self.controller.browser.selection != nil}
+            guard let selected=controller.browser.selection,let selectedText=selected["text"] as? String,let selectedRects=selected["rects"] as? [[String:Double]],let lastRect=selectedRects.last else{throw HostError.unavailable("Real webpage selection payload is incomplete")}
             guard let quote=controller.window?.contentView?.subviews.compactMap({$0 as? NSButton}).first(where:{!$0.isHidden && $0.title.contains("引用选定")}) else{throw HostError.unavailable("Real webpage quote button is not visible")}
-            quote.performClick(nil)
-            try await clickElement("document.querySelector('[aria-labelledby=\"quote-dialog-title\"] .button.primary')")
-            try await wait("real public webpage \(name) quote committed"){guard let snapshot=try? self.snapshot(),let sources=snapshot["sources"] as? [[String:Any]] else{return false};return sources.contains{URL(string:$0["url"] as? String ?? "")?.host==host && ($0["excerpt"] as? String)?.contains(needle)==true}}
-            record("real public webpage \(name) selection quote preserves native URL",true)
+            let expected=NSRect(x:min(max(frame.minX+8,frame.minX+(lastRect["x"] ?? 0)*zoom),frame.maxX-164),y:min(frame.maxY-38,max(frame.minY+4,frame.minY+((lastRect["y"] ?? 0)+(lastRect["height"] ?? 0))*zoom+8)),width:156,height:30)
+            record("real webpage \(name) quote overlay follows native selection at 115% workspace zoom",abs(quote.frame.minX-expected.minX)<1 && abs(quote.frame.minY-expected.minY)<1 && quote.frame.width==156 && quote.frame.height==30)
+            clickNative(quote)
+            try await wait("real public webpage \(name) quote confirmation"){(try? await self.elementVisible("[aria-labelledby=\"quote-dialog-title\"] .button.primary"))==true}
+            let dialog=try await evaluate(controller.workspace,"JSON.stringify((()=>{const d=document.querySelector('[aria-labelledby=\"quote-dialog-title\"]');return {title:d.querySelector('p')?.textContent,text:d.querySelector('.quote-preview')?.textContent,target:d.querySelector('select')?.value}})())") as? String ?? "{}"
+            let dialogValue=try JSONSerialization.jsonObject(with:Data(dialog.utf8)) as! [String:Any]
+            let pageTitle=try await evaluate(controller.browser.webView,"document.title") as? String ?? ""
+            record("real webpage \(name) quote confirmation shows title and excerpt",dialogValue["title"] as? String==pageTitle && dialogValue["text"] as? String==selectedText,dialog)
+            try await capture("real-browser-\(name)-quote-dialog")
+            try await clickNativeOnlyElement("document.querySelector('[aria-labelledby=\"quote-dialog-title\"] .button.primary')")
+            try await wait("real public webpage \(name) quote committed"){guard let snapshot=try? self.snapshot(),let sources=snapshot["sources"] as? [[String:Any]],let target=dialogValue["target"] as? String,let sections=snapshot["sections"] as? [[String:Any]],let section=sections.first(where:{$0["id"] as? String==target}),let blocks=section["blocks"] as? [[String:Any]] else{return false};return blocks.contains{$0["kind"] as? String=="quote"} && sources.contains{URL(string:$0["url"] as? String ?? "")?.host==host && ($0["excerpt"] as? String)?.contains(needle)==true}}
+            let quoted=try snapshot()!,sources=quoted["sources"] as! [[String:Any]],sections=quoted["sections"] as! [[String:Any]]
+            let source=sources.first{$0["excerpt"] as? String==selectedText && URL(string:$0["url"] as? String ?? "")?.host==host}
+            let target=sections.first{$0["id"] as? String==(dialogValue["target"] as? String)}
+            let sourceId=source?["id"] as? String ?? ""
+            let block=((target?["blocks"] as? [[String:Any]]) ?? []).first{$0["kind"] as? String=="quote" && $0["sourceId"] as? String==sourceId}
+            let capturedAt=source?["capturedAt"] as? String ?? ""
+            let dateIsValid=(try? ISO8601DateFormatter().date(from:capturedAt)) != nil
+            record("real public webpage \(name) quote preserves title/date/URL/excerpt/target",source?["title"] as? String==pageTitle && source?["url"] as? String==addressValue && dateIsValid && block?["html"] as? String != nil)
+            if let quoteBlockID=block?["id"] as? String{
+                try await clickNativeOnlyElement("document.querySelector('#block-\(quoteBlockID) [aria-label=\"编辑引用\"]')")
+                editorKey("",code:124,modifiers:[.command])
+                type(" [引用正文已编辑]")
+                try await wait("real public webpage \(name) edited quote checkpoint"){
+                    guard let edited=try? self.snapshot(),let editedSource=(edited["sources"] as? [[String:Any]])?.first(where:{$0["id"] as? String==sourceId}),let editedBlock=((edited["sections"] as? [[String:Any]] ?? []).flatMap{$0["blocks"] as? [[String:Any]] ?? []}).first(where:{$0["id"] as? String==quoteBlockID}) else{return false}
+                    return editedSource["excerpt"] as? String==selectedText && (editedBlock["html"] as? String ?? "").contains("引用正文已编辑")
+                }
+                record("real public webpage \(name) quote body is editable without changing source excerpt",true)
+            }
             try await capture("real-browser-\(name)-quote")
         }
     }
@@ -199,22 +307,27 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
                     if let data=try? JSONSerialization.data(withJSONObject:failure,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:self.output.appendingPathComponent("document-review-watchdog.json"))}
                     fputs("FAIL document-review preflight watchdog after 180s; isolated worker stopped.\n",stderr);fflush(stderr);exit(124)
                 }
-            }else if preflight{startPreflightWatchdog(output:output)}else{startFullAcceptanceWatchdog(output:output)}
+            }else if acceptanceGapsPreflight{startPreflightWatchdog(output:output,seconds:600)}else if preflight{startPreflightWatchdog(output:output)}else{startFullAcceptanceWatchdog(output:output)}
             guard FileManager.default.fileExists(atPath:resources.appendingPathComponent("Workspace/index.html").path),!FileManager.default.fileExists(atPath:privateRoot.path) else{throw HostError.invalid("Require complete real app and a fresh synthetic session directory")}
             if documentReviewPreflight{try requirePickerAuthorization()}
             else if !modelCancelPreflight{try requirePickerAuthorization();configureDisplay()}
             if !modelCancelPreflight && !documentReviewPreflight{if let icon=NSImage(contentsOf:resources.appendingPathComponent("AppIcon.icns")){NSApp.applicationIconImage=icon;record("original logo app icon decodes",icon.size.width>0)}else{record("original logo app icon decodes",false)}}
             if (preflight || realBrowserPreflight) && secret?.isEmpty==false{throw HostError.denied("Secret-free native modes refuse live credentials even when invoked directly")}
             if secret?.isEmpty==false{liveGate=["status":"not_started","reason":"Native prerequisites must pass before the secure field and bounded live smoke","maximum":2]}
-            let acceptancePolicy:[String:Any]?=secret?.isEmpty==false ? ["maximumModelRequests":2,"allowedModelOrigin":"https://api.deepseek.com"]:nil
+            let acceptancePolicy:[String:Any]?=secret?.isEmpty==false ? ["maximumModelRequests":2,"allowedModelOrigin":modelTarget.origin,"allowedModelPathPrefix":modelTarget.pathPrefix]:nil
             var service=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialStore:sessionCredentialStore,credentialStorageDescription:"本次测试进程内存（不写入钥匙串或磁盘凭据）",credentialSaveAction:"保存到测试内存",acceptancePolicy:acceptancePolicy)
             controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:service);controller.present();controller.window?.acceptsMouseMovedEvents=true
             NSApp.activate(ignoringOtherApps:true);controller.window?.makeKeyAndOrderFront(nil);_=NSRunningApplication.current.activate(options:[.activateAllWindows,.activateIgnoringOtherApps]);await pause(300)
             try await wait("full React workspace"){(try? await self.evaluate(self.controller.workspace,"document.body.innerText.includes('发现资料')")) as? Bool==true}
             if modelCancelPreflight{try await runModelCancelPreflight()}
             else if documentReviewPreflight{try await runDocumentReviewPreflight()}
+            else if editorPreflight{try await runEditorPreflight()}
+            else if imePreflight{try await runIMEPreflight()}
             else if realBrowserPreflight{try await runRealBrowserPreflight()}
             else if importPreflight{try await runImportChecks()}
+            else if acceptanceGapsPreflight{try await runAcceptanceGapsPreflight()}
+            else if savePickerPreflight{try await runSavePickerPreflight()}
+            else if publicMediaPreflight{try await runPublicMediaPreflight()}
             else{
             _=try await evaluate(controller.workspace,"window.maviso.request('host.ready').then(x=>window.__nativeCapabilities=x);void 0")
             try await wait("actual bundled Node worker"){(try? await self.evaluate(self.controller.workspace,"window.__nativeCapabilities?.taskLauncher===true")) as? Bool==true}
@@ -263,13 +376,15 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             try await capture("selection-hover-native-quote")
             try await wait("native quote button visible"){self.controller.window?.contentView?.subviews.compactMap({$0 as? NSButton}).contains{!$0.isHidden && $0.title.contains("引用选定")}==true}
             guard let quote=controller.window?.contentView?.subviews.compactMap({$0 as? NSButton}).first(where:{!$0.isHidden && $0.title.contains("引用选定")}) else{throw HostError.unavailable("Native quote button is not visible")}
-            quote.performClick(nil)
+            clickNative(quote)
             try await wait("quote confirmation dialog"){(try? await self.elementVisible("[aria-labelledby=\"quote-dialog-title\"] .button.primary"))==true}
-            try await clickElement("document.querySelector('[aria-labelledby=\"quote-dialog-title\"] .button.primary')")
+            try await clickNativeOnlyElement("document.querySelector('[aria-labelledby=\"quote-dialog-title\"] .button.primary')")
             try await wait("quote committed into current second section"){guard let value=try? self.snapshot(),let sections=value["sections"] as? [[String:Any]],sections.count>1,let blocks=sections[1]["blocks"] as? [[String:Any]] else{return false};return blocks.contains{$0["kind"] as? String=="quote"}}
             let quoted=try snapshot()!,sections=quoted["sections"] as! [[String:Any]],sources=quoted["sources"] as! [[String:Any]]
             let source=sources.first{$0["excerpt"] as? String==text}
-            record("quote provenance and current section are preserved",source?["url"] as? String==sourceURL && source?["capturedAt"] as? String != nil && !(sections[0]["blocks"] as? [[String:Any]] ?? []).contains{$0["kind"] as? String=="quote"})
+            let sourceId=source?["id"] as? String ?? ""
+            let quoteBlock=((sections[1]["blocks"] as? [[String:Any]]) ?? []).first{$0["kind"] as? String=="quote" && $0["sourceId"] as? String==sourceId}
+            record("quote provenance and current section are preserved",source?["url"] as? String==sourceURL && source?["title"] as? String==firstBrowser.webView.title && (try? ISO8601DateFormatter().date(from:source?["capturedAt"] as? String ?? "")) != nil && quoteBlock != nil && !(sections[0]["blocks"] as? [[String:Any]] ?? []).contains{$0["kind"] as? String=="quote"})
             try await capture("full-workspace-light")
             let themeControl=controller.glassHeader.themeControl
             click(themeControl.convert(NSPoint(x:themeControl.bounds.width*0.75,y:themeControl.bounds.midY),to:controller.window!.contentView!))
@@ -364,12 +479,13 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             try await runImportChecks()
             if !preflight,let secret,!secret.isEmpty{
                 guard checks.allSatisfy(\.passed) else{liveGate=["status":"blocked","reason":"preceding_native_checks_failed"];throw HostError.unavailable("Paid acceptance blocked because an earlier native/UI/import check failed")}
-                liveGate=["status":"running","maximum":2];liveGate=try await runBoundedNativeModelSmoke(secret:secret)
+                liveGate=["status":"running","maximum":2];liveGate=try await runBoundedNativeModelSmoke(secret:secret,target:modelTarget)
             }
             }
         }catch{
+            if documentReviewPreflight{await saveDocumentReviewSessionDiagnostic()}
             if liveGate["status"] as? String=="running"{liveGate["status"]="failed"}
-            let detail:String
+            var detail:String
             if documentReviewPreflight,let host=error as? HostError{detail=String((host.errorDescription ?? "Document review preflight failed").prefix(220))}
             else if documentReviewPreflight,let worker=error as? WorkerFailure{detail=String(worker.message.prefix(220))}
             else if documentReviewPreflight{
@@ -381,6 +497,14 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
             }
             else{
                 detail=error.localizedDescription
+                if acceptanceGapsPreflight || importPreflight || savePickerPreflight || publicMediaPreflight{
+                    let diagnostic=error as NSError
+                    var message=diagnostic.localizedDescription.components(separatedBy:.newlines).first ?? ""
+                    if let exception=diagnostic.userInfo["WKJavaScriptExceptionMessage"] as? String{message += "; " + exception}
+                    if let line=diagnostic.userInfo["WKJavaScriptExceptionLineNumber"] as? Int{message += "; line " + String(line)}
+                    message=message.replacingOccurrences(of:#"/(?:Users|private/var|var/folders)/[^\s)\]}]+"#,with:"[path]",options:.regularExpression)
+                    detail="Native preflight failed (\(diagnostic.domain) code \(diagnostic.code)): \(String(message.prefix(300)))"
+                }
                 if realBrowserPreflight,let webView=controller?.browser.webView{
                     let diagnostic=(try? await evaluate(webView,"JSON.stringify({url:location.href,title:document.title,readyState:document.readyState,text:(document.body?.textContent||'').slice(0,500),visible:(document.body?.innerText||'').slice(0,500)})")) as? String ?? "{}"
                     try? Data(diagnostic.utf8).write(to:output.appendingPathComponent("runtime-browser-diagnostic.json"))
@@ -392,7 +516,7 @@ struct IntegrationCheck:Codable{let name:String,passed:Bool,detail:String}
         controller?.shutdown()
         if let originalMode{_=CGDisplaySetDisplayMode(CGMainDisplayID(),originalMode,nil)}
         let passed=checks.allSatisfy(\.passed)
-        let scope=documentReviewPreflight ? "DOCUMENT-REVIEW PREFLIGHT: fixed synthetic DOCX import, bundled original-layout preview, editable table and HTML save; no API or credential use; no Office compatibility certification" : modelCancelPreflight ? "MODEL-CANCEL UI PREFLIGHT: real AppKit secure prompt and V4.1 React settings from empty home; no credential typed, no worker/API/import/preview/export gates run" : realBrowserPreflight ? "REAL-BROWSER PREFLIGHT: production WKWebView with public Example.com and Apple Swift pages; visible body, native reader and native selection quote; no API or credential use" : importPreflight ? "IMPORT PREFLIGHT: real NSOpenPanel and bundled worker import of one public synthetic TXT; no API or credential use" : preflight ? "PARTIAL UI PREFLIGHT: real React/AppKit and pinned Node worker; converter/media/live/release gates NOT RUN":"real full React workspace + bundled native worker and runtime; public synthetic inputs only"
+        let scope=documentReviewPreflight ? "DOCUMENT-REVIEW PREFLIGHT: fixed synthetic DOCX import, bundled original-layout preview, editable table and HTML save; no API or credential use; no Office compatibility certification" : modelCancelPreflight ? "MODEL-CANCEL UI PREFLIGHT: real AppKit secure prompt and V4.1 React settings from empty home; no credential typed, no worker/API/import/preview/export gates run" : realBrowserPreflight ? "REAL-BROWSER PREFLIGHT: production WKWebView with public Example.com and Apple Swift pages; visible body, native reader and native selection quote; no API or credential use" : importPreflight ? "IMPORT PREFLIGHT: real NSOpenPanel and bundled worker import of one public synthetic TXT; no API or credential use" : acceptanceGapsPreflight ? "ACCEPTANCE-GAPS PREFLIGHT: strict native C06/C07/C08/O02 operations with bundled worker; no live model success claimed; no API or credential use" : savePickerPreflight ? "SAVE-PICKER PREFLIGHT: exact native keyboard filename and owned HTML destination; no API or credential use" : publicMediaPreflight ? "PUBLIC-MEDIA PREFLIGHT: real W3 image acquisition, independent byte comparison, Markdown export and real public failure-source retention; no API or credential use" : preflight ? "PARTIAL UI PREFLIGHT: real React/AppKit and pinned Node worker; converter/media/live/release gates NOT RUN":"real full React workspace + bundled native worker and runtime; public synthetic inputs only"
         let evidence:[String:Any]=["status":passed ? (documentReviewPreflight ? "document_review_preflight_passed" : preflight ? "partial_ui_passed":"passed"):"failed","scope":scope,"checks":checks.map{["name":$0.name,"passed":$0.passed,"detail":$0.detail] as [String:Any]},"screenshots":screenshots,"liveModelGate":liveGate,"candidateResources":documentReviewPreflight ? resources.path : "not_applicable","harnessExecutable":documentReviewPreflight ? (CommandLine.arguments.first ?? "unknown") : "not_applicable","microsoftOffice":NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.microsoft.Powerpoint") == nil ? "not_available_on_runner; no Microsoft Office compatibility certification":"installed; separate Office-open verification required","os":ProcessInfo.processInfo.operatingSystemVersionString]
         if let data=try? JSONSerialization.data(withJSONObject:evidence,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("results.json"))}
         // Private recovery state is synthetic but not an intended evidence artifact.
@@ -408,19 +532,29 @@ MainActor.assumeIsolated{
         exit(runFormalKeychainFixtureBlocking(directory:URL(fileURLWithPath:CommandLine.arguments[index+1]),scenario:scenario))
     }
     setbuf(stdout,nil)
+    let target:AcceptanceModelTarget
+    do{target=try AcceptanceModelTarget.parse(CommandLine.arguments)}catch{fputs("Invalid acceptance model target.\n",stderr);exit(64)}
     if CommandLine.arguments.contains("--formal-live") || CommandLine.arguments.contains("--formal-offline"){
         let offline=CommandLine.arguments.contains("--formal-offline")
         guard !(offline && CommandLine.arguments.contains("--formal-live")),let index=CommandLine.arguments.firstIndex(of:"--resources"),CommandLine.arguments.indices.contains(index+1) else{exit(64)}
         let marker=URL(fileURLWithPath:CommandLine.arguments[index+1]).appendingPathComponent("OFFLINE-SYNTHETIC-PROVIDER.json")
         guard FileManager.default.fileExists(atPath:marker.path)==offline else{exit(65)}
-        guard getenv("MAVISO_DEEPSEEK_TEST_KEY")==nil,let secret=readLine(),!secret.isEmpty,secret.utf8.count<=190,!secret.contains("\r"),!secret.contains("\0"),(!offline || secret.hasPrefix("OFFLINE_INVALID_")) else{exit(65)}
-        let app=NSApplication.shared,delegate=IntegrationVerifier(acceptanceSecret:secret);app.delegate=delegate;app.setActivationPolicy(.regular);app.run();exit(1)
+        guard getenv("MAVISO_MODEL_TEST_KEY")==nil,getenv("MAVISO_DEEPSEEK_TEST_KEY")==nil,let secret=readLine(),!secret.isEmpty,secret.utf8.count<=190,!secret.contains("\r"),!secret.contains("\0"),(!offline || secret.hasPrefix("OFFLINE_INVALID_")) else{exit(65)}
+        let app=NSApplication.shared,delegate=IntegrationVerifier(acceptanceSecret:secret,modelTarget:target);app.delegate=delegate;app.setActivationPolicy(.regular);app.run();exit(1)
+    }
+    if CommandLine.arguments.contains("--generation-race-live"){
+        guard getenv("MAVISO_MODEL_TEST_KEY")==nil,getenv("MAVISO_DEEPSEEK_TEST_KEY")==nil,
+              let secret=readLine(),!secret.isEmpty,secret.utf8.count<=190,
+              !secret.contains("\r"),!secret.contains("\0") else{exit(65)}
+        let app=NSApplication.shared,delegate=IntegrationVerifier(acceptanceSecret:secret,modelTarget:target);app.delegate=delegate;app.setActivationPolicy(.regular);app.run();exit(1)
     }
     let documentReview=CommandLine.arguments.contains("--document-review-preflight")
-    let guardedKeys=["MAVISO_DEEPSEEK_TEST_KEY","OPENAI_API_KEY","DEEPSEEK_API_KEY","ANTHROPIC_API_KEY","GEMINI_API_KEY","GROQ_API_KEY","MISTRAL_API_KEY","COHERE_API_KEY","AZURE_OPENAI_API_KEY"]
+    let guardedKeys=["MAVISO_MODEL_TEST_KEY","MAVISO_DEEPSEEK_TEST_KEY","OPENAI_API_KEY","DEEPSEEK_API_KEY","ANTHROPIC_API_KEY","GEMINI_API_KEY","GROQ_API_KEY","MISTRAL_API_KEY","COHERE_API_KEY","AZURE_OPENAI_API_KEY"]
     if documentReview && guardedKeys.contains(where:{getenv($0) != nil}){fputs("Document review preflight refuses any configured API credential environment variable; no value was read or used.\n",stderr);exit(65)}
-    let secret=documentReview ? nil : getenv("MAVISO_DEEPSEEK_TEST_KEY").map{String(cString:$0)}
-    guard unsetenv("MAVISO_DEEPSEEK_TEST_KEY")==0 else{exit(70)}
-    if (CommandLine.arguments.contains("--workspace-preflight") || CommandLine.arguments.contains("--model-cancel-preflight") || CommandLine.arguments.contains("--real-browser-preflight") || CommandLine.arguments.contains("--import-preflight") || CommandLine.arguments.contains("--launch-smoke")) && secret?.isEmpty==false{fputs("Secret-free native modes refuse live credentials.\n",stderr);exit(65)}
-    let app=NSApplication.shared,delegate=IntegrationVerifier(acceptanceSecret:secret);app.delegate=delegate;app.setActivationPolicy(.regular);app.run()
+    let secretFreeMode=documentReview || CommandLine.arguments.contains("--invalid-key-preflight") || CommandLine.arguments.contains("--shipped-lifecycle-preflight") || CommandLine.arguments.contains(where:{["--workspace-preflight","--model-cancel-preflight","--real-browser-preflight","--import-preflight","--editor-preflight","--ime-preflight","--acceptance-gaps-preflight","--save-picker-preflight","--public-media-preflight","--launch-smoke"].contains($0)})
+    if secretFreeMode && guardedKeys.contains(where:{getenv($0) != nil}){fputs("Secret-free native mode refuses configured API credentials.\n",stderr);exit(65)}
+    let secret=documentReview ? nil : (getenv("MAVISO_MODEL_TEST_KEY") ?? getenv("MAVISO_DEEPSEEK_TEST_KEY")).map{String(cString:$0)}
+    guard unsetenv("MAVISO_MODEL_TEST_KEY")==0,unsetenv("MAVISO_DEEPSEEK_TEST_KEY")==0 else{exit(70)}
+    if secretFreeMode && secret?.isEmpty==false{fputs("Secret-free native modes refuse live credentials.\n",stderr);exit(65)}
+    let app=NSApplication.shared,delegate=IntegrationVerifier(acceptanceSecret:secret,modelTarget:target);app.delegate=delegate;app.setActivationPolicy(.regular);app.run()
 }

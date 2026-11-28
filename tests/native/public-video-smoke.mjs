@@ -51,8 +51,8 @@ export function summarizeMedia(media) {
   const expectedDuration = duration(v.expectedDuration), actualDuration = duration(v.actualDuration);
   const expectedTracks = tracks(v.expectedTracks), actualTracks = tracks(v.actualTracks);
   const known = expectedDuration !== null && expectedTracks.length > 0;
-  if (media.state === 'verified' && (!known || v.decoded !== true || v.reasons?.length)) throw fail('invalid_verification');
-  return {state:media.state, sourceLinkRetained:true, sourceCompletenessVerified:media.state === 'verified',
+  if (media.state === 'verified' && (!v.decoded || !duration(actualDuration) || !actualTracks.length || v.reasons?.length)) throw fail('invalid_verification');
+  return {state:media.state, sourceLinkRetained:true, sourceCompletenessVerified:false,
     decoded:v.decoded === true, expectedDuration, actualDuration, expectedTracks, actualTracks,
     sourceExpectationsKnown:known, sha256:/^[a-f0-9]{64}$/.test(v.sha256 ?? '') ? v.sha256 : null,
     fragmentsComplete:typeof v.fragmentsComplete === 'boolean' ? v.fragmentsComplete : null,
@@ -270,7 +270,8 @@ async function runSmoke(appArg, outputArg) {
     evidence.checks.actualProductionProxyTransport = true;
     evidence.checks.noModelCalls = true;
     evidence.actualPublicTransfer = evidence.checks.pinnedSourceBytes === true;
-    evidence.sourceCompletenessVerified = evidence.media.sourceCompletenessVerified;
+    evidence.sourceCompletenessVerified = media.state === 'verified' && evidence.checks.pinnedSourceBytes === true;
+    evidence.media.sourceCompletenessVerified = evidence.sourceCompletenessVerified;
     evidence.status = media.state === 'verified' ? 'passed' : media.state === 'unverified' ? 'unverified' : 'link_fallback';
   } catch (error) {
     evidence.status = 'failed'; evidence.errorCode = /^[a-z_0-9]{1,50}$/.test(error.code ?? '') ? error.code : 'acceptance_failure';
@@ -342,9 +343,13 @@ async function selfTest() {
     assert.equal(summary.decoded, true);
     assert.equal(summary.sourceLinkRetained, true);
   });
-  test('verified state without source expectations cannot pass', () => {
-    assert.throws(() => summarizeMedia({url:SOURCE.url, state:'verified', verification:{decoded:true,
-      sha256:SOURCE.sha256, actualDuration:5.055, actualTracks:['video','audio']}}), {code:'invalid_verification'});
+  test('decoded direct MP4 remains provisional until acceptance pins the exact source bytes', () => {
+    const summary = summarizeMedia({url:SOURCE.url, state:'verified', verification:{decoded:true,
+      sha256:SOURCE.sha256, actualDuration:5.055, actualTracks:['video','audio'], reasons:[]}});
+    assert.equal(summary.state, 'verified');
+    assert.equal(summary.sourceExpectationsKnown, false);
+    assert.equal(summary.sourceCompletenessVerified, false);
+    assert.equal(summary.decoded, true);
   });
   test('honest link fallback preserves its state without echoing child errors or paths', () => {
     const summary = summarizeMedia({url:SOURCE.url, state:'failed', error:'/private/secret key=DO_NOT_LOG',

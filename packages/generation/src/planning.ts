@@ -6,17 +6,19 @@ import {referenceImages} from './reference-images.ts';
 import type {PlanningOptions} from './reference-images.ts';
 import sanitizeHtml from 'sanitize-html';
 import {parseHTML} from 'linkedom';
+import {blockMediaKind,canonicalReference,matchMediaNode,matchMediaPoster} from '../../document/src/media-references.ts';
 
 export class GenerationError extends Error {readonly code:string;constructor(code:string,message:string){super(message);this.name='GenerationError';this.code=code;}}
 export function abort(signal?:AbortSignal):void {if(signal?.aborted)throw new DOMException('Generation cancelled; no partial result was published.','AbortError');}
 export function fail(code:string,message:string):never {throw new GenerationError(code,message);}
+export function referencePath(value:string):string {return canonicalReference(value);}
 export function snapshotRequest(request:GenerationRequest):GenerationRequest {const copy=structuredClone(request);copy.snapshot=freezeSnapshot(copy.snapshot);validateBrief(copy.brief,copy.snapshot);if(!copy.id||copy.id.length>200)fail('invalid_request','A bounded request ID is required.');if(!['16:9','4:3'].includes(copy.brief.aspectRatio)||!['A4','Letter'].includes(copy.brief.pageSize))fail('invalid_request','Unsupported page size or aspect ratio.');return copy;}
 const bindings=new WeakMap<object,string>();
 function fingerprint(request:GenerationRequest):string {return createHash('sha256').update(JSON.stringify({id:request.id,snapshot:request.snapshot,brief:request.brief})).digest('hex');}
 export function checkBinding(plan:GenerationPlan,request:GenerationRequest):void {const bound=bindings.get(plan);if(bound&&bound!==fingerprint(request))fail('stale_snapshot','This plan belongs to a different input snapshot or brief. Revalidate the edited plan against the intended version.');}
 export function localAVForSource(source:SourceRef,media:MediaAsset[]):MediaAsset[] {
- if(!source.relativePath)return [];
- return media.filter(item=>(item.kind==='video'||item.kind==='audio')&&item.sourceId===source.id&&item.relativePath===source.relativePath);
+ const sourcePath=source.relativePath;if(!sourcePath)return [];
+ return media.filter(item=>(item.kind==='video'||item.kind==='audio')&&item.sourceId===source.id&&!!item.relativePath&&referencePath(item.relativePath)===referencePath(sourcePath));
 }
 export function mayArchiveLocalMedia(media:MediaAsset):boolean {
  if(media.kind!=='video'&&media.kind!=='audio')return true;
@@ -27,24 +29,26 @@ export function mayArchiveLocalMedia(media:MediaAsset):boolean {
 }
 export function adopted(request:GenerationRequest):{blocks:ContentBlock[];media:MediaAsset[];sources:SourceRef[]} {
  const blocks=request.snapshot.sections.flatMap(section=>section.blocks);
- const mediaIds=new Set(blocks.flatMap(block=>block.mediaId?[block.mediaId]:[]));
- const inlineLinks=new Set<string>();
+ const mediaIds=new Set<string>();const sourceLinks=new Set<string>();
  for(const block of blocks){
+  const blockKind=blockMediaKind(block);
+  const associated=request.snapshot.media.find(item=>item.id===block.mediaId&&(!blockKind||item.kind===blockKind));
+  if(associated)mediaIds.add(associated.id);
   const {document}=parseHTML('<html><body>'+block.html+'</body></html>');
   for(const node of document.querySelectorAll('img,video,audio,source,a')){
-   for(const attribute of ['src','href','poster']){
-    const value=node.getAttribute(attribute);
-    if(value)inlineLinks.add(value);
+   if(node.localName==='a'){
+    const href=node.getAttribute('href');if(href)sourceLinks.add(referencePath(href));
+    continue;
    }
-   const id=node.getAttribute('data-media-id');
-   if(id)mediaIds.add(id);
+   const item=matchMediaNode(node,request.snapshot.media),poster=matchMediaPoster(node,request.snapshot.media);
+   if(item)mediaIds.add(item.id);
+   if(poster)mediaIds.add(poster.id);
   }
  }
- const media=request.snapshot.media.filter(item=>mediaIds.has(item.id)||
-  [item.relativePath,item.posterPath,item.url].some(path=>!!path&&inlineLinks.has(path)));
+ const media=request.snapshot.media.filter(item=>mediaIds.has(item.id));
  const sourceIds=new Set([...blocks.flatMap(block=>block.sourceId?[block.sourceId]:[]),...media.flatMap(item=>item.sourceId?[item.sourceId]:[])]);
  const sources=request.snapshot.sources.filter(source=>sourceIds.has(source.id)||
-  [source.relativePath,source.url].some(path=>!!path&&inlineLinks.has(path))).map(source=>{
+  [source.relativePath,source.url].some(path=>!!path&&sourceLinks.has(referencePath(path)))).map(source=>{
   const associated=localAVForSource(source,request.snapshot.media);
   if(!associated.length||associated.some(mayArchiveLocalMedia))return source;
   const copy={...source};

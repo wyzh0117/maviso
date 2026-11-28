@@ -1,16 +1,99 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,chmodSync,readFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,writeFileSync,chmodSync,readFileSync,rmSync,mkdirSync,existsSync,symlinkSync,realpathSync,readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
+function fakeRecoveryHarness(temp){const bin=join(temp,'MavisoIntegrationTest'),call=join(temp,'fixture-call.txt');writeFileSync(bin,'#!/bin/sh\n[ "$1" = --formal-keychain-fixture ] && [ "$3" = cleanup ] || exit 9\n[ -f "$2/scope.json" ] || exit 10\nprintf "%s\\n" "$2" > "$FIXTURE_CALL"\n');chmodSync(bin,0o755);return{bin,call};}
 test('secret-enabled acceptance refuses building and removes key from ordinary tool environments',()=>{
  const temp=mkdtempSync(join(tmpdir(),'maviso-secret-lifetime-'));try{
-  const probe=join(temp,'probe'),uname=join(temp,'uname');writeFileSync(uname,'#!/bin/sh\nif [ -n "${MAVISO_DEEPSEEK_TEST_KEY:-}" ];then echo inherited > "$PROBE_FILE";else echo absent > "$PROBE_FILE";fi\nprintf Darwin\n');chmodSync(uname,0o755);
+  const probe=join(temp,'probe'),uname=join(temp,'uname');writeFileSync(uname,'#!/bin/sh\nif [ -n "${MAVISO_MODEL_TEST_KEY:-}" ];then echo inherited > "$PROBE_FILE";else echo absent > "$PROBE_FILE";fi\nprintf Darwin\n');chmodSync(uname,0o755);
   const key='public-synthetic-key-lifetime-sentinel';
-  const result=spawnSync('bash',['scripts/native-integration-test.sh','--build-only'],{encoding:'utf8',env:{...process.env,PATH:temp+':'+process.env.PATH,PROBE_FILE:probe,MAVISO_DEEPSEEK_TEST_KEY:key}});
-  const missing=spawnSync('bash',['scripts/native-integration-test.sh','--run-only'],{encoding:'utf8',env:{...process.env,PATH:temp+':'+process.env.PATH,PROBE_FILE:probe,NATIVE_LIVE_REQUIRED:'1',MAVISO_DEEPSEEK_TEST_KEY:''}});
+  const result=spawnSync('bash',['scripts/native-integration-test.sh','--build-only'],{encoding:'utf8',env:{...process.env,PATH:temp+':'+process.env.PATH,PROBE_FILE:probe,MAVISO_MODEL_TEST_KEY:key}});
+  const missing=spawnSync('bash',['scripts/native-integration-test.sh','--run-only'],{encoding:'utf8',env:{...process.env,PATH:temp+':'+process.env.PATH,PROBE_FILE:probe,NATIVE_LIVE_REQUIRED:'1',MAVISO_MODEL_TEST_KEY:''}});
   assert.equal(missing.status,65);assert.match(missing.stderr,/skipped live gate cannot pass/);
   assert.equal(result.status,64);assert.match(result.stderr,/--run-only/);assert.equal(readFileSync(probe,'utf8').trim(),'absent');assert(!result.stdout.includes(key));assert(!result.stderr.includes(key));
+ }finally{rmSync(temp,{recursive:true,force:true})}
+});
+test('Keychain recovery inspects direct live scopes and child private sessions without deleting evidence roots',()=>{
+ const temp=mkdtempSync(join(tmpdir(),'maviso-keychain-recovery-'));try{
+  const {bin,call}=fakeRecoveryHarness(temp),direct=join(temp,'direct');mkdirSync(direct);writeFileSync(join(direct,'scope.json'),'{}');writeFileSync(join(direct,'keychain-owner.json'),'{}');
+  let result=spawnSync('bash',['scripts/native-keychain-recover.sh',bin,direct],{encoding:'utf8',env:{...process.env,FIXTURE_CALL:call}});
+  assert.equal(result.status,0,result.stderr);assert.equal(readFileSync(join(direct,'keychain-recovery.txt'),'utf8').trim(),'recovered_and_absent');assert.equal(readFileSync(call,'utf8').trim(),realpathSync(direct));assert(existsSync(direct));
+  rmSync(call);const out=join(temp,'child');mkdirSync(out);const session=join(out,'private-test-session');mkdirSync(session);const expectedSession=realpathSync(session);writeFileSync(join(session,'scope.json'),'{}');writeFileSync(join(session,'keychain-owner.json'),'{}');
+  result=spawnSync('bash',['scripts/native-keychain-recover.sh',bin,out],{encoding:'utf8',env:{...process.env,FIXTURE_CALL:call}});
+  assert.equal(result.status,0,result.stderr);assert.equal(readFileSync(join(out,'keychain-recovery.txt'),'utf8').trim(),'recovered_and_absent');assert.equal(readFileSync(call,'utf8').trim(),expectedSession);assert(!existsSync(session));
+ }finally{rmSync(temp,{recursive:true,force:true})}
+});
+test('Keychain recovery fails closed when ownership metadata is missing, unsafe or cleanup already failed',()=>{
+ const temp=mkdtempSync(join(tmpdir(),'maviso-keychain-recovery-'));try{
+  const {bin,call}=fakeRecoveryHarness(temp),empty=join(temp,'empty');mkdirSync(empty);
+  let result=spawnSync('bash',['scripts/native-keychain-recover.sh',bin,empty],{encoding:'utf8',env:{...process.env,FIXTURE_CALL:call}});
+  assert.equal(result.status,0,result.stderr);assert.equal(readFileSync(join(empty,'keychain-recovery.txt'),'utf8').trim(),'confirmed_absent');assert(!existsSync(call));
+  writeFileSync(join(empty,'keychain-cleanup.txt'),'false\n');result=spawnSync('bash',['scripts/native-keychain-recover.sh',bin,empty],{encoding:'utf8',env:{...process.env,FIXTURE_CALL:call}});
+  assert.notEqual(result.status,0);assert.equal(readFileSync(join(empty,'keychain-recovery.txt'),'utf8').trim(),'failed');assert(!existsSync(call));
+  rmSync(join(empty,'keychain-cleanup.txt'));writeFileSync(join(empty,'results.json'),'{');result=spawnSync('bash',['scripts/native-keychain-recover.sh',bin,empty],{encoding:'utf8',env:{...process.env,FIXTURE_CALL:call}});
+  assert.notEqual(result.status,0);assert.equal(readFileSync(join(empty,'keychain-recovery.txt'),'utf8').trim(),'failed');assert(!existsSync(call));rmSync(join(empty,'results.json'));
+  for(const value of ['[]','null','{"liveModelGate":true}','{"liveModelGate":[]}','{"liveModelGate":null}']){
+   writeFileSync(join(empty,'results.json'),value);result=spawnSync('bash',['scripts/native-keychain-recover.sh',bin,empty],{encoding:'utf8',env:{...process.env,FIXTURE_CALL:call}});
+   assert.notEqual(result.status,0,value);assert.equal(readFileSync(join(empty,'keychain-recovery.txt'),'utf8').trim(),'failed',value);assert(!existsSync(call));
+  }
+  rmSync(join(empty,'results.json'));
+  const externalMarker=join(temp,'external-marker.txt');writeFileSync(externalMarker,'KEEP');rmSync(join(empty,'keychain-recovery.txt'));symlinkSync(externalMarker,join(empty,'keychain-recovery.txt'));
+  result=spawnSync('bash',['scripts/native-keychain-recover.sh',bin,empty],{encoding:'utf8',env:{...process.env,FIXTURE_CALL:call}});
+  assert.notEqual(result.status,0);assert.equal(readFileSync(externalMarker,'utf8'),'KEEP');assert(!existsSync(call));rmSync(join(empty,'keychain-recovery.txt'));
+  const externalResults=join(temp,'external-results.json');writeFileSync(externalResults,'{}');symlinkSync(externalResults,join(empty,'results.json'));
+  result=spawnSync('bash',['scripts/native-keychain-recover.sh',bin,empty],{encoding:'utf8',env:{...process.env,FIXTURE_CALL:call}});
+  assert.notEqual(result.status,0);assert.equal(readFileSync(join(empty,'keychain-recovery.txt'),'utf8').trim(),'failed');assert.equal(readFileSync(externalResults,'utf8'),'{}');assert(!existsSync(call));rmSync(join(empty,'results.json'));rmSync(join(empty,'keychain-recovery.txt'));
+  const logScope=join(temp,'log-scope');mkdirSync(logScope);writeFileSync(join(logScope,'scope.json'),'{}');const externalLog=join(temp,'external-log.txt');writeFileSync(externalLog,'KEEP');symlinkSync(externalLog,join(logScope,'keychain-recovery.log'));
+  result=spawnSync('bash',['scripts/native-keychain-recover.sh',bin,logScope],{encoding:'utf8',env:{...process.env,FIXTURE_CALL:call}});
+  assert.notEqual(result.status,0);assert.equal(readFileSync(externalLog,'utf8'),'KEEP');assert(!existsSync(call));
+  const unsafe=join(temp,'unsafe');mkdirSync(unsafe);writeFileSync(join(unsafe,'scope.json'),'{}');writeFileSync(join(temp,'owner.json'),'{}');symlinkSync(join(temp,'owner.json'),join(unsafe,'keychain-owner.json'));
+  result=spawnSync('bash',['scripts/native-keychain-recover.sh',bin,unsafe],{encoding:'utf8',env:{...process.env,FIXTURE_CALL:call}});
+  assert.notEqual(result.status,0);assert.equal(readFileSync(join(unsafe,'keychain-recovery.txt'),'utf8').trim(),'failed');assert(!existsSync(call));
+ }finally{rmSync(temp,{recursive:true,force:true})}
+});
+test('native final gates remove document-review scratch on failure and signals',()=>{
+ const temp=mkdtempSync(join(tmpdir(),'maviso-final-gate-cleanup-'));try{
+  const binDir=join(temp,'bin'),resources=join(temp,'resources'),app=join(temp,'Maviso.app');mkdirSync(binDir);mkdirSync(resources);mkdirSync(app);
+  writeFileSync(join(binDir,'python3'),'#!/bin/sh\nif [ "$1" = -u ] && [ "$2" = -m ] && [ "$3" = http.server ];then exec /bin/sleep 60;fi\nexec /usr/bin/python3 "$@"\n');writeFileSync(join(binDir,'curl'),'#!/bin/sh\nexit 0\n');
+  const harness=join(temp,'fake-harness');writeFileSync(harness,`#!/bin/sh
+out=""
+previous=""
+for argument in "$@";do
+ if [ "$previous" = --output ];then out="$argument";fi
+ previous="$argument"
+done
+[ -n "$out" ] || exit 90
+mkdir -p "$out"
+case " $* " in
+ *" --acceptance-gaps-preflight "*) printf '%s\\n' '{"status":"partial_ui_passed","checks":[{"passed":true}]}' > "$out/results.json";exit 0;;
+ *" --document-review-preflight "*)
+  case "$REVIEW_SCENARIO" in
+   fail) printf '%s\\n' '{"status":"failed","checks":[{"passed":false}]}' > "$out/results.json";exit 17;;
+   term) kill -TERM "$PPID";exit 0;;
+   int) kill -INT "$PPID";exit 0;;
+  esac;;
+esac
+printf '%s\\n' '{"status":"passed","checks":[{"passed":true}]}' > "$out/results.json"
+`);chmodSync(join(binDir,'python3'),0o755);chmodSync(join(binDir,'curl'),0o755);chmodSync(harness,0o755);
+  for(const scenario of ['fail','term','int']){
+   const home=join(temp,'home-'+scenario),downloads=join(home,'Downloads'),out=join(temp,'out-'+scenario);mkdirSync(downloads,{recursive:true});
+   const result=spawnSync('bash',['scripts/native-final-gates.sh',harness,resources,out,app],{encoding:'utf8',timeout:15000,env:{...process.env,HOME:home,PATH:binDir+':'+process.env.PATH,REVIEW_SCENARIO:scenario}});
+   assert.notEqual(result.status,0,scenario+': '+(result.stderr??''));assert.deepEqual(readdirSync(downloads).filter(name=>name.startsWith('maviso-document-review-')),[],scenario);
+   if(scenario==='fail')assert(existsSync(join(out,'gates/document-review/results.json')));
+  }
+  const staleOut=join(temp,'out-stale');mkdirSync(join(staleOut,'gates/workspace'),{recursive:true});const staleResult=join(staleOut,'gates/workspace/results.json');writeFileSync(staleResult,'{"status":"passed","checks":[{"passed":true}]}\n');
+  const stale=spawnSync('bash',['scripts/native-final-gates.sh',harness,resources,staleOut,app],{encoding:'utf8',timeout:15000,env:{...process.env,HOME:join(temp,'home-stale'),PATH:binDir+':'+process.env.PATH,REVIEW_SCENARIO:'fail'}});
+  assert.notEqual(stale.status,0);assert.equal(readFileSync(staleResult,'utf8'),'{"status":"passed","checks":[{"passed":true}]}\n');
+ }finally{rmSync(temp,{recursive:true,force:true})}
+});
+test('acceptance literal scanner detects credentials inside OOXML ZIP members by signature',()=>{
+ const temp=mkdtempSync(join(tmpdir(),'maviso-ooxml-scan-')),out=join(temp,'evidence'),root=join(temp,'root');mkdirSync(out);mkdirSync(root);try{
+  const source=readFileSync('scripts/native-integration-test.sh','utf8'),prefix='MAVISO_MODEL_TEST_KEY="$NATIVE_SECRET" python3 - "$OUT" "$ROOT" <<\'PY\'\n';
+  assert(source.includes(prefix));const python=source.split(prefix)[1].split('\nPY\n')[0],secret='public-synthetic-ooxml-secret-sentinel';
+  const make=spawnSync('python3',['-c','import pathlib,sys,zipfile\np=pathlib.Path(sys.argv[1])\nwith zipfile.ZipFile(p,"w",zipfile.ZIP_DEFLATED) as z:z.writestr("word/document.xml",sys.argv[2])',join(out,'synthetic.docx'),secret],{encoding:'utf8'});assert.equal(make.status,0,make.stderr);
+  const scan=spawnSync('python3',['-c',python,out,root],{encoding:'utf8',env:{...process.env,MAVISO_MODEL_TEST_KEY:secret}});
+  assert.notEqual(scan.status,0);assert.equal(readFileSync(join(out,'secret-literal-scan.txt'),'utf8').trim(),'failed; release blocked; matching artifacts removed');assert(!existsSync(join(out,'synthetic.docx')));assert(!scan.stdout.includes(secret));assert(!scan.stderr.includes(secret));
  }finally{rmSync(temp,{recursive:true,force:true})}
 });

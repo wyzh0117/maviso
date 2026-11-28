@@ -70,5 +70,5 @@ test('model.check sends a decodable PNG with valid chunk checksums to the actual
  assert.ok(imageURL.startsWith('data:image/png;base64,'));const png=Buffer.from(imageURL.split(',')[1],'base64');assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
  const compressed:Buffer[]=[];let offset=8,width=0,height=0;
  while(offset<png.length){const size=png.readUInt32BE(offset),kind=png.subarray(offset+4,offset+8),data=png.subarray(offset+8,offset+8+size);assert.equal(png.readUInt32BE(offset+8+size),crc32(Buffer.concat([kind,data])),`${kind.toString()} chunk checksum must be valid`);if(kind.toString()==='IHDR'){width=data.readUInt32BE(0);height=data.readUInt32BE(4)}if(kind.toString()==='IDAT')compressed.push(data);offset+=size+12}
- assert.equal(offset,png.length);assert.ok(width>0&&height>0);assert.ok(inflateSync(Buffer.concat(compressed)).length>=height);
+ assert.equal(offset,png.length);assert.equal(width,512,'vision probe must use a provider-compatible 512 pixel image');assert.equal(height,512);assert.ok(inflateSync(Buffer.concat(compressed)).length>=height);
 });

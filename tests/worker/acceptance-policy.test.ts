@@ -57,6 +57,23 @@ test('formal scope stops all subsequent dispatch after invalid authentication or
  }
 });
 
+test('compatible acceptance preserves a prefixed model origin and exact two-request sequence',async()=>{
+ const origin='https://maas.qianwenaiapi.com',prefix='/compatible-mode/v1';let calls=0;const fetcher=createAcceptanceFetch({maximumModelRequests:2,allowedModelOrigin:origin,allowedModelPathPrefix:prefix},async()=>{calls++;return new Response('{}')});
+ await assert.rejects(fetcher('https://api.deepseek.com/models'),{code:'acceptance_recipient'});
+ await assert.rejects(fetcher(origin+'/models'),{code:'acceptance_endpoint'});
+ await fetcher(origin+prefix+'/models');
+ await assert.rejects(fetcher(origin+'/compatible-mode/v1/models'),{code:'acceptance_sequence'});
+ await fetcher(origin+'/compatible-mode/v1/chat/completions',{method:'POST'});
+ await assert.rejects(fetcher(origin+'/compatible-mode/v1/chat/completions',{method:'POST'}),{code:'acceptance_budget'});
+ assert.equal(calls,2);assert.throws(()=>createAcceptanceFetch({maximumModelRequests:2,allowedModelOrigin:origin,allowedModelPathPrefix:'/v1/../admin'}));
+});
+test('public research bypasses the credentialed model acceptance transport',async()=>{
+ let modelCalls=0,publicCalls=0;const guarded=createAcceptanceFetch({maximumModelRequests:2,allowedModelOrigin:'https://maas.qianwenaiapi.com'},async()=>{modelCalls++;return new Response('{}')});
+ const publicFetch:typeof fetch=async input=>{publicCalls++;const url=new URL(input instanceof Request?input.url:String(input));assert.equal(url.hostname,'www.bing.com');assert.equal(new Headers(input instanceof Request?input.headers:undefined).has('authorization'),false);return new Response('<li class="b_algo"><h2><a href="https://example.com/">Public</a></h2><div class="b_caption"><p>Excerpt</p></div></li>',{headers:{'content-type':'text/html'}})};
+ const adapter=new ModelAdapter({id:'qwen',name:'Qwen',provider:'openai-compatible',protocol:'openai',baseURL:'https://maas.qianwenaiapi.com/compatible-mode/v1',model:'qwen3.8-flash',credentialOrigin:'https://maas.qianwenaiapi.com',timeoutMs:1000,maxOutputTokens:128},'synthetic-secret',{fetch:guarded,publicFetch,lookup:async()=>[{address:'93.184.216.34',family:4}]});
+ const rows=await adapter.search('public example',1);assert.equal(rows[0].url,'https://example.com/');assert.equal(modelCalls,0);assert.equal(publicCalls,1);
+});
+
 test('formal request outcomes record only bounded status/category/phase/duration without secret inputs',async()=>{
  const outcomes:any[]=[];let calls=0;
  const guarded=createAcceptanceFetch({maximumModelRequests:16,allowedModelOrigin:'https://api.deepseek.com',scope:'formal-keychain-ui-v1'},async()=>{
@@ -74,4 +91,34 @@ test('formal request outcomes record only bounded status/category/phase/duration
  ]);
  for(const event of outcomes){assert.ok(Number.isSafeInteger(event.elapsedMs)&&event.elapsedMs>=0);assert.deepEqual(Object.keys(event).sort(),['count','maximum','method','path','phase','httpStatus','errorCategory','elapsedMs'].sort())}
  assert.equal(/sensitive-provider-body|synthetic-secret|sensitive-prompt|Authorization/i.test(JSON.stringify(outcomes)),false);
+});
+
+test('invalid-key scope permits exactly one Qwen catalog GET and no retry or completion',async()=>{
+ const origin='https://maas.qianwenaiapi.com',prefix='/compatible-mode/v1';let calls=0;
+ const guarded=createAcceptanceFetch({maximumModelRequests:1,allowedModelOrigin:origin,allowedModelPathPrefix:prefix,scope:'invalid-key-v1'},async()=>{calls++;return new Response('',{status:401})});
+ await assert.rejects(guarded(origin+prefix+'/chat/completions',{method:'POST'}),{code:'acceptance_endpoint'});
+ await assert.rejects(guarded(origin+prefix+'/models',{method:'POST'}),{code:'acceptance_endpoint'});
+ await assert.rejects(guarded('https://api.deepseek.com/models'),{code:'acceptance_recipient'});
+ assert.equal(calls,0);
+ assert.equal((await guarded(origin+prefix+'/models')).status,401);
+ await assert.rejects(guarded(origin+prefix+'/models'),{code:'acceptance_terminal'});
+ assert.equal(calls,1);
+ for(const maximumModelRequests of [0,2,6,16])assert.throws(()=>createAcceptanceFetch({maximumModelRequests,allowedModelOrigin:origin,allowedModelPathPrefix:prefix,scope:'invalid-key-v1'}));
+ assert.throws(()=>createAcceptanceFetch({maximumModelRequests:1,allowedModelOrigin:'https://api.deepseek.com',scope:'invalid-key-v1'}));
+ assert.throws(()=>createAcceptanceFetch({maximumModelRequests:1,allowedModelOrigin:origin,allowedModelPathPrefix:'/v1',scope:'invalid-key-v1'}));
+});
+
+test('generation-race scope permits only six exact Qwen completion requests',async()=>{
+ const origin='https://maas.qianwenaiapi.com',prefix='/compatible-mode/v1';let calls=0;
+ const guarded=createAcceptanceFetch({maximumModelRequests:6,allowedModelOrigin:origin,allowedModelPathPrefix:prefix,scope:'generation-race-v1'},async()=>{calls++;return new Response('{}')});
+ await assert.rejects(guarded(origin+prefix+'/models'),{code:'acceptance_endpoint'});
+ await assert.rejects(guarded(origin+'/v1/tools/search',{method:'POST'}),{code:'acceptance_endpoint'});
+ await assert.rejects(guarded(origin+prefix+'/chat/completions',{method:'GET'}),{code:'acceptance_endpoint'});
+ assert.equal(calls,0);
+ for(let index=0;index<6;index++)await guarded(origin+prefix+'/chat/completions',{method:'POST'});
+ await assert.rejects(guarded(origin+prefix+'/chat/completions',{method:'POST'}),{code:'acceptance_budget'});
+ assert.equal(calls,6);
+ for(const maximumModelRequests of [0,1,2,5,7,16])assert.throws(()=>createAcceptanceFetch({maximumModelRequests,allowedModelOrigin:origin,allowedModelPathPrefix:prefix,scope:'generation-race-v1'}));
+ assert.throws(()=>createAcceptanceFetch({maximumModelRequests:6,allowedModelOrigin:'https://api.deepseek.com',scope:'generation-race-v1'}));
+ assert.throws(()=>createAcceptanceFetch({maximumModelRequests:6,allowedModelOrigin:origin,allowedModelPathPrefix:'/v1',scope:'generation-race-v1'}));
 });

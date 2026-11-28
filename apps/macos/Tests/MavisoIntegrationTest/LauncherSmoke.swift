@@ -6,16 +6,18 @@ import MavisoNative
 
 extension IntegrationVerifier {
     func runShippedLauncherSmoke()async{
-        var child:Process?,ownedDataRoot:URL?
+        var child:Process?,ownedDataRoot:URL?,ownedHome:URL?
         do{
             try FileManager.default.createDirectory(at:output,withIntermediateDirectories:true)
             guard let raw=argument("--app") else{throw HostError.invalid("Require extracted product app")}
             let appURL=URL(fileURLWithPath:raw).resolvingSymlinksInPath(),executable=appURL.appendingPathComponent("Contents/MacOS/Maviso")
             guard appURL.path.contains("Relocated 满视 Workspace"),let bundle=Bundle(url:appURL),bundle.bundleIdentifier=="app.maviso.Maviso",bundle.object(forInfoDictionaryKey:"MavisoProofOnly") as? Bool==false else{throw HostError.invalid("Shipped launcher smoke requires the actual extracted full product bundle")}
-            let dataRoot=try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:false).appendingPathComponent("Maviso",isDirectory:true)
+            let isolatedHome=output.appendingPathComponent("launcher-home-\(UUID().uuidString)",isDirectory:true)
+            try FileManager.default.createDirectory(at:isolatedHome,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            let dataRoot=isolatedHome.appendingPathComponent("Library/Application Support/Maviso",isDirectory:true)
             guard !FileManager.default.fileExists(atPath:dataRoot.path) else{throw HostError.denied("Shipped-launch smoke refuses pre-existing Maviso application data")}
-            ownedDataRoot=dataRoot;configureDisplay()
-            let process=Process();process.executableURL=executable;process.environment=SubprocessEnvironment.utility();process.standardOutput=FileHandle.nullDevice;process.standardError=FileHandle.nullDevice;child=process;try process.run()
+            ownedDataRoot=dataRoot;ownedHome=isolatedHome;configureDisplay()
+            let process=Process();process.executableURL=executable;process.environment=SubprocessEnvironment.utility(overrides:["HOME":isolatedHome.path,"CFFIXED_USER_HOME":isolatedHome.path]);process.standardOutput=FileHandle.nullDevice;process.standardError=FileHandle.nullDevice;child=process;try process.run()
             var windowID:Int?
             try await wait("actual shipped Maviso process owns a visible window",seconds:30){
                 guard process.isRunning else{return false}
@@ -37,6 +39,7 @@ extension IntegrationVerifier {
         }catch{record("shipped launcher smoke",false,error.localizedDescription)}
         if let child,child.isRunning{child.terminate();await pause(500);if child.isRunning{kill(child.processIdentifier,SIGKILL);await pause(200)}}
         if let ownedDataRoot{do{if FileManager.default.fileExists(atPath:ownedDataRoot.path){try FileManager.default.removeItem(at:ownedDataRoot)};record("synthetic shipped-launch data cleaned",true)}catch{record("synthetic shipped-launch data cleaned",false)}}
+        if let ownedHome{do{if FileManager.default.fileExists(atPath:ownedHome.path){try FileManager.default.removeItem(at:ownedHome)};record("synthetic shipped-launch HOME cleaned",true)}catch{record("synthetic shipped-launch HOME cleaned",false)}}
         if let originalMode{_=CGDisplaySetDisplayMode(CGMainDisplayID(),originalMode,nil)}
         let passed=checks.allSatisfy(\.passed),evidence:[String:Any]=["status":passed ? "passed":"failed","scope":"actual shipped executable and Info.plist from actual ZIP in Unicode/space location; no live credentials","checks":checks.map{["name":$0.name,"passed":$0.passed,"detail":$0.detail] as [String:Any]}]
         if let data=try? JSONSerialization.data(withJSONObject:evidence,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("launcher-results.json"))}

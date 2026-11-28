@@ -169,7 +169,7 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         workspace.load(URLRequest(url:URL(string:"maviso://app/index.html")!))
     }
     required init?(coder:NSCoder) {fatalError("init(coder:) has not been implemented")}
-    public func present() { window?.center();showWindow(nil);window?.makeKeyAndOrderFront(nil);NSRunningApplication.current.activate(options:[.activateAllWindows,.activateIgnoringOtherApps]) }
+    public func present() { window?.center();showWindow(nil);window?.makeKeyAndOrderFront(nil);NSRunningApplication.current.activate(options:[.activateAllWindows]) }
     public func windowDidResize(_ notification:Notification) { layoutViews();emit("host.resize",payload:[:]) }
     private func layoutViews() {
         let b=root.bounds
@@ -340,9 +340,9 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
     }
     private func showQuote(_ selection:[String:Any]?) {
         guard !browser.webView.isHidden,let rects=selection?["rects"] as? [[String:Double]],let rect=rects.last else{quoteButton.isHidden=true;return}
-        let frame=browser.webView.frame
-        let x=min(max(frame.minX+8,frame.minX+(rect["x"] ?? 0)),frame.maxX-164)
-        let y=min(frame.maxY-38,max(frame.minY+4,frame.minY+(rect["y"] ?? 0)+(rect["height"] ?? 0)+8))
+        let frame=browser.webView.frame,zoom=Double(browser.webView.pageZoom)
+        let x=min(max(frame.minX+8,frame.minX+(rect["x"] ?? 0)*zoom),frame.maxX-164)
+        let y=min(frame.maxY-38,max(frame.minY+4,frame.minY+((rect["y"] ?? 0)+(rect["height"] ?? 0))*zoom+8))
         quoteButton.frame=NSRect(x:x,y:y,width:156,height:30);quoteButton.isHidden=false
     }
     @objc private func insertQuote() { do{_=try browser.quoteSelection();browser.clearSelection()}catch{emit("host.error",payload:["message":error.localizedDescription])} }

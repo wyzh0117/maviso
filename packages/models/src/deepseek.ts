@@ -1,7 +1,14 @@
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { Agent as HttpAgent, request as httpRequest } from 'node:http';
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
+import { Readable } from 'node:stream';
+import { parseHTML } from 'linkedom';
 import type { Capability, CapabilityReport, ChatMessage, CompleteRequest, FetchedPage, ModelCatalog, ModelConnection, ModelDescriptor, ModelErrorCode, ModelReply, ModelUsage, SearchResult } from './types.ts';
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
+const MAX_PUBLIC_BODY_BYTES = 4 * 1024 * 1024;
+type PublicLookup = (hostname: string, options: { all: true }) => Promise<Array<{ address: string; family: number }>>;
 const diagnosticCodes=new Set(['invalid_configuration','invalid_request','authentication','insufficient_balance','forbidden','not_found','rate_limit','service_unavailable','http_error','network','timeout','cancelled','redirect_refused','invalid_response','incomplete_stream','unsupported']);
 const transientStatuses = new Set([408, 429, 500, 502, 503, 504]);
 /** Safe errors never retain a provider body, Request, headers, secret, or raw cause. */
@@ -25,17 +32,121 @@ function usage(value: unknown): ModelUsage | undefined {
 function publicURL(value: string): string | undefined {
   try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && url.hostname ? url.href : undefined; } catch { return undefined; }
 }
-/** Blocks obvious private/local targets before handing a URL to the official Fetch API.
- * Hostname DNS/rebinding enforcement remains the provider's fetch security boundary. */
+function ipv6Words(value: string): number[] | undefined {
+  const [left, right, extra] = value.split('::'); if (extra !== undefined) return undefined;
+  const convert = (part: string) => {
+    if (part.split('.').length !== 4 || isIP(part) !== 4) return part ? part.split(':').filter(Boolean).map(group => /^[0-9a-f]{1,4}$/.test(group) ? parseInt(group, 16) : NaN) : [];
+    const [a, b, c, d] = part.split('.').map(Number); return [(a << 8) | b, (c << 8) | d];
+  };
+  const before = convert(left ?? ''), after = convert(right ?? '');
+  if (before.length + after.length > 8 || [...before, ...after].some(word => !Number.isInteger(word))) return undefined;
+  return right === undefined ? before : [...before, ...Array(8 - before.length - after.length).fill(0), ...after];
+}
+function publicAddress(value: string): boolean {
+  const host = value.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, ''); const ip = isIP(host);
+  if (!ip) return host.includes('.') && host !== 'localhost' && !/\.(localhost|local|internal)$/.test(host);
+  if (ip === 4) {
+    const [a, b, c] = host.split('.').map(Number);
+    return !(a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && (b === 168 || b === 0 || b === 88 && c === 99)) || (a === 198 && (b >= 18 && b <= 19 || b === 51 && c === 100)) || (a === 203 && b === 0 && c === 113) || (a === 100 && b >= 64 && b <= 127));
+  }
+  const words = ipv6Words(host); if (!words || words.length !== 8 || words[0] < 0x2000 || words[0] > 0x3fff) return false;
+  return !(words[0] === 0x2001 && (words[1] === 0 || words[1] === 2 || words[1] >= 0x10 && words[1] <= 0x2f || words[1] === 0xdb8) || words[0] === 0x2002 || words[0] === 0x3fff && words[1] <= 0x0fff);
+}
+type PublicAddress = { address: string; family: number };
+function fakeAddress(value: string): boolean { const [a, b] = value.split('.').map(Number); return a === 198 && b >= 18 && b <= 19; }
+function dnsName(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value || value.length > 253 || /[\u0000-\u0020]/.test(value)) return undefined;
+  const name = value.toLowerCase().replace(/\.$/, ''); return name && !name.includes('..') ? name : undefined;
+}
+export function publicDNSAnswers(value: unknown, hostname: string, type: 'A' | 'AAAA'): PublicAddress[] {
+  const payload = object(value), origin = dnsName(hostname);
+  if (!payload || payload.Status !== 0 || !origin || !Array.isArray(payload.Answer)) return [];
+  const rows = payload.Answer.filter(row => row && typeof row === 'object') as Array<Record<string, unknown>>;
+  const names = new Set([origin]);
+  for (let pass = 0; pass < rows.length && names.size <= 64; pass++) {
+    let changed = false;
+    for (const row of rows) {
+      const name = dnsName(row.name), target = dnsName(row.data);
+      if (row.type === 5 && name && target && names.has(name) && !names.has(target)) { names.add(target); changed = true; }
+    }
+    if (!changed) break;
+  }
+  return rows.flatMap(row => {
+    const name = dnsName(row.name), address = typeof row.data === 'string' ? row.data : '';
+    return row.type === (type === 'A' ? 1 : 28) && name && names.has(name) && isIP(address) === (type === 'A' ? 4 : 6)
+      ? [{ address, family: type === 'A' ? 4 : 6 }] : [];
+  });
+}
+async function publicDNS(hostname: string, signal?: AbortSignal): Promise<PublicAddress[]> {
+  const query = (type: 'A' | 'AAAA') => new Promise<PublicAddress[]>((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason); return; }
+    let settled = false;
+    const cleanup = () => signal?.removeEventListener('abort', abort);
+    const finish = (error?: Error, addresses?: PublicAddress[]) => {
+      if (settled) return; settled = true; cleanup();
+      if (error) reject(error); else resolve(addresses ?? []);
+    };
+    const abort = () => req.destroy(signal?.reason ?? new ModelAdapterError('cancelled', 'Public DNS resolution was cancelled.'));
+    const req = httpsRequest({ hostname: '1.1.1.1', port: 443, path: '/dns-query?name=' + encodeURIComponent(hostname) + '&type=' + type, method: 'GET', servername: 'cloudflare-dns.com', agent: false, rejectUnauthorized: true, headers: { Accept: 'application/dns-json', Host: 'cloudflare-dns.com' } }, response => {
+      if (response.statusCode !== 200) { response.resume(); finish(new ModelAdapterError('network', 'Public DNS resolution failed.')); return; }
+      let size = 0; const chunks: Buffer[] = [];
+      response.on('data', chunk => {
+        size += chunk.length;
+        if (size > 65536) { req.destroy(new ModelAdapterError('network', 'Public DNS response exceeded its limit.')); return; }
+        chunks.push(chunk);
+      });
+      response.once('error', error => finish(signal?.aborted ? signal.reason as Error : error));
+      response.once('end', () => {
+        try {
+          const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          finish(undefined, publicDNSAnswers(payload, hostname, type));
+        } catch { finish(new ModelAdapterError('network', 'Public DNS returned an invalid response.')); }
+      });
+    });
+    req.once('error', error => finish(signal?.aborted ? signal.reason as Error : error));
+    req.setTimeout(10000, () => req.destroy(new ModelAdapterError('timeout', 'Public DNS resolution timed out.')));
+    signal?.addEventListener('abort', abort, { once: true }); req.end();
+  });
+  const ipv4 = await query('A'); return ipv4.length ? ipv4 : query('AAAA');
+}
+export function pinnedPublicFetch(url: string, addresses: PublicAddress[], signal: AbortSignal): Promise<Response> {
+  const target = new URL(url), secure = target.protocol === 'https:';
+  const request = secure ? httpsRequest : httpRequest, Agent = secure ? HttpsAgent : HttpAgent;
+  const lookup = (_hostname: string, options: { all?: boolean }, callback: (...args: any[]) => void) => options.all
+    ? callback(null, [{ address: addresses[0].address, family: addresses[0].family }])
+    : callback(null, addresses[0].address, addresses[0].family);
+  const agent = new Agent({ lookup, keepAlive: false });
+  return new Promise((resolve, reject) => {
+    const pending = request(target, {
+      method: 'GET', signal, agent,
+      headers: { Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9', 'Accept-Encoding': 'identity', 'User-Agent': 'Maviso/0.1 public research' },
+      ...(secure ? { servername: target.hostname.replace(/^\[|\]$/g, '') } : {})
+    }, response => {
+      try {
+        const status = response.statusCode;
+        if (status === undefined || status < 200 || status > 599) {
+          response.resume(); pending.destroy();
+          reject(new ModelAdapterError('invalid_response', 'The public server returned an unsupported HTTP status.')); return;
+        }
+        const headers = new Headers(); for (const [name, value] of Object.entries(response.headers)) if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(', ') : value);
+        const body = [204, 205, 304].includes(status) ? null : Readable.toWeb(response) as unknown as BodyInit;
+        const result = new Response(body, { status, statusText: response.statusMessage, headers });
+        Object.defineProperty(result, 'url', { value: url }); resolve(result);
+      } catch {
+        response.resume(); pending.destroy();
+        reject(new ModelAdapterError('invalid_response', 'The public server returned an invalid HTTP response.'));
+      }
+    });
+    pending.once('error', reject); pending.once('close', () => agent.destroy()); pending.end();
+  });
+}
+/** Rejects local and special-use targets before any public connection is made. */
 export function researchURL(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 8192 || !/^https?:\/\/[^/\\\s]/i.test(value) || /[\\\s\u0000-\u001f]/.test(value)) return undefined;
   try {
     const url = new URL(value); const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || !host || host === 'localhost' || /\.(localhost|local|internal)$/.test(host)) return undefined;
-    const ip = isIP(host);
-    if (!ip && !host.includes('.')) return undefined;
-    if (ip === 4) { const [a, b] = host.split('.').map(Number); if (a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) return undefined; }
-    if (ip === 6 && (host === '::' || host === '::1' || /^(fc|fd|fe[89ab])/.test(host) || host.startsWith('::ffff:'))) return undefined;
+    if (!publicAddress(host)) return undefined;
     url.hash = ''; return url.href;
   } catch { return undefined; }
 }
@@ -76,6 +187,42 @@ function searchResults(value: unknown, count: number): SearchResult[] {
   }
   visit(value);
   return [...results.values()];
+}
+function publicText(value: unknown, limit: number): string {
+  return typeof value === 'string' ? value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, limit) : '';
+}
+function bingResultURL(value: string): string | undefined {
+  try {
+    const link = new URL(value);
+    if (link.hostname === 'www.bing.com' && link.pathname === '/ck/a') {
+      const encoded = link.searchParams.get('u');
+      if (!encoded?.startsWith('a1')) return undefined;
+      const decoded = Buffer.from(encoded.slice(2), 'base64url').toString('utf8');
+      return /^https?:\/\//i.test(decoded) ? decoded : undefined;
+    }
+    return link.href;
+  } catch { return undefined; }
+}
+function publicSearchResults(html: string, count: number): SearchResult[] {
+  const { document } = parseHTML(html); const results: SearchResult[] = []; const seen = new Set<string>();
+  for (const row of document.querySelectorAll('li.b_algo')) {
+    if (results.length >= count) break;
+    const url = researchURL(bingResultURL(row.querySelector('h2 a')?.getAttribute('href') ?? ''));
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    results.push({ title: publicText(row.querySelector('h2 a')?.textContent, 500) || new URL(url).hostname, url, snippet: publicText(row.querySelector('.b_caption p')?.textContent, 2000), summary: '', content: '', siteName: new URL(url).hostname });
+  }
+  if (!results.length) invalidResponse();
+  return results;
+}
+function publicPage(html: string, url: string): FetchedPage {
+  const { document } = parseHTML(html);
+  document.querySelectorAll('script,style,noscript,template,svg,nav,header,footer,aside,form').forEach(node => node.remove());
+  document.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,div,section,article,blockquote,tr,br').forEach(node => node.append(document.createTextNode(' ')));
+  const title = publicText(document.querySelector('title')?.textContent, 500);
+  const content = publicText((document.querySelector('article') ?? document.querySelector('main') ?? document.body)?.textContent, 300_000);
+  if (!content) invalidResponse();
+  return { url, title, content };
 }
 function normalizeConnection(value: ModelConnection): ModelConnection {
   if (!value || value.protocol !== 'openai' || !['deepseek', 'openai-compatible'].includes(value.provider)) invalidConfiguration();
@@ -125,13 +272,13 @@ async function delay(ms: number, signal: AbortSignal): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try { await awaitSignal(new Promise<void>(resolve => { timer = setTimeout(resolve, ms); }), signal); } finally { clearTimeout(timer); }
 }
-async function readText(response: Response, signal: AbortSignal): Promise<string> {
+async function readText(response: Response, signal: AbortSignal, limit = MAX_BODY_BYTES): Promise<string> {
   if (!response.body) invalidResponse();
   const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let length = 0;
   try {
     while (true) {
       aborted(signal); const { value, done } = await awaitSignal(reader.read(), signal); if (done) break;
-      length += value.byteLength; if (length > MAX_BODY_BYTES) invalidResponse(); chunks.push(value);
+      length += value.byteLength; if (length > limit) invalidResponse(); chunks.push(value);
     }
     const bytes = new Uint8Array(length); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
     try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return invalidResponse(); }
@@ -148,10 +295,13 @@ export class ModelAdapter {
   #connection: ModelConnection;
   #secret: string;
   #fetch: typeof fetch;
-  constructor(connection: ModelConnection, ephemeralSecret: string, options: { fetch?: typeof fetch } = {}) {
+  #publicFetch?: typeof fetch;
+  #lookup: PublicLookup;
+  #secureResolve?: PublicLookup;
+  constructor(connection: ModelConnection, ephemeralSecret: string, options: { fetch?: typeof fetch; publicFetch?: typeof fetch; lookup?: PublicLookup; secureResolve?: PublicLookup } = {}) {
     this.#connection = normalizeConnection(connection);
     if (typeof ephemeralSecret !== 'string' || !ephemeralSecret.trim() || /[\r\n]/.test(ephemeralSecret) || ephemeralSecret.length > 8192) invalidConfiguration();
-    this.#secret = ephemeralSecret.trim(); this.#fetch = options.fetch ?? globalThis.fetch;
+    this.#secret = ephemeralSecret.trim(); this.#fetch = options.fetch ?? globalThis.fetch; this.#publicFetch = options.publicFetch; this.#lookup = options.lookup ?? ((hostname, options) => dnsLookup(hostname, options)); this.#secureResolve = options.secureResolve;
   }
   async #request<T>(path: string, payload: unknown | undefined, externalSignal: AbortSignal | undefined, consume: (response: Response, signal: AbortSignal) => Promise<T>, standalone = false): Promise<T> {
     const controller = new AbortController();
@@ -286,9 +436,53 @@ export class ModelAdapter {
       return { object: 'list', data };
     });
   }
+  async #publicRequest<T>(value: string, externalSignal: AbortSignal | undefined, consume: (response: Response, signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController(); const signal = controller.signal;
+    const cancel = () => controller.abort(externalSignal?.reason ?? new ModelAdapterError('cancelled', 'The request was cancelled.'));
+    if (externalSignal?.aborted) cancel(); else externalSignal?.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(() => controller.abort(new ModelAdapterError('timeout', 'The public webpage request timed out.')), Math.min(this.#connection.timeoutMs, 30_000));
+    try {
+      for (let redirects = 0; redirects <= 4; redirects++) {
+        aborted(signal); const url = researchURL(value); if (!url) throw new ModelAdapterError('redirect_refused', 'Only public HTTP(S) webpage redirects are allowed.');
+        const target = new URL(url); const host = target.hostname.replace(/^\[|\]$/g, '');
+        let addresses: PublicAddress[];
+        if (isIP(host)) addresses = [{ address: host, family: isIP(host) }];
+        else {
+          try { addresses = await awaitSignal(this.#lookup(host, { all: true }), signal); } catch (error) { if (signal.aborted) throw signal.reason; throw new ModelAdapterError('network', 'The public webpage host could not be resolved.'); }
+          // TUN proxies can synthesize this range; only those answers trigger independently pinned public DNS.
+          if (Array.isArray(addresses) && addresses.length && addresses.every(entry => entry && isIP(entry.address) === 4 && fakeAddress(entry.address))) {
+            try { addresses = await awaitSignal(this.#secureResolve ? this.#secureResolve(host, { all: true }) : publicDNS(host, signal), signal); }
+            catch (error) { if (signal.aborted) throw signal.reason; throw new ModelAdapterError('network', 'The public webpage host could not be independently resolved.'); }
+          }
+          if (!Array.isArray(addresses) || !addresses.length || addresses.length > 64 || addresses.some(entry => !entry || isIP(entry.address) !== entry.family || !publicAddress(entry.address))) throw new ModelAdapterError('redirect_refused', 'The webpage resolves to a non-public network address.');
+        }
+        const response = await awaitSignal(this.#publicFetch ? this.#publicFetch(url, { method: 'GET', headers: { Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9', 'User-Agent': 'Maviso/0.1 public research' }, redirect: 'manual', signal }) : pinnedPublicFetch(url, addresses, signal), signal);
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers.get('location'); await response.body?.cancel();
+          if (!location || redirects === 4) throw new ModelAdapterError('redirect_refused', 'The public webpage redirect is missing or exceeds the bounded redirect limit.');
+          value = new URL(location, url).href; continue;
+        }
+        if (response.redirected || (response.url && response.url !== url)) { await response.body?.cancel(); throw new ModelAdapterError('redirect_refused', 'The public webpage request followed an unverified redirect.'); }
+        if (!response.ok) { const error = safeHTTPError(response.status); await response.body?.cancel(); throw error; }
+        return await consume(response, signal);
+      }
+      throw new ModelAdapterError('redirect_refused', 'The public webpage redirect limit was exceeded.');
+    } catch (error) {
+      if (signal.aborted) throw signal.reason;
+      if (error instanceof ModelAdapterError) throw error;
+      throw new ModelAdapterError('network', 'The public webpage connection failed.');
+    } finally { clearTimeout(timer); externalSignal?.removeEventListener('abort', cancel); }
+  }
   async search(query: string, count = 5, signal?: AbortSignal): Promise<SearchResult[]> {
-    if (this.#connection.credentialOrigin !== 'https://api.deepseek.com') throw new ModelAdapterError('unsupported', 'Search is not available for this provider adapter.');
     if (typeof query !== 'string' || !query.trim() || [...query].length > 128 || !Number.isSafeInteger(count) || count < 1 || count > 50) invalidRequest('Search requires a 1–128 character query and 1–50 results.');
+    if (this.#connection.provider !== 'deepseek' || this.#connection.credentialOrigin !== 'https://api.deepseek.com') {
+      const url = new URL('https://www.bing.com/search'); url.searchParams.set('q', query.trim()); url.searchParams.set('count', String(Math.min(count, 10)));
+      return this.#publicRequest(url.href, signal, async (response, internalSignal) => {
+        if (!response.headers.get('content-type')?.toLowerCase().includes('text/html')) { await response.body?.cancel(); invalidResponse(); }
+        const html = await readText(response, internalSignal, MAX_PUBLIC_BODY_BYTES); this.#rejectCredentialReflection(html);
+        return publicSearchResults(html, count);
+      });
+    }
     return this.#request('/v1/tools/search', { query, count, need_content: false }, signal, async (response, internalSignal) => {
       const body = await readText(response, internalSignal);
       let raw: unknown = body;
@@ -298,8 +492,16 @@ export class ModelAdapter {
     }, true);
   }
   async fetchPage(url: string, signal?: AbortSignal): Promise<FetchedPage> {
-    if (this.#connection.credentialOrigin !== 'https://api.deepseek.com') throw new ModelAdapterError('unsupported', 'Page fetch is not available for this provider adapter.');
     if (typeof url !== 'string' || url.length > 8192 || !researchURL(url)) invalidRequest('Page fetch requires a public HTTP(S) URL without credentials.');
+    if (this.#connection.provider !== 'deepseek' || this.#connection.credentialOrigin !== 'https://api.deepseek.com') {
+      return this.#publicRequest(url, signal, async (response, internalSignal) => {
+        const type = response.headers.get('content-type')?.toLowerCase() ?? '';
+        if (!['text/html', 'application/xhtml+xml', 'text/plain'].some(value => type.includes(value))) { await response.body?.cancel(); invalidResponse(); }
+        const body = await readText(response, internalSignal, MAX_PUBLIC_BODY_BYTES); this.#rejectCredentialReflection(body);
+        if (type.includes('text/plain')) { const content = publicText(body, 300_000); if (!content) invalidResponse(); return { url, title: new URL(url).hostname, content }; }
+        return publicPage(body, url);
+      });
+    }
     return this.#request('/v1/tools/fetch', { url }, signal, async (response, internalSignal) => {
       const raw = object(await readJSON(response, internalSignal)); this.#rejectCredentialReflection(raw); if (typeof raw?.content !== 'string' || !raw.content.trim()) invalidResponse();
       return { url, title: string(raw.title), content: raw.content };

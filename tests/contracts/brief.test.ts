@@ -10,6 +10,12 @@ test('generation checks audience, takeaway, finite page bounds and actual must-k
  for(const targetPages of [0,NaN,41])assert.throws(()=>validateBrief({...brief,targetPages},doc),/page/i);
  assert.throws(()=>validateBrief({...brief,requiredBlockIds:['missing']},doc),/block/i);
 });
+test('brief accepts explicit tone and rejects unsupported values',()=>{
+ const doc=newDocument('Input');
+ assert.doesNotThrow(()=>validateBrief({...brief,tone:'academic'},doc));
+ assert.throws(()=>validateBrief({...brief,tone:'sarcastic' as never},doc),/tone/i);
+ assert.doesNotThrow(()=>validateBrief({...brief,tone:undefined},doc));
+});
 test('brief accepts free visual direction but not invalid color or unavailable image references',()=>{
  const doc=newDocument('Input');
  assert.doesNotThrow(()=>validateBrief({...brief,visualDescription:'',accentColor:undefined},doc));

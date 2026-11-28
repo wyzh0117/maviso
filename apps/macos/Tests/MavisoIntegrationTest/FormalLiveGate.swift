@@ -4,7 +4,7 @@ import CryptoKit
 @testable import MavisoNative
 import MavisoAcceptanceSupport
 
-private final class FormalTheme:ThemePreferenceStore {
+final class FormalTheme:ThemePreferenceStore {
  var refs:[String]=[]
  func loadTheme()->String?{"dark"};func saveTheme(_ value:String){}
  func loadDismissedRecoveryRefs()->[String]{refs}
@@ -14,15 +14,23 @@ private final class FormalTheme:ThemePreferenceStore {
 
 extension IntegrationVerifier {
  func formalOperatorPicker(_ panel:NSSavePanel,expected:URL,directory:Bool)async throws{
-  let file=output.appendingPathComponent("operator-required.json")
-  panel.directoryURL=directory ? expected:expected.deletingLastPathComponent()
-  if !directory{panel.nameFieldStringValue=expected.lastPathComponent}
-  let value:[String:Any]=["status":"native-picker-ready","expectedPath":expected.path,"directory":directory,"windowNumber":panel.windowNumber,"ownerPID":getpid()]
-  try JSONSerialization.data(withJSONObject:value,options:[.sortedKeys]).write(to:file,options:.atomic)
-  defer{try? FileManager.default.removeItem(at:file)}
-  try await wait("operator selects only owned synthetic path",seconds:150){!panel.isVisible}
-  if let open=panel as? NSOpenPanel{guard open.urls.contains(where:{AcceptancePath.matches($0,expected)}) else{throw HostError.denied("Picker did not select the exact owned input")}}
-  else{guard let selected=panel.url,AcceptancePath.matches(selected,expected) else{throw HostError.denied("Save picker selected another path")}}
+  let owned=output.resolvingSymlinksInPath().standardizedFileURL.path,selected=expected.resolvingSymlinksInPath().standardizedFileURL.path
+  guard selected.hasPrefix(owned+"/"),AcceptancePath.allowsPickerNavigation(expected,ownedOutput:output,publicFixtureRoot:resources.appendingPathComponent("Workspace"),exactFixtures:[]) else{throw HostError.denied("Formal picker is limited to owned synthetic evidence")}
+  if directory{
+   guard let open=panel as? NSOpenPanel,open.canChooseDirectories else{throw HostError.invalid("Expected an explicit directory picker")}
+   try await navigatePicker(panel,to:expected)
+   open.directoryURL=expected
+   try await confirmNativePanel(panel,captureScreenshots:false)
+   guard open.urls.contains(where:{AcceptancePath.matches($0,expected)}) else{throw HostError.denied("Directory picker selected another owned path")}
+  }else if let open=panel as? NSOpenPanel{
+   try await selectFileInNativePanel(expected,captureScreenshots:false)
+   guard open.urls.contains(where:{AcceptancePath.matches($0,expected)}) else{throw HostError.denied("File picker selected another owned path")}
+  }else{
+   panel.directoryURL=expected.deletingLastPathComponent()
+   panel.nameFieldStringValue=expected.lastPathComponent
+   try await confirmNativePanel(panel,expectedFilename:expected.lastPathComponent,captureScreenshots:false)
+   guard let actual=panel.url,AcceptancePath.matches(actual,expected) else{throw HostError.denied("Save picker selected another owned path")}
+  }
  }
  func formalStage(_ generated:Bool)async throws{
   guard let control=descendants(controller.glassHeader).compactMap({$0 as? NSSegmentedControl}).first(where:{$0.segmentCount==2 && ($0.label(forSegment:1) ?? "").contains("生成")}) else{throw HostError.unavailable("Actual native stage control missing")}
@@ -33,7 +41,7 @@ extension IntegrationVerifier {
   let job=try await latestJob(kind)
   guard job["status"] as? String=="succeeded" else{
    let error=job["error"] as? [String:Any] ?? [:],code=error["code"] as? String ?? "unknown"
-   let safeCodes:Set<String>=["task_failed","office_preview_failed","invalid_request","invalid_response","unsupported","authentication","insufficient_balance","network","timeout","cancelled"]
+   let safeCodes:Set<String>=["task_failed","office_preview_failed","invalid_request","invalid_response","incomplete_stream","unsupported","authentication","insufficient_balance","network","timeout","cancelled","redirect_refused","acceptance_budget","acceptance_recipient"]
    let diagnostic:[String:Any]=["kind":kind,"status":job["status"] as? String ?? "unknown","errorCategory":safeCodes.contains(code) ? code:"other_error"]
    try JSONSerialization.data(withJSONObject:diagnostic,options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("native-job-failure.json"))
    throw HostError.unavailable("Formal task failed; no further scenario dispatched")
@@ -53,6 +61,45 @@ extension IntegrationVerifier {
         try await wait("credential update UI completion"){(try? await self.evaluate(self.controller.workspace,"document.querySelector('.notice')?.textContent.includes('API Key 已通过原生安全窗口更新。') && Array.from(document.querySelectorAll('.settings-container:not([hidden]) button')).some(e=>e.textContent.trim()==='更换 API Key'&&!e.disabled)")) as? Bool==true}
         guard try await scope.vault.read(connectionID:connectionID,origin:origin)==secret else{throw HostError.denied("Exact owned Keychain read/update did not match")}
         record("formal real Keychain value can be read and updated",true,"This operation completed one successful SecItemUpdate and exact in-memory readback")
+ }
+ func runInvalidCredentialGate()async{
+  var scope:FormalKeychainScope?,service:NativeHostServices?,succeeded=false
+  var evidence:[String:Any]=["status":"failed","provider":modelTarget.provider,"baseURL":modelTarget.baseURL,"origin":modelTarget.origin,"model":modelTarget.model ?? "","maximumModelRequests":1,"http":[],"httpOutcomes":[]]
+  do{
+   try FileManager.default.createDirectory(at:output,withIntermediateDirectories:true)
+   guard !FileManager.default.fileExists(atPath:privateRoot.path),!FileManager.default.fileExists(atPath:output.appendingPathComponent("scope.json").path),modelTarget.isAuthorizedQwen else{throw HostError.denied("Invalid-key gate requires a fresh session and the authorized Qwen target")}
+   let owned=try FormalKeychainScope.create(directory:output,origin:modelTarget.origin);scope=owned
+   let connectionID=UUID().uuidString.lowercased(),invalid="MAVISO_INVALID_"+UUID().uuidString.lowercased()
+   try await owned.vault.set(invalid,connectionID:connectionID,origin:modelTarget.origin)
+   let config:[String:Any]=["id":connectionID,"name":"Qwen invalid-key acceptance","provider":modelTarget.provider,"protocol":"openai","baseURL":modelTarget.baseURL,"credentialOrigin":modelTarget.origin,"model":modelTarget.model!,"timeoutMs":15_000,"maxOutputTokens":96]
+   try PublicModelStore(directory:privateRoot).save(config,setDefault:true)
+   let workerHome=output.appendingPathComponent("WorkerHome"),workerTemp=output.appendingPathComponent("WorkerTemp")
+   for directory in [workerHome,workerTemp]{try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])}
+   let host=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialStore:owned.vault,credentialStorageDescription:"系统钥匙串（无效密钥专用临时条目）",credentialSaveAction:"保存到测试钥匙串",acceptancePolicy:["maximumModelRequests":1,"allowedModelOrigin":modelTarget.origin,"allowedModelPathPrefix":modelTarget.pathPrefix,"scope":"invalid-key-v1"],workerEnvironment:["HOME":workerHome.path,"CFFIXED_USER_HOME":workerHome.path,"TMPDIR":workerTemp.path]);service=host
+   controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:host,themePreferences:FormalTheme());controller.present()
+   NSApp.activate(ignoringOtherApps:true);controller.window?.makeKeyAndOrderFront(nil);_=NSRunningApplication.current.activate(options:[.activateAllWindows,.activateIgnoringOtherApps])
+   try await wait("invalid-key actual React workspace"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('.workspace-grid')")) as? Bool==true}
+   _=try await evaluate(controller.workspace,"window.__nativeSmokeJobs={};window.__nativeSmokeHTTP=[];window.__nativeSmokeHTTPOutcomes=[];window.maviso.on('job.updated',x=>window.__nativeSmokeJobs[x.jobId]=x);window.maviso.on('acceptance.http',x=>window.__nativeSmokeHTTP.push(x));window.maviso.on('acceptance.httpOutcome',x=>window.__nativeSmokeHTTPOutcomes.push(x));void 0")
+   let started=try await bridge("tasks.start",["kind":"model.check","input":["connectionId":connectionID]]) as! [String:Any]
+   let job=try await completedJob(started["jobId"] as! String)
+   let requests=try await actualHTTPRequests(),outcomes=try await formalHTTPOutcomes()
+   evidence["http"]=requests;evidence["httpOutcomes"]=outcomes
+   guard job["status"] as? String=="succeeded",let report=job["result"] as? [String:Any],let authentication=report["authentication"] as? [String:Any],authentication["status"] as? String=="failed",authentication["errorCode"] as? String=="authentication",authentication["httpStatus"] as? Int==401 else{throw HostError.invalid("Real invalid credential was not rejected as authentication/401")}
+   guard requests.count==1,outcomes.count==1,outcomes.first?["httpStatus"] as? Int==401,outcomes.first?["errorCategory"] as? String=="authentication",(outcomes.first?["path"] as? String)?.hasSuffix("/models")==true else{throw HostError.invalid("Invalid credential did not stop after exactly one model-list request")}
+   evidence["authentication"]=["status":"failed","errorCode":"authentication","httpStatus":401]
+   record("O01 real Qwen invalid key returns 401 and stops without retry",true,"Exactly one real /models request; no chat, discovery or generation request followed")
+   try await capture("o01-invalid-key-401")
+   succeeded=true
+  }catch{
+   evidence["failureCategory"]=(error as? HostError)?.errorDescription?.hasPrefix("Timed out: ")==true ? "native_wait_timeout":"invalid_key_gate_failure"
+   record("O01 real Qwen invalid-key gate",false,"Bounded gate stopped; no credential value retained in evidence")
+  }
+  for window in NSApp.windows where window.isVisible{for field in modelSecureFields(in:window){field.stringValue=""}}
+  let workerStopped=await service?.stopOwnedFormalWorker(timeout:5) ?? true,cleanup=await scope?.cleanup() ?? true
+  controller?.shutdown();if workerStopped{try? FileManager.default.removeItem(at:privateRoot)}
+  evidence["credentialCleanup"]=cleanup ? "deleted and absent":"cleanup_pending";evidence["workerStopped"]=workerStopped;evidence["status"]=succeeded && cleanup && workerStopped ? "passed":"failed"
+  if let data=try? JSONSerialization.data(withJSONObject:evidence,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("invalid-credential-results.json"))}
+  exit(evidence["status"] as? String=="passed" ? 0:1)
  }
  func runFormalCredentialUIFixture()async{
   var scope:FormalKeychainScope?,service:NativeHostServices?;var passed=false;var syntheticOriginal:String?,originalPreserved=false
@@ -102,17 +149,16 @@ extension IntegrationVerifier {
  func formalRecordSetup(_ stage:StaticString)async{
   var flags:[String:Any]=["stage":String(describing:stage),"monotonicMs":Int(ProcessInfo.processInfo.systemUptime*1000),"applicationActive":NSApp.isActive,"ownedWindowKey":controller?.window?.isKeyWindow ?? false,"nativeSecureSheetVisible":secureSheetVisible(),"acceptedBridgeRequestCount":controller?.acceptedBridgeRequests ?? 0]
   if let controller{
+   let originJSON=String(data:try! JSONSerialization.data(withJSONObject:[modelTarget.origin]),encoding:.utf8)!,providerJSON=String(data:try! JSONSerialization.data(withJSONObject:[modelTarget.provider]),encoding:.utf8)!
    let script="""
    JSON.stringify((()=>{
     const root=document.querySelector('.settings-container:not([hidden])');
     const field=root?.querySelector('input[aria-label="Base URL"]'),endpoint=field?.value??'';
     let endpointClass='unexpected';
-    if(['https://api.deepseek.com','https://api.deepseek.com/'].includes(endpoint))endpointClass='official_root';
-    else if(['https://api.deepseek.com/v1','https://api.deepseek.com/v1/'].includes(endpoint))endpointClass='official_v1';
-    else{try{const url=new URL(endpoint);if(url.origin==='https://api.deepseek.com')endpointClass='official_unexpected_path'}catch{endpointClass='malformed'}}
+    try{const url=new URL(endpoint);if(url.origin===\(originJSON)[0])endpointClass='configured_origin';else endpointClass='other_origin'}catch{endpointClass='malformed'}
     const message=root?.querySelector('.model-discovery-error')?.textContent??'';
     const errors={'Base URL 必须是有效的 HTTPS 地址。':'invalid_url','Base URL 必须使用 HTTPS，且不能包含用户名、密码、查询参数或片段。':'invalid_url_components','DeepSeek 连接仅支持 https://api.deepseek.com 或其 /v1 路径。':'invalid_official_path','模型连接已取消；未保存 API Key。':'cancelled'};
-    return {settingsVisible:!!root,providerIsDeepseek:root?.querySelector('select[aria-label="API 协议"]')?.value==='deepseek',endpointClass,endpointFocused:document.activeElement===field,validationCategory:Object.hasOwn(errors,message)?errors[message]:(message?'other_error':'none'),catalogOptionCount:Math.min(5000,root?.querySelectorAll('.model-catalog-options [role=option]').length??0),discoveryBusy:[...(root?.querySelectorAll('button')??[])].some(button=>button.textContent.trim()==='正在连接…'&&button.disabled)};
+    return {settingsVisible:!!root,providerMatchesTarget:root?.querySelector('select[aria-label="API 协议"]')?.value===\(providerJSON)[0],endpointClass,endpointFocused:document.activeElement===field,validationCategory:Object.hasOwn(errors,message)?errors[message]:(message?'other_error':'none'),catalogOptionCount:Math.min(5000,root?.querySelectorAll('.model-catalog-options [role=option]').length??0),discoveryBusy:[...(root?.querySelectorAll('button')??[])].some(button=>button.textContent.trim()==='正在连接…'&&button.disabled)};
    })())
    """
    if let raw=(try? await evaluate(controller.workspace,script)) as? String,let page=try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any]{flags["publicSetup"]=page}
@@ -126,6 +172,7 @@ extension IntegrationVerifier {
  func formalNativeFailure(_ error:Error)->[String:Any]{
   let native=error as NSError
   var result:[String:Any]=["category":"native_or_script_failure","errorCode":native.code,"errorDomain":["WKErrorDomain","NSCocoaErrorDomain"].contains(native.domain) ? native.domain:"native_error"]
+  if (error as? HostError)?.errorDescription=="Public input native setter evaluation failed"{result["hostReason"]="public_input_setter_evaluation_failed"}
   let permittedWaits:Set<String>=["actual candidate React workspace","native model settings visible","native secure API key field is visible","model catalog in the actual UI","owned native credential update field","owned credential storage operation completed","credential update UI completion","public input focus acquired","public input value committed","generation brief visible","organizer editor visible"]
   if let message=(error as? HostError)?.errorDescription,message.hasPrefix("Timed out: "){
    result["category"]="native_wait_timeout";let name=String(message.dropFirst(11));result["waitStage"]=permittedWaits.contains(name) ? name:"other_bounded_native_wait"
@@ -140,13 +187,15 @@ extension IntegrationVerifier {
   var gate:[String:Any]=["status":"failed","maximum":16,"http":[]]
   do{
    guard !FileManager.default.fileExists(atPath:privateRoot.path) else{throw HostError.denied("Formal profile must be new")}
-   let owned=try FormalKeychainScope(directory:output);scope=owned
+   guard arguments.contains("--formal-offline") || modelTarget.isAuthorizedQwen else{throw HostError.denied("Formal live gate requires the exact authorized Qwen target")}
+   gate["provider"]=modelTarget.provider;gate["baseURL"]=modelTarget.baseURL;gate["origin"]=modelTarget.origin;gate["model"]=modelTarget.model ?? ""
+   let owned=try FormalKeychainScope.create(directory:output,origin:modelTarget.origin);scope=owned
    let workerHome=output.appendingPathComponent("WorkerHome"),workerTemp=output.appendingPathComponent("WorkerTemp")
    for dir in [workerHome,workerTemp]{try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])}
-   let host=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialStore:owned.vault,credentialStorageDescription:"系统钥匙串（本轮专用临时条目）",credentialSaveAction:"保存到测试钥匙串",acceptancePolicy:["maximumModelRequests":16,"allowedModelOrigin":"https://api.deepseek.com","scope":"formal-keychain-ui-v1"],workerEnvironment:["HOME":workerHome.path,"CFFIXED_USER_HOME":workerHome.path,"TMPDIR":workerTemp.path]);service=host
+   let host=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialStore:owned.vault,credentialStorageDescription:"系统钥匙串（本轮专用临时条目）",credentialSaveAction:"保存到测试钥匙串",acceptancePolicy:["maximumModelRequests":16,"allowedModelOrigin":modelTarget.origin,"allowedModelPathPrefix":modelTarget.pathPrefix,"scope":"formal-keychain-ui-v1"],workerEnvironment:["HOME":workerHome.path,"CFFIXED_USER_HOME":workerHome.path,"TMPDIR":workerTemp.path]);service=host
    controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:host,themePreferences:FormalTheme());controller.present()
    try await wait("actual candidate React workspace"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('.workspace-grid')")) as? Bool==true}
-   gate=try await runFormalNativeGate(secret:secret,scope:owned);succeeded=true
+   gate=try await runFormalNativeGate(secret:secret,scope:owned,target:modelTarget);succeeded=true
   }catch{
    gate["http"]=controller == nil ? []:(try? await actualHTTPRequests()) ?? []
    await formalRecordSetup("failure")
@@ -162,7 +211,7 @@ extension IntegrationVerifier {
   try? Data((cleanup ? "true\n":"false\n").utf8).write(to:output.appendingPathComponent("keychain-cleanup.txt"))
   record("owned temporary Keychain cleanup",cleanup);record("owned worker exit confirmed",workerStopped)
   if !cleanup || !workerStopped{succeeded=false}
-  gate["credentialStore"]="unique temporary real Keychain item";gate["credentialCleanup"]=cleanup ? "deleted and absent":"cleanup_pending";gate["maximum"]=16
+  gate["credentialStore"]="unique temporary real Keychain item";gate["credentialCleanup"]=cleanup ? "deleted and absent":"cleanup_pending";gate["maximum"]=16;gate["workerStopped"]=workerStopped
   if let scope{gate["temporaryCredentialService"]=scope.service;gate["keychainCreated"]=scope.created;gate["keychainReadCount"]=scope.reads;gate["keychainUpdateCount"]=scope.updates;gate["keychainSuccessfulUpdates"]=scope.successfulUpdates;gate["keychainFailedUpdates"]=scope.failedUpdates}
   gate["status"]=succeeded ? "passed":"failed"
   if workerStopped{try? FileManager.default.removeItem(at:privateRoot)}
@@ -177,8 +226,8 @@ extension IntegrationVerifier {
   if let data=try? JSONSerialization.data(withJSONObject:result,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("results.json"))}
   exit(allPassed ? 0:1)
  }
- func runFormalNativeGate(secret:String,scope:FormalKeychainScope)async throws->[String:Any]{
-    func formalExportActual(_ result:[String:Any])async throws{
+ func runFormalNativeGate(secret:String,scope:FormalKeychainScope,target:AcceptanceModelTarget)async throws->[String:Any]{
+    func formalExportActual(_ result:[String:Any],format:String)async throws{
         guard let requestID=result["requestId"] as? String,let files=result["outputs"] as? [[String:Any]],!files.isEmpty else{throw HostError.invalid("Missing validated output manifest")}
         let approved=output.appendingPathComponent("approved-generated-export",isDirectory:true)
         try FileManager.default.createDirectory(at:approved,withIntermediateDirectories:true)
@@ -199,11 +248,52 @@ extension IntegrationVerifier {
             verified.append(["relativePath":relative,"sha256":actual])
         }
         let paths=verified.compactMap{$0["relativePath"] as? String}
-        record("live actual UI export preserves validated PPTX PDF and style guide bytes",paths.contains{$0.hasSuffix(".pptx")} && paths.contains{$0.hasSuffix(".pdf")} && paths.contains("style-guide.md"),"\(verified.count) ordinary files verified in explicitly approved directory")
-        try JSONSerialization.data(withJSONObject:verified,options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("native-export-hashes.json"))
-        try await capture("live-native-export-complete")
+        let hasFormat=paths.contains{$0.hasSuffix("."+format)},hasStyle=format=="pptx" ? paths.contains{$0.hasSuffix("style-guide.md")}:true
+        var styleBound=false
+        if format=="pptx",let pptx=verified.first(where:{($0["relativePath"] as? String ?? "").hasSuffix(".pptx")}),let style=verified.first(where:{($0["relativePath"] as? String ?? "").hasSuffix("style-guide.md")}),let hash=pptx["sha256"] as? String{
+            let styleFile=destination.appendingPathComponent(style["relativePath"] as! String)
+            let styleText=try String(contentsOf:styleFile,encoding:.utf8)
+            styleBound=styleText.contains("PPTX SHA-256") && styleText.contains("`"+hash+"`")
+        }
+        guard styleBound || format != "pptx" else{throw HostError.denied("PPTX style guide is not bound to the current exported PPTX SHA-256")}
+        record("live actual UI export preserves validated \(format.uppercased()) bytes",hasFormat && hasStyle,"\(verified.count) ordinary files verified in explicitly approved directory")
+        if format=="pptx"{record("live PPTX style guide binds the current exported PPTX SHA-256",styleBound)}
+        try JSONSerialization.data(withJSONObject:verified,options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("native-export-hashes-\(format)-\(String(requestID.prefix(8))).json"))
+        try await capture("live-native-\(format)-export-complete")
     }
-        let origin="https://api.deepseek.com"
+    func formalGenerate(_ format:String)async throws->[String:Any]{
+        let requestRaw=try await evaluate(controller.workspace,"document.querySelector('.request-copy')?.value??''") as? String ?? ""
+        guard !requestRaw.contains(secret),let request=try JSONSerialization.jsonObject(with:Data(requestRaw.utf8)) as? [String:Any] else{throw HostError.denied("Actual generation request is missing or contains a credential")}
+        let suffix=String(UUID().uuidString.prefix(8))
+        try JSONSerialization.data(withJSONObject:request,options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("generation-input-\(format)-\(suffix).json"))
+        _=try await evaluate(controller.workspace,"window.__nativeSmokeJobs={};void 0")
+        try await clickPublicButton("生成预览",scope:".brief-pane")
+        let generation=try await formalJob("generate")
+        try await clickElement("Array.from(document.querySelectorAll('.preview-toolbar .segmented button')).find(e=>e.textContent==='真实页面')")
+        try await wait("real generated \(format) preview",seconds:120){(try? await self.elementVisible(".actual-preview"))==true}
+        guard let result=generation["result"] as? [String:Any] else{throw HostError.invalid("Successful \(format) generation omitted its result")}
+        let resultData=try JSONSerialization.data(withJSONObject:result,options:[.prettyPrinted,.sortedKeys])
+        guard !resultData.contains(Data(secret.utf8)) else{throw HostError.denied("Generation result unexpectedly contains a credential")}
+        try resultData.write(to:output.appendingPathComponent("generation-result-\(format)-\(suffix).json"))
+        guard let plan=result["plan"] as? [String:Any],let pages=plan["pages"] as? [[String:Any]],pages.count==6,let brief=request["生成要求"] as? [String:Any],let required=brief["requiredBlockIds"] as? [String] else{throw HostError.invalid("Representative six-page plan or required block list missing")}
+        let plannedBlocks=Set(pages.flatMap{$0["blockIds"] as? [String] ?? []}),plannedSources=Set(pages.flatMap{$0["sourceIds"] as? [String] ?? []}),plannedMedia=Set(pages.flatMap{$0["mediaIds"] as? [String] ?? []})
+        guard Set(required).isSubset(of:plannedBlocks),!plannedSources.isEmpty,!plannedMedia.isEmpty else{throw HostError.invalid("Real plan does not retain required blocks, sources and media")}
+        guard let session=try readSession(privateRoot) else{throw HostError.invalid("Owned generation root missing")}
+        let previewDirectory=output.appendingPathComponent("generation-previews-\(format)-\(suffix)",isDirectory:true)
+        try FileManager.default.createDirectory(at:previewDirectory,withIntermediateDirectories:true)
+        var previews:[String]=[]
+        for path in result["previewPaths"] as? [String] ?? []{
+            let source=session.root.appendingPathComponent(path).resolvingSymlinksInPath()
+            guard source.path.hasPrefix(session.root.path+"/"),(try? source.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile)==true else{throw HostError.denied("Generated preview escaped the owned root")}
+            let destination=previewDirectory.appendingPathComponent(source.lastPathComponent)
+            if FileManager.default.fileExists(atPath:destination.path){try FileManager.default.removeItem(at:destination)}
+            try FileManager.default.copyItem(at:source,to:destination);previews.append(destination.path)
+        }
+        guard previews.count==pages.count else{throw HostError.invalid("Generated preview count does not match the six-page plan")}
+        try JSONSerialization.data(withJSONObject:["format":format,"pages":pages.count,"requiredBlockCount":required.count,"sourceReferenceCount":plannedSources.count,"mediaReferenceCount":plannedMedia.count,"previews":previews.map{URL(fileURLWithPath:$0).lastPathComponent}],options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("generation-coverage-\(format)-\(suffix).json"))
+        return result
+    }
+        let origin=target.origin,provider=target.provider
         await formalRecordSetup("workspace_ready")
         _=try await evaluate(controller.workspace,"window.__nativeSmokeJobs={};window.__nativeSmokeHTTP=[];window.__nativeSmokeHTTPOutcomes=[];window.maviso.on('job.updated',x=>window.__nativeSmokeJobs[x.jobId]=x);window.maviso.on('acceptance.http',x=>window.__nativeSmokeHTTP.push(x));window.maviso.on('acceptance.httpOutcome',x=>window.__nativeSmokeHTTPOutcomes.push(x));void 0")
         if !(try await elementVisible(".settings-container [data-testid=model-settings]")){clickNative(try nativeButton("settings"))}
@@ -211,9 +301,10 @@ extension IntegrationVerifier {
         await formalRecordSetup("model_settings_ready")
         try await clickPublicButton("添加连接",scope:".settings-container:not([hidden])")
         await formalRecordSetup("new_connection_ready")
-        _=try await evaluate(controller.workspace,"(()=>{const s=document.querySelector('.settings-container:not([hidden]) select[aria-label=\"API 协议\"]');if(!s)throw Error('Missing public provider selector');s.value='deepseek';s.dispatchEvent(new Event('change',{bubbles:true}));})();void 0")
+        let providerJSON=String(data:try JSONSerialization.data(withJSONObject:[provider]),encoding:.utf8)!
+        _=try await evaluate(controller.workspace,"(()=>{const s=document.querySelector('.settings-container:not([hidden]) select[aria-label=\"API 协议\"]');if(!s)throw Error('Missing public provider selector');s.value=\(providerJSON)[0];s.dispatchEvent(new Event('change',{bubbles:true}));})();void 0")
         await formalRecordSetup("provider_changed")
-        try await fillPublicField("Base URL",origin)
+        try await fillPublicField("Base URL",target.baseURL)
         await formalRecordSetup("endpoint_input_finished")
         try await clickPublicButton("输入 API Key 并获取模型",scope:".settings-container:not([hidden])")
         await formalRecordSetup("discover_clicked")
@@ -229,15 +320,17 @@ extension IntegrationVerifier {
         let modelRaw=try await evaluate(controller.workspace,"JSON.stringify(Array.from(document.querySelectorAll('.settings-container:not([hidden]) .model-catalog-options [role=option]')).map(e=>({id:e.querySelector('small')?.textContent?.trim(),inputModalities:(e.dataset.inputModalities||'').split(',').filter(Boolean),outputModalities:(e.dataset.outputModalities||'').split(',').filter(Boolean)})))") as? String ?? "[]"
         let discovered=try JSONSerialization.jsonObject(with:Data(modelRaw.utf8)) as? [[String:Any]] ?? []
         guard !discovered.isEmpty else{record("official model catalog returned selectable models",false,"No selectable model was returned; no text-generation request was sent");throw HostError.unavailable("The official model catalog returned no selectable models; no text-generation request was sent")}
-        let textModel=discovered.first{($0["inputModalities"] as? [String] ?? []).contains("image")} ?? discovered.first{$0["id"] as? String=="deepseek-flash"} ?? discovered.first
-        guard let textModel,let modelID=textModel["id"] as? String,!modelID.isEmpty else{throw HostError.unavailable("No selectable model")}
-        record("official catalog selected a current text-capable model",true,"Model ID selected from this discovery result: \(modelID)")
+        let textModel:[String:Any]?
+        if let requested=target.model{textModel=discovered.first{$0["id"] as? String==requested}}
+        else{textModel=discovered.first{($0["inputModalities"] as? [String] ?? []).contains("image")} ?? discovered.first{$0["id"] as? String=="deepseek-flash"} ?? discovered.first}
+        guard let textModel,let modelID=textModel["id"] as? String,!modelID.isEmpty else{throw HostError.unavailable("The requested model was not returned by the official catalog")}
+        record("official catalog selected the explicitly requested model",true,"Model ID selected from this discovery result: \(modelID)")
         let quotedModelID=String(data:try JSONSerialization.data(withJSONObject:[modelID]),encoding:.utf8)!
         try await clickElement("Array.from(document.querySelectorAll('.settings-container:not([hidden]) .model-catalog-options [role=option]')).find(e=>e.querySelector('small')?.textContent.trim()===\(quotedModelID)[0])")
         try await clickPublicButton("保存模型配置",scope:".settings-container:not([hidden])")
         let modelState=try await bridge("models.list") as? [String:Any] ?? [:]
         let connections=modelState["connections"] as? [[String:Any]] ?? [],states=modelState["credentialStates"] as? [String:String] ?? [:]
-        guard let config=connections.first(where:{$0["provider"] as? String=="deepseek" && $0["model"] as? String==modelID}),let connectionID=config["id"] as? String,config["credentialOrigin"] as? String==origin,states[connectionID]=="set",try await scope.vault.has(connectionID:connectionID,origin:origin) else{throw HostError.unavailable("Dedicated temporary Keychain model configuration was not confirmed")}
+        guard let config=connections.first(where:{$0["provider"] as? String==provider && $0["model"] as? String==modelID}),let connectionID=config["id"] as? String,config["credentialOrigin"] as? String==origin,states[connectionID]=="set",try await scope.vault.has(connectionID:connectionID,origin:origin) else{throw HostError.unavailable("Dedicated temporary Keychain model configuration was not confirmed")}
         let configBytes=try Data(contentsOf:privateRoot.appendingPathComponent("models.json")),configText=String(decoding:configBytes,as:UTF8.self)
         guard !configText.contains(secret) else{throw HostError.denied("Synthetic live credential unexpectedly appeared in public model configuration")}
         record("native model configuration contains no API key",true,"only public provider, endpoint, model ID, and display name are persisted in the temporary test root")
@@ -270,7 +363,7 @@ extension IntegrationVerifier {
         try await wait("new synthetic document"){(try? await self.elementVisible("[data-testid=document-editor]"))==true}
         try await clickElement("document.querySelector('.insert-row button')")
         // Explicit synthetic fixture setup only; submission/export/save use real production UI.
-        _=try await evaluate(controller.workspace,"(()=>{const e=document.querySelector('.content-block .editable');e.innerHTML='<p>Example Domain is a public documentation placeholder. Synthetic amount 123.40.</p>';e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('focusout',{bubbles:true}));})();void 0")
+        _=try await evaluate(controller.workspace,"(()=>{const e=document.querySelector('.content-block .editable');e.innerHTML='<h2>Verified evidence briefing</h2><p>Example Domain is a public documentation placeholder. Synthetic amount 123.40.</p><table><thead><tr><th>Evidence</th><th>Status</th></tr></thead><tbody><tr><td>Public documentation page</td><td>Opened and adopted</td></tr><tr><td>Synthetic amount</td><td>123.40</td></tr></tbody></table><blockquote><p>Example Domain is a public documentation placeholder.</p></blockquote><p>Keep verified sources distinct from synthetic acceptance data.</p>';e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('focusout',{bubbles:true}));})();void 0")
         try await clickElement("document.querySelector('[aria-label=\"新增工作页\"]')")
         try await clickElement("Array.from(document.querySelectorAll('.popover-menu button')).find(e=>e.textContent.includes('新对话'))")
         try await clickElement("document.querySelector('.right-panel:not([hidden]) textarea[aria-label=\"聊天草稿\"]')")
@@ -279,7 +372,7 @@ extension IntegrationVerifier {
         record("formal authenticated text through actual Chat UI",true);try await capture("formal-chat")
         // Real Search/Fetch, explicit resource adoption. Only synthetic/public context exists.
         try await clickElement("Array.from(document.querySelectorAll('.right-tabs button,[role=tab]')).find(e=>e.textContent.includes('发现资料'))")
-        try await clickElement("document.querySelector('[aria-label=\"检索关键词\"]')");type("site:example.com Example Domain; one focused query only")
+        try await clickElement("document.querySelector('[aria-label=\"检索关键词\"]')");type("Example Domain")
         try await clickElement("document.querySelector('.right-panel:not([hidden]) button[aria-label=\"开始检索\"]')")
         _=try await formalJob("discover")
         try await wait("real research card"){(try? await self.elementVisible(".resource-card"))==true}
@@ -288,8 +381,8 @@ extension IntegrationVerifier {
         record("formal search result explicitly adopted via UI",true)
         // Synthetic image imported via the normal native picker; CUA may drive this owned panel.
         let image=output.appendingPathComponent("formal-synthetic.png")
-        let bitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:64,pixelsHigh:64,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
-        for y in 0..<64{for x in 0..<64{bitmap.setColor(x<32 ? .systemBlue:.systemRed,atX:x,y:y)}}
+        let bitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:512,pixelsHigh:512,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
+        for y in 0..<512{for x in 0..<512{bitmap.setColor(x<256 ? .systemBlue:.systemRed,atX:x,y:y)}}
         try bitmap.representation(using:.png,properties:[:])!.write(to:image)
         try await clickPublicButton("导入本地媒体",scope:"body")
         try await wait("native synthetic image picker"){self.activeNativePanel() is NSOpenPanel}
@@ -298,24 +391,74 @@ extension IntegrationVerifier {
         try await wait("synthetic image verified by bundled decoder",seconds:60){guard let value=try? self.snapshot(),let media=value["media"] as? [[String:Any]] else{return false};return media.contains{$0["kind"] as? String=="image" && $0["state"] as? String=="verified"}}
         try await clickPublicButton("插入本节",scope:".library-card")
         try await formalStage(true)
-        try await fillPublicField("受众 · 必填","Synthetic testers")
-        try await fillPublicField("希望记住的一句话 · 必填","Preserve adopted sources and synthetic amount 123.40")
-        try await fillPublicField("目标页数","1")
-        try await clickElement("Array.from(document.querySelectorAll('details.block-picker summary')).find(e=>e.textContent.includes('选择视觉参考图'))")
-        try await clickElement("Array.from(document.querySelectorAll('details.block-picker')).find(e=>e.querySelector('summary')?.textContent.includes('选择视觉参考图')).querySelector('input[type=checkbox]')")
+        try await fillPublicField("听众／受众","Synthetic testers reviewing evidence quality")
+        try await fillPublicField("希望记住的一句话 · 必填","Separate verified public evidence from synthetic acceptance data")
+        try await fillPublicField("目标页数","6")
+        try await fillPublicField("必须保留","Keep 123.40, the evidence table, the Example Domain quotation and its source URL")
+        try await fillPublicField("不要出现","Unverified claims or invented sources")
+        try await fillPublicField("视觉描述","Clear evidence briefing with restrained color, readable tables and the verified reference image")
+        _=try await evaluate(controller.workspace,"(()=>{const s=Array.from(document.querySelectorAll('.brief-pane label.field')).find(e=>e.querySelector('span')?.textContent==='语气')?.querySelector('select');if(!s)throw Error('Missing public generation tone selector');s.value='professional';s.dispatchEvent(new Event('change',{bubbles:true}));})();void 0")
+        try await clickNativeOnlyElement("document.querySelector('.brief-pane details.block-picker summary')")
+        try await wait("actual required content picker visible"){(try? await self.elementVisible(".brief-pane details.block-picker[open]"))==true}
+        let required=try await evaluate(controller.workspace,"Array.from(document.querySelectorAll('.brief-pane .block-picker input[type=checkbox]')).filter(e=>!e.disabled).length") as? Int ?? 0
+        guard required>=3 else{throw HostError.invalid("Representative generation requires adopted text, source and image blocks")}
+        for index in 0..<required{try await clickNativeOnlyElement("Array.from(document.querySelectorAll('.brief-pane .block-picker input[type=checkbox]')).filter(e=>!e.disabled)[\(index)]")}
+        try await clickNativeOnlyElement("document.querySelector('.brief-pane details.block-picker summary')")
+        try await wait("all adopted content blocks required by actual request"){(try? await self.evaluate(self.controller.workspace,"(()=>{const copy=document.querySelector('.request-copy')?.value??'';try{return JSON.parse(copy).生成要求?.requiredBlockIds?.length>=3}catch{return false}})()")) as? Bool==true}
+        _=try await evaluate(controller.workspace,"(()=>{const s=document.querySelector('.reference-picker select');const option=s&&Array.from(s.options).find(e=>e.value);if(!option)throw Error('Missing verified visual reference option');s.value=option.value;s.dispatchEvent(new Event('change',{bubbles:true}));})();void 0")
+        try await wait("selected actual reference image"){(try? await self.elementVisible(".reference-preview"))==true}
         try await capture("formal-brief-with-actual-reference-image")
         if arguments.contains("--formal-offline"),let session=try readSession(privateRoot){
          try JSONSerialization.data(withJSONObject:session.snapshot,options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("offline-synthetic-generation-snapshot.json"))
          let assetDirectory=session.root.appendingPathComponent("assets");if FileManager.default.fileExists(atPath:assetDirectory.path){try FileManager.default.copyItem(at:assetDirectory,to:output.appendingPathComponent("offline-synthetic-assets"))}
         }
-        try await clickPublicButton("生成预览",scope:".brief-pane")
-        let generation=try await formalJob("generate")
-        try await wait("real generated preview",seconds:120){(try? await self.elementVisible(".actual-preview"))==true}
+        let generatedResult=try await formalGenerate("pptx")
         record("formal structured plan with actual image pixels produces real preview",true)
         try await capture("formal-generated-pptx-preview")
-        guard let generatedResult=generation["result"] as? [String:Any] else{throw HostError.invalid("Successful generation job omitted its result")}
-        try await formalExportActual(generatedResult)
+        try await formalExportActual(generatedResult,format:"pptx")
         try await capture("formal-exported-files")
+
+        try await formalStage(false)
+        let organizerSuffix=" ORGANIZER-REGENERATE-\(UUID().uuidString.prefix(8))"
+        try await clickNativeOnlyElement("Array.from(document.querySelectorAll('.doc-section.current .editable[aria-label=\"编辑内容\"]')).at(-1)")
+        type(organizerSuffix)
+        try await wait("organizer edit checkpoints before real regeneration",seconds:90){guard let value=try? self.snapshot() else{return false};return String(describing:value["sections"] ?? "").contains(organizerSuffix)}
+        let beforeOrganizerRegeneration=try await actualHTTPRequests().count
+        guard beforeOrganizerRegeneration<16 else{throw HostError.denied("Formal request budget cannot accommodate organizer regeneration")}
+        try await formalStage(true)
+        let organizerRegenerated=try await formalGenerate("pptx")
+        let afterOrganizerRegeneration=try await actualHTTPRequests().count
+        guard afterOrganizerRegeneration==beforeOrganizerRegeneration+1 else{throw HostError.denied("Organizer regeneration did not dispatch exactly one real model request")}
+        record("formal generation returns to organizer, edits content and regenerates with real model",true,"One additional actual model request; total \(afterOrganizerRegeneration)/16")
+        try await capture("formal-organizer-regenerated-pptx-preview")
+        try await formalExportActual(organizerRegenerated,format:"pptx")
+
+        try await clickElement("Array.from(document.querySelectorAll('.preview-toolbar .segmented button')).find(e=>e.textContent==='编辑规划')")
+        let originalTitle=try await evaluate(controller.workspace,"Array.from(document.querySelectorAll('.plan-editor label.field')).find(e=>e.querySelector('span')?.textContent==='本页标题')?.querySelector('input')?.value") as! String
+        try await fillPublicField("本页标题",originalTitle+" · 已修改")
+        let beforeRegenerate=try await actualHTTPRequests().count
+        let previousPreview=try await evaluate(controller.workspace,"document.querySelector('.actual-preview')?.src??''") as? String ?? ""
+        let previousJSON=String(data:try JSONSerialization.data(withJSONObject:[previousPreview]),encoding:.utf8)!
+        _=try await evaluate(controller.workspace,"window.__nativeSmokeJobs={};void 0")
+        try await clickPublicButton("按修改后的规划生成",scope:".preview-pane")
+        let regenerated=try await formalJob("generate")
+        try await clickElement("Array.from(document.querySelectorAll('.preview-toolbar .segmented button')).find(e=>e.textContent==='真实页面')")
+        try await wait("locally regenerated preview",seconds:120){(try? await self.evaluate(self.controller.workspace,"(()=>{const e=document.querySelector('.actual-preview');if(!e)return false;const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&e.src!==\(previousJSON)[0]})()")) as? Bool==true}
+        let afterRegenerate=try await actualHTTPRequests().count
+        guard regenerated["status"] as? String=="succeeded",beforeRegenerate==afterRegenerate,let regeneratedResult=regenerated["result"] as? [String:Any] else{throw HostError.unavailable("Local plan regeneration failed or dispatched another model request")}
+        record("edited plan regenerates locally without another model request",true,"Model HTTP count unchanged at \(afterRegenerate)")
+        try await capture("formal-regenerated-pptx-preview")
+        try await formalExportActual(regeneratedResult,format:"pptx")
+
+        for format in ["docx","pdf","html"]{
+            let formatJSON=String(data:try JSONSerialization.data(withJSONObject:[format]),encoding:.utf8)!
+            _=try await evaluate(controller.workspace,"(()=>{const s=Array.from(document.querySelectorAll('.brief-pane label.field')).find(e=>e.querySelector('span')?.textContent==='输出格式')?.querySelector('select');if(!s)throw Error('Missing public output format selector');s.value=\(formatJSON)[0];s.dispatchEvent(new Event('change',{bubbles:true}));})();void 0")
+            try await wait("public output format \(format) committed"){(try? await self.evaluate(self.controller.workspace,"(()=>{const s=Array.from(document.querySelectorAll('.brief-pane label.field')).find(e=>e.querySelector('span')?.textContent==='输出格式')?.querySelector('select');return s?.value===\(formatJSON)[0]})()")) as? Bool==true}
+            let result=try await formalGenerate(format)
+            try await capture("formal-generated-\(format)-preview")
+            try await formalExportActual(result,format:format)
+        }
+        record("four output formats complete real generation preview and UI export",true,"PPTX, DOCX, PDF and HTML each produced actual renderer previews and hash-verified exports")
 
         // Cancellation of a configured task is labelled with the observed dispatch count.
         guard let session=try readSession(privateRoot),let sections=session.snapshot["sections"] as? [[String:Any]],let section=sections.first else{throw HostError.unavailable("Owned synthetic document metadata missing")}
@@ -350,14 +493,31 @@ extension IntegrationVerifier {
         var invalid=config;invalid["model"]="maviso-invalid-model-for-acceptance";_=try await bridge("models.save",["connection":invalid,"setDefault":true])
         try await clickElement("document.querySelector('[aria-label=\"新增工作页\"]')")
         try await clickElement("Array.from(document.querySelectorAll('.popover-menu button')).find(e=>e.textContent.includes('新对话'))")
-        try await clickElement("document.querySelector('.right-panel:not([hidden]) textarea[aria-label=\"聊天草稿\"]')");type("Reply exactly OK. Synthetic error recovery test.")
+        let recoveryPrompt="Reply exactly OK. Synthetic error recovery test."
+        try await clickElement("document.querySelector('.right-panel:not([hidden]) textarea[aria-label=\"聊天草稿\"]')");type(recoveryPrompt)
+        let draftBefore=try await evaluate(controller.workspace,"document.querySelector('.right-panel:not([hidden]) textarea[aria-label=\"聊天草稿\"]')?.value??''") as? String ?? ""
+        guard draftBefore==recoveryPrompt else{throw HostError.invalid("Provider-error draft was not committed before dispatch")}
         let before=try await actualHTTPRequests().count;let negative=try await sendVisibleChatAndWait();let after=try await actualHTTPRequests().count
         guard AcceptanceEvidence.isInvalidModelRejection(job:negative,before:before,after:after) else{throw HostError.unavailable("Expected one actual invalid-model rejection; stop without blind retry")}
-        record("formal provider error remains visible without losing draft",true);try await capture("formal-provider-error")
+        let expectedDraftJSON=String(data:try JSONSerialization.data(withJSONObject:[draftBefore]),encoding:.utf8)!
+        let errorStateScript="""
+        JSON.stringify((()=>{const root=document.querySelector('.right-panel:not([hidden]) .chat-pane');const draft=root?.querySelector('textarea[aria-label="聊天草稿"]')?.value??'';const errors=[...root.querySelectorAll('.inline-error[role="alert"],.job-inline.failed p')];const errorVisible=errors.some(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(e).visibility!=='hidden'&&!!e.textContent.trim()});return {draft,errorVisible}})())
+        """
+        let errorStateJSON=String(data:try JSONSerialization.data(withJSONObject:[errorStateScript]),encoding:.utf8)!
+        try await wait("formal provider error remains visible without losing draft"){(try? await self.evaluate(self.controller.workspace,"(()=>{const state=JSON.parse(\(errorStateJSON)[0]);return state.errorVisible&&state.draft===\(expectedDraftJSON)[0]})()")) as? Bool==true}
+        let errorRaw=try await evaluate(controller.workspace,errorStateScript) as? String ?? "{}"
+        let errorState=try JSONSerialization.jsonObject(with:Data(errorRaw.utf8)) as? [String:Any] ?? [:]
+        let errorVisible=errorState["errorVisible"] as? Bool==true,draftRetained=errorState["draft"] as? String==draftBefore
+        record("formal provider error remains visible without losing draft",errorVisible&&draftRetained,"Visible provider error=\(errorVisible); unchanged draft=\(draftRetained)")
+        guard errorVisible&&draftRetained else{throw HostError.unavailable("Provider error or retained draft was not visible in the actual Chat UI")}
+        try await capture("formal-provider-error")
         _=try await bridge("models.save",["connection":config,"setDefault":true])
-        let recovered=try await sendVisibleChatAndWait();guard recovered["status"] as? String=="succeeded" else{throw HostError.unavailable("Corrected-model retry failed")}
-        record("formal corrected model retries retained draft",true);try await capture("formal-error-recovered")
+        let retryDraft=try await evaluate(controller.workspace,"document.querySelector('.right-panel:not([hidden]) textarea[aria-label=\"聊天草稿\"]')?.value??''") as? String ?? ""
+        let recovered=try await sendVisibleChatAndWait()
+        record("formal corrected model retries retained draft",recovered["status"] as? String=="succeeded"&&retryDraft==draftBefore,"Corrected retry reused the unchanged draft retained after the provider error")
+        guard recovered["status"] as? String=="succeeded",retryDraft==draftBefore else{throw HostError.unavailable("Corrected-model retry failed or did not reuse the retained draft")}
+        try await capture("formal-error-recovered")
         let requests=try await actualHTTPRequests();guard AcceptanceEvidence.hasSequentialHTTPTrace(requests) else{throw HostError.denied("Actual formal dispatch ledger invalid")}
-        return ["status":"passed","http":requests,"maximum":16,"credentialRecipient":origin,"scope":"Actual Keychain config/read/update; native UI chat/Search/Fetch/adoption/reference-image structured generation/real export/provider400or404/corrected retry. Capability evidence derives from actual exercised operations; no synthetic API success." ]
+        return ["status":"passed","http":requests,"maximum":16,"provider":provider,"baseURL":target.baseURL,"origin":origin,"model":modelID,"credentialRecipient":origin,"scope":"Actual Keychain config/read/update; native UI chat/Search/Fetch/adoption/reference-image structured generation/PPTX DOCX PDF HTML export/plan edit and local regeneration/provider400or404/corrected retry. Capability evidence derives from actual exercised operations; no synthetic API success." ]
  }
 }

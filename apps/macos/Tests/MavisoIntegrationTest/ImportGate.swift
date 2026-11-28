@@ -7,10 +7,27 @@ import Foundation
 import MavisoAcceptanceSupport
 
 extension IntegrationVerifier {
+    func runSavePickerPreflight()async throws{
+        try await newDocumentForAcceptance("new document for native save picker")
+        try await clickNativeOnlyElement("document.querySelector('input[aria-label=\"文档标题\"]')")
+        NSApp.sendAction(NSSelectorFromString("selectAll:"),to:nil,from:nil);type("native-save-picker")
+        try await clickNativeOnlyElement("document.querySelector('.save-menu summary')")
+        try await clickNativeOnlyElement("Array.from(document.querySelectorAll('.save-menu button')).find(e=>e.textContent.trim()==='HTML · 混排素材稿')")
+        try await wait("native save picker preflight panel"){self.activeNativePanel() != nil}
+        guard let panel=activeNativePanel() else{throw HostError.unavailable("Native save picker missing")}
+        let directory=output.appendingPathComponent("saved-synthetic",isDirectory:true)
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+        panel.directoryURL=directory;panel.nameFieldStringValue="native-save-picker.html"
+        try await confirmNativePanel(panel,expectedFilename:"native-save-picker.html")
+        let file=directory.appendingPathComponent("native-save-picker.html")
+        try await wait("native save picker preflight writes exact HTML"){FileManager.default.fileExists(atPath:file.path) && self.controller.window?.isDocumentEdited==false}
+        record("native save picker commits exact keyboard filename and destination",AcceptancePath.matches(panel.url,file))
+        try await capture("native-save-picker-preflight-complete")
+    }
     func key(_ characters:String,code:UInt16,modifiers:NSEvent.ModifierFlags=[],window:NSWindow){
         for kind in [NSEvent.EventType.keyDown,.keyUp]{
             if let event=NSEvent.keyEvent(with:kind,location:.zero,modifierFlags:modifiers,timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,characters:characters,charactersIgnoringModifiers:characters,isARepeat:false,keyCode:code){
-                if kind == .keyDown && !modifiers.isEmpty{if !window.performKeyEquivalent(with:event){window.sendEvent(event)}}else{window.sendEvent(event)}
+                if kind == .keyDown && modifiers.intersection([.command,.control,.option]).isEmpty == false{if !window.performKeyEquivalent(with:event){window.sendEvent(event)}}else{window.sendEvent(event)}
             }
         }
     }
@@ -79,7 +96,7 @@ extension IntegrationVerifier {
         try await wait("Go-to-Folder returns to the original picker",seconds:10){!panel.isVisible || self.pickerKeyIsOwned(panel,folderPhase:false)}
         await pause(300)
     }
-    func axPressSaveButton(_ panel:NSSavePanel)async throws{
+    func axPressPanelOKButton(_ panel:NSSavePanel)async throws{
         let application=AXUIElementCreateApplication(getpid())
         func attribute(_ element:AXUIElement,_ name:CFString)->CFTypeRef?{
             var value:CFTypeRef?
@@ -94,7 +111,7 @@ extension IntegrationVerifier {
                     let title=attribute(element,kAXTitleAttribute as CFString) as? String ?? ""
                     let description=attribute(element,kAXDescriptionAttribute as CFString) as? String ?? ""
                     let label=(title+" "+description).trimmingCharacters(in:.whitespaces)
-                    if label.lowercased().contains("save") || label.contains("存储") || label.contains("保存"){candidates.append(element)}
+                    if label.lowercased().contains("save") || label.lowercased().contains("open") || label.lowercased().contains("choose") || label.contains("存储") || label.contains("保存") || label.contains("打开") || label.contains("选取") || label.contains("选择"){candidates.append(element)}
                 }
                 if let children=attribute(element,kAXChildrenAttribute as CFString) as? [AXUIElement]{for child in children{visit(child,depth:depth+1)}}
             }
@@ -105,7 +122,7 @@ extension IntegrationVerifier {
             }
             try guardPickerInput(panel)
             func nativeSaveButton(_ view:NSView)->NSButton?{
-                if let button=view as? NSButton,(button.title=="Save" || button.title=="存储"),button.isEnabled{return button}
+                if let button=view as? NSButton,["Save","存储","Open","打开","Choose","选取","选择"].contains(button.title),button.isEnabled{return button}
                 for child in view.subviews{if let button=nativeSaveButton(child){return button}}
                 return nil
             }
@@ -124,23 +141,34 @@ extension IntegrationVerifier {
         }
         throw HostError.unavailable("Native save panel has no enabled accessible Save button")
     }
+    func enterNativeSaveFilename(_ panel:NSSavePanel,_ filename:String)async throws{
+        try guardPickerInput(panel)
+        guard let screen=panel.screen,let number=screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else{throw HostError.unavailable("Native save panel has no screen")}
+        let local=NSPoint(x:panel.frame.width-150,y:panel.frame.height-42)
+        let appKit=panel.convertToScreen(NSRect(origin:local,size:.zero)).origin,bounds=CGDisplayBounds(CGDirectDisplayID(number.uint32Value))
+        let point=CGPoint(x:bounds.minX+appKit.x-screen.frame.minX,y:bounds.minY+screen.frame.maxY-appKit.y)
+        CGWarpMouseCursorPosition(point)
+        for type in [CGEventType.mouseMoved,.leftMouseDown,.leftMouseUp]{
+            guard let event=CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:point,mouseButton:.left) else{throw HostError.unavailable("Cannot focus native save filename")}
+            event.post(tap:.cghidEventTap);await pause(60)
+        }
+        try await postPickerKey(panel,code:0,flags:.maskCommand)
+        try await postPickerKey(panel,code:45,text:(filename as NSString).deletingPathExtension)
+        await pause(120)
+    }
     func confirmNativePanel(_ panel:NSSavePanel,expectedFilename:String="integration.html",captureScreenshots:Bool=true)async throws{
-        // Remote file panels require OS-authorized user input. No local OK action,
-        // synthetic grant, permission prompt, or system authorization mutation.
         try guardPickerInput(panel)
         var expectedSave:URL?
         if !(panel is NSOpenPanel){
             guard let directory=panel.directoryURL else{throw HostError.invalid("Missing public test destination")}
             let owned=output.resolvingSymlinksInPath().standardizedFileURL.path,chosen=directory.resolvingSymlinksInPath().standardizedFileURL.path
-            guard chosen.hasPrefix(owned+"/"),panel.nameFieldStringValue==expectedFilename,expectedFilename.range(of:"^[A-Za-z0-9._-]{1,100}\\.html$",options:.regularExpression) != nil else{throw HostError.denied("Save automation is limited to its public synthetic output")}
+            guard chosen.hasPrefix(owned+"/"),panel.nameFieldStringValue==expectedFilename,expectedFilename.range(of:"^[A-Za-z0-9._-]{1,100}\\.(html|md|txt)$",options:.regularExpression) != nil else{throw HostError.denied("Save automation is limited to its public synthetic output")}
             expectedSave=directory.appendingPathComponent(expectedFilename)
-            // The real document title supplies this suggestion before presentation.
-            // Do not edit the remote filename: Cmd+A can select only its basename,
-            // retaining .html and duplicating a subsequently typed full filename.
             try await navigatePicker(panel,to:directory)
             panel.directoryURL=directory
             panel.nameFieldStringValue=expectedFilename
-            await pause(800)
+            // Programmatic panel values are displayed but may not commit through the remote save service.
+            try await enterNativeSaveFilename(panel,expectedFilename)
             if captureScreenshots{try await capture("native-save-picker-actual-input")}
         }
         mark("authorized native picker Return input")
@@ -149,7 +177,7 @@ extension IntegrationVerifier {
         do{try await wait("native panel returns an actual grant",seconds:5){!panel.isVisible}}
         catch{
             mark("accessible native Save action")
-            try await axPressSaveButton(panel)
+            try await axPressPanelOKButton(panel)
             try await wait("accessible Save returns an actual grant",seconds:10){!panel.isVisible}
         }
         if let expectedSave{
@@ -181,6 +209,8 @@ extension IntegrationVerifier {
         try await wait("actual NSOpenPanel visible"){NSApp.windows.contains{$0 is NSOpenPanel && $0.isVisible}}
         guard let panel=NSApp.windows.compactMap({$0 as? NSOpenPanel}).first(where:{$0.isVisible}) else{throw HostError.unavailable("Actual NSOpenPanel not found")}
         try await navigatePicker(panel,to:file)
+        panel.directoryURL=file.deletingLastPathComponent()
+        panel.nameFieldStringValue=file.lastPathComponent
         if panel.isVisible{try await confirmNativePanel(panel,captureScreenshots:captureScreenshots)}
         try await wait("native file picker confirms grant"){!panel.isVisible}
         guard panel.urls.contains(where:{AcceptancePath.matches($0,file)}) else{throw HostError.denied("native picker returned a different fixture")}
@@ -229,7 +259,30 @@ extension IntegrationVerifier {
         result["storedAssets"]=assets
         if let data=try? JSONSerialization.data(withJSONObject:result,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("import-image-diagnostic-"+file.lastPathComponent+"-"+phase+".json"))}
     }
-    func importPhase(_ file:URL,applicationRoot:URL,legacy:Bool=false,unknown:Bool=false)async throws{
+    func makeMixedPDFFixture(_ file:URL)throws{
+        let data=NSMutableData()
+        let consumer=CGDataConsumer(data:data)!
+        var media=CGRect(x:0,y:0,width:612,height:792)
+        guard let context=CGContext(consumer:consumer,mediaBox:&media,nil) else{throw HostError.invalid("Cannot create synthetic PDF graphics context")}
+        context.beginPDFPage(nil)
+        let title="PDF 混排验收：标题、正文、表格、图片与脚注",body="这是 PDF 文字层正文。整理操作不得改写原文件字节。"
+        title.draw(in:CGRect(x:48,y:735,width:516,height:30),withAttributes:[.font:NSFont.boldSystemFont(ofSize:18)])
+        body.draw(in:CGRect(x:48,y:690,width:516,height:44),withAttributes:[.font:NSFont.systemFont(ofSize:12)])
+        context.setStrokeColor(NSColor.black.cgColor);context.setLineWidth(1)
+        context.addRect(CGRect(x:48,y:590,width:516,height:70));context.addRect(CGRect(x:48,y:625,width:516,height:1));context.addRect(CGRect(x:306,y:590,width:1,height:70));context.strokePath()
+        "表格甲 12345.67".draw(in:CGRect(x:58,y:635,width:230,height:24),withAttributes:[.font:NSFont.systemFont(ofSize:11)])
+        "表格乙 合并单元格".draw(in:CGRect(x:316,y:635,width:230,height:24),withAttributes:[.font:NSFont.systemFont(ofSize:11)])
+        "嵌套内容提示 N00".draw(in:CGRect(x:58,y:600,width:460,height:24),withAttributes:[.font:NSFont.systemFont(ofSize:11)])
+        let bitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:96,pixelsHigh:64,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
+        for y in 0..<64{for x in 0..<96{bitmap.setColor(x<48 ? .systemBlue : .systemRed,atX:x,y:y)}}
+        guard let image=bitmap.cgImage else{throw HostError.invalid("Cannot create synthetic PDF image")}
+        context.draw(image,in:CGRect(x:48,y:480,width:192,height:128))
+        "图 1：合成双色图片，应与原稿一起核对。".draw(in:CGRect(x:48,y:458,width:516,height:22),withAttributes:[.font:NSFont.systemFont(ofSize:10)])
+        "脚注 1：PDF 脚注文字层必须保留。".draw(in:CGRect(x:48,y:90,width:516,height:22),withAttributes:[.font:NSFont.systemFont(ofSize:10)])
+        context.endPDFPage();context.closePDF()
+        try data.write(to:file,options:.atomic)
+    }
+    func importPhase(_ file:URL,applicationRoot:URL,legacy:Bool=false,unknown:Bool=false,expectedText:[String]=[],expectedHTML:[String]=[])async throws{
         let original=try Data(contentsOf:file),hash=SHA256.hash(data:original).map{String(format:"%02x",$0)}.joined()
         let service=try NativeHostServices(applicationRoot:applicationRoot,resourceRoot:resources,credentialStore:sessionCredentialStore,credentialStorageDescription:"本次测试进程内存（不写入钥匙串或磁盘凭据）",credentialSaveAction:"保存到测试内存")
         controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:service);controller.present()
@@ -269,6 +322,20 @@ extension IntegrationVerifier {
         guard copy.path.hasPrefix(sessionRoot.path+"/") else{throw HostError.denied("Original copy escaped session")}
         let copyData=try Data(contentsOf:copy),sourceData=try Data(contentsOf:file)
         record("import original bytes preserved: "+file.lastPathComponent,copyData==original && sourceData==original,hash)
+        let importedHTML=(session.snapshot["sections"] as? [[String:Any]] ?? []).flatMap{$0["blocks"] as? [[String:Any]] ?? []}.compactMap{$0["html"] as? String}.joined()
+        if !expectedText.isEmpty{
+            let rendered=(try await evaluate(controller.workspace,"document.querySelector('[data-testid=document-editor]')?.innerText??''")) as? String ?? ""
+            let positions=expectedText.compactMap{rendered.range(of:$0)?.lowerBound}
+            let ordered=positions.count==expectedText.count && zip(positions,positions.dropFirst()).allSatisfy{$0<$1}
+            record("ordinary import retains expected content order: "+file.lastPathComponent,ordered,expectedText.joined(separator:" → "))
+        }
+        if !expectedHTML.isEmpty{record("ordinary import retains expected structure: "+file.lastPathComponent,expectedHTML.allSatisfy{importedHTML.contains($0)},expectedHTML.joined(separator:", "))}
+        if file.pathExtension.lowercased()=="pdf"{
+            let text=(session.snapshot["sections"] as? [[String:Any]] ?? []).flatMap{$0["blocks"] as? [[String:Any]] ?? []}.compactMap{$0["html"] as? String}.joined()
+            let issues=session.snapshot["issues"] as? [[String:Any]] ?? []
+            record("PDF mixed fixture retains title/body/table/footnote text",["PDF 混排验收","PDF 文字层正文","12345.67","N00","脚注 1"].allSatisfy{text.contains($0)})
+            record("PDF visual content is explicitly marked for original review",issues.contains{($0["code"] as? String)=="pdf_text_layer_only" && ($0["message"] as? String)?.contains("表格、图片、版式")==true})
+        }
         if file.pathExtension=="docx" || legacy{
             let html=try await evaluate(controller.workspace,"document.querySelector('[data-testid=document-editor]').innerHTML") as? String ?? ""
             record("complex table structure reaches actual native editor: "+file.lastPathComponent,html.contains("N00") && html.contains("12345.67") && html.contains("rowspan=\"2\""))
@@ -313,11 +380,23 @@ extension IntegrationVerifier {
     func runImportChecks()async throws{
         let primary=controller
         defer{controller=primary;controller.present()}
-        if preflight{
-            let file=output.appendingPathComponent("public-import-fixture.txt");try Data("Public synthetic native picker import. Original bytes must be preserved.".utf8).write(to:file)
-            try await importPhase(file,applicationRoot:output.appendingPathComponent("import-preflight-session"));return
+        func ordinaryImports()async throws{
+            let fixtures:[(name:String,text:String,expectedText:[String],expectedHTML:[String])]=[
+                ("c01-order.txt","C01-TXT-FIRST 纯文本第一段。\n\nC01-TXT-SECOND 第二段保留原始顺序。\nC01-TXT-LAST 纯文本结尾。",["C01-TXT-FIRST","C01-TXT-SECOND","C01-TXT-LAST"],["<p>"]),
+                ("c01-order.md","# C01 Markdown 标题\n\nC01-MD-FIRST Markdown 正文第一段。\n\n- C01-MD-LIST 列表项\n\n| 项目 | 金额 |\n| --- | ---: |\n| 表格 | C01-MD-CELL 678.90 |\n\nC01-MD-LAST Markdown 结尾。",["C01-MD-FIRST","C01-MD-LIST","C01-MD-CELL","C01-MD-LAST"],["<ul>","<table"]),
+                ("c01-order.html","<!doctype html><html><head><meta charset=\"utf-8\"><title>C01 HTML 标题</title></head><body><h2>C01-HTML-SECTION</h2><p>C01-HTML-FIRST HTML 正文第一段。</p><table><tr><th>项目</th><th>内容</th></tr><tr><td>表格</td><td>C01-HTML-CELL 789.01</td></tr></table><p>C01-HTML-LAST HTML 结尾。</p></body></html>",["C01-HTML-FIRST","C01-HTML-CELL","C01-HTML-LAST"],["<p>","<table"])
+            ]
+            for (index,fixture) in fixtures.enumerated(){
+                let file=output.appendingPathComponent(fixture.name);try Data(fixture.text.utf8).write(to:file,options:.atomic)
+                try await importPhase(file,applicationRoot:output.appendingPathComponent("import-ordinary-\(index)"),expectedText:fixture.expectedText,expectedHTML:fixture.expectedHTML)
+            }
         }
+        if preflight{try await ordinaryImports();return}
         let fixtures=URL(fileURLWithPath:argument("--document-fixtures") ?? FileManager.default.currentDirectoryPath+"/tests/fixtures/documents")
         for (index,name) in ["complex.doc","complex.docx","unknown.docx"].enumerated(){try await importPhase(fixtures.appendingPathComponent(name),applicationRoot:output.appendingPathComponent("import-session-\(index)"),legacy:name.hasSuffix(".doc"),unknown:name=="unknown.docx")}
+        let mixedPDF=output.appendingPathComponent("mixed-content.pdf")
+        try makeMixedPDFFixture(mixedPDF)
+        try await importPhase(mixedPDF,applicationRoot:output.appendingPathComponent("import-session-pdf"))
+        try await ordinaryImports()
     }
 }

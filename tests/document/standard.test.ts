@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseHTML, serializeHTML, parseMarkdown, serializeMarkdown, sanitizeContentHTML } from '../../packages/document/src/index.ts';
+import { parseHTML, serializeHTML, parseMarkdown, serializeMarkdown, sanitizeContentHTML, documentAssetPaths } from '../../packages/document/src/index.ts';
 import { assertDocument } from '../../packages/contracts/src/index.ts';
 const rich='<h1>标题</h1><h2>章一</h2><table><tr><td colspan="2" rowspan="2"><p>12.50</p><img src="assets/a.png" alt="cell"><table><tr><td>nested</td></tr></table></td></tr><tr></tr></table><p>Note <a href="#note-1">1</a></p><aside id="note-1"><p>source <a href="#ref-1">↩</a></p></aside>';
 test('standard HTML retains nested merged cells and note links without private JSON',()=>{
@@ -26,6 +26,45 @@ test('blank or metadata-only HTML stays blank without exposing head template con
 test('sanitizer removes executable schemes, active content, external media and file paths',()=>{
  const html=sanitizeContentHTML('<p onclick="evil()">ok<script>evil()</script></p><iframe src="https://x"></iframe><img src="file:///etc/passwd"><img src="https://evil/a"><img src="../secret"><a href="javascript:evil()">bad</a><a href="https://example.com">link</a><video src="assets/movie.mp4" controls></video>');
  assert.doesNotMatch(html,/onclick|script|iframe|file:|evil\/a|\.\.\/|javascript:/);assert.match(html,/https:\/\/example.com/);assert.match(html,/assets\/movie.mp4/);
+});
+test('nested media sources and video posters are discovered as portable local assets',()=>{
+ const doc=parseHTML('<video controls poster="assets/poster.png"><source src="assets/clip%20one.mp4?download=1#t=2" type="video/mp4"></video><audio controls><source src="assets/sound.mp3" type="audio/mpeg"></audio>');
+ assert.deepEqual(doc.media.map(media=>[media.kind,media.relativePath]),[
+  ['video','assets/clip one.mp4'],['audio','assets/sound.mp3'],['image','assets/poster.png']
+ ]);
+ assert.deepEqual(documentAssetPaths(doc).sort(),['assets/clip one.mp4','assets/poster.png','assets/sound.mp3']);
+ const output=serializeHTML(doc);
+ assert.doesNotMatch(output,/<video|<audio/);assert.match(output,/href="assets\/clip one\.mp4"/);assert.match(output,/href="assets\/sound\.mp3"/);
+});
+test('parser-discovered unverified media and every player in a block fail closed',()=>{
+ const doc=parseHTML('<div><video controls><source src="assets/one%20clip.mp4?download=1#t=2"></video><video src="assets/two.mp4"></video><audio><source src="assets/sound.mp3"></audio></div>');
+ assert.equal(doc.sections[0].blocks[0].mediaId,undefined);
+ const output=serializeHTML(doc);
+ assert.doesNotMatch(output,/<video|<audio|<source/);
+ assert.match(output,/href="assets\/one clip\.mp4"/);assert.match(output,/href="assets\/two\.mp4"/);assert.match(output,/href="assets\/sound\.mp3"/);
+ assert.doesNotMatch(serializeMarkdown(doc),/<video|<audio|<source/);
+});
+test('a same-path media footer of the wrong kind cannot expose an unverified player',()=>{
+ const doc=parseHTML('<video controls src="assets/clip.mp4"></video><footer data-maviso-metadata><h2>来源与原文件</h2><ul><li data-media-record="true" data-media-id="web" data-media-kind="web" data-media-state="unverified"><span data-media-title="true">Wrong kind</span><a data-media-local="true" href="assets/clip.mp4">本地资源</a></li></ul></footer>');
+ assert.ok(doc.media.some(media=>media.kind==='video'&&media.relativePath==='assets/clip.mp4'));
+ assert.doesNotMatch(serializeHTML(doc),/<video/);
+});
+test('a wrong-kind same-path footer record does not hide or duplicate the body image',()=>{
+ const doc=parseHTML('<img src="assets/cover.png" alt="Cover"><footer data-maviso-metadata><h2>来源与原文件</h2><ul><li data-media-record="true" data-media-id="wrong" data-media-kind="video" data-media-state="unverified"><span data-media-title="true">Wrong kind</span><a data-media-local="true" href="assets/cover.png">本地资源</a></li></ul></footer>');
+ const images=doc.media.filter(media=>media.kind==='image'&&media.relativePath==='assets/cover.png');
+ assert.equal(images.length,1);assert.ok(doc.media.some(media=>media.kind==='video'&&media.relativePath==='assets/cover.png'));
+});
+test('encoded legacy footer and body references produce one normalized media record',()=>{
+ const reference='assets/clip%20one.mp4?download=1#t=2';
+ const doc=parseHTML(`<video><source src="${reference}"></video><footer data-maviso-metadata><h2>来源与原文件</h2><ul><li data-media-record="true" data-media-id="clip" data-media-kind="video" data-media-state="unverified"><span data-media-title="true">Clip</span><a data-media-local="true" href="${reference}">本地资源</a></li></ul></footer>`);
+ assert.equal(doc.media.length,1);assert.equal(doc.media[0].relativePath,'assets/clip one.mp4');assert.doesNotMatch(serializeHTML(doc),/<video/);
+});
+test('an unverified nested source cannot survive as a playable video player',()=>{
+ const doc=parseHTML('<p>Intro</p>');doc.media=[{id:'partial',kind:'video',title:'Partial clip',relativePath:'assets/partial.mp4',state:'downloading'}];
+ doc.sections[0].blocks.push({id:'partial-block',kind:'video',mediaId:'partial',html:'<video controls><source src="assets/partial.mp4" type="video/mp4"></video>'});
+ for(const output of [serializeHTML(doc),serializeMarkdown(doc)]){
+  assert.doesNotMatch(output,/<video/);assert.match(output,/href="assets\/partial\.mp4"/);assert.match(output,/尚未验证或未完成|不代表完整/);
+ }
 });
 test('Markdown roundtrip retains complex tables as standard HTML and plain text',()=>{
  const doc=parseMarkdown('# Notes\n\nHello **world**\n\n'+rich);const md=serializeMarkdown(doc);

@@ -41,6 +41,24 @@ test('generation receives only used or explicit reference media without changing
  const s=selectedGenerationSnapshot(d,['reference']);assert.deepEqual(s.media.map(m=>m.id),['used','reference']);assert.equal(d.media.length,3);assert.ok(Object.isFrozen(s));
 });
 
+test('generation matches encoded inline media references without adopting unused library entries',()=>{
+ const d=newDocument('Encoded generation');d.media=[{id:'inline',kind:'image',title:'Inline',relativePath:'assets/clip one.png',state:'unverified'},{id:'unused',kind:'image',title:'Unused',relativePath:'assets/unused.png',state:'unverified'}];
+ d.sections[0].blocks=[{id:'inline-block',kind:'paragraph',html:'<p><img src="assets/clip%20one.png?download=1#preview"> <a href="sources/a%20b.docx?download=1#x">source</a></p>'}];
+ d.sources=[{id:'inline-source',title:'Inline source',relativePath:'sources/a%20b.docx',capturedAt:'2026-01-01T00:00:00Z'},{id:'unused-source',title:'Unused source',relativePath:'sources/unused.docx',capturedAt:'2026-01-01T00:00:00Z'}];
+ assert.equal(mediaUseCount(d,'inline'),1);assert.equal(mediaUseCount(d,'unused'),0);
+ const snapshot=selectedGenerationSnapshot(d,[]);assert.deepEqual(snapshot.media.map(media=>media.id),['inline']);assert.deepEqual(snapshot.sources.map(source=>source.id),['inline-source']);
+});
+
+test('a video poster path cannot make the video look used by an inline image',()=>{
+ const d=newDocument('Poster matching');d.media=[
+  {id:'movie',kind:'video',title:'Movie',relativePath:'assets/movie.mp4',posterPath:'assets/cover.png',state:'verified'},
+  {id:'cover',kind:'image',title:'Cover',relativePath:'assets/cover.png',state:'verified'}
+ ];
+ d.sections[0].blocks=[{id:'cover-block',kind:'paragraph',html:'<p><img src="assets/cover.png"></p>'}];
+ assert.equal(mediaUseCount(d,'movie'),0);assert.equal(mediaUseCount(d,'cover'),1);
+ assert.deepEqual(selectedGenerationSnapshot(d,[]).media.map(media=>media.id),['cover']);
+});
+
 test('collected but unused source excerpts are not sent in generation input',()=>{
  const d=newDocument('Private research');d.sources=[{id:'chosen',title:'Chosen',url:'https://example.org/a',capturedAt:'2026-10-27'},{id:'not-used',title:'Private candidate',excerpt:'Do not send',url:'https://example.org/private',capturedAt:'2026-10-27'}];d.media=[{id:'media',kind:'web',title:'Unused',sourceId:'not-used',state:'link_only'}];d.sections[0].blocks=[{id:'b',kind:'quote',html:'<blockquote>chosen</blockquote>',sourceId:'chosen'}];assert.deepEqual(selectedGenerationSnapshot(d,[]).sources.map(s=>s.id),['chosen']);
 });

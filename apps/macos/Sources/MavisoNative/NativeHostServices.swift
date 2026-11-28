@@ -224,7 +224,7 @@ import Darwin
     }
     // Internal formal-test seam; never exposed by the renderer bridge or ordinary launch.
     func stopOwnedFormalWorker(timeout:TimeInterval=5)async->Bool{
-        guard acceptancePolicy?["scope"] as? String=="formal-keychain-ui-v1" else{return false}
+        guard ["formal-keychain-ui-v1","invalid-key-v1","generation-race-v1"].contains(acceptancePolicy?["scope"] as? String ?? "") else{return false}
         return await worker.stopGracefully(timeout:timeout)
     }
     static func workspaceDropKind(_ url:URL)throws->String {
