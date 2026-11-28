@@ -15,7 +15,7 @@ jobs:
   application:
     if: github.repository == 'wyzh0117/maviso'
     runs-on: macos-26
-    timeout-minutes: 12
+    timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       CONFIGURATION: release
@@ -50,6 +50,24 @@ jobs:
           printf '%s\n' "$RUN_ID" > dist/verified-runtime-run.txt
       - run: npm ci
       - run: npm run typecheck && npm run build
+      - name: Run complete core tests against the packaged runtime
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/core-tests
+          set +e
+          PATH="$PWD/dist/runtime/node/bin:$PWD/dist/runtime/bin:$PATH" \
+            MAVISO_FFMPEG_PATH="$PWD/dist/runtime/bin/ffmpeg" \
+            MAVISO_FFPROBE_PATH="$PWD/dist/runtime/bin/ffprobe" \
+            MAVISO_YTDLP_PATH="$PWD/dist/runtime/bin/yt-dlp" \
+            npm test > artifacts/core-tests/test.log 2>&1
+          CODE=$?
+          set -e
+          python3 - "$CODE" <<'PY'
+          import json,pathlib,subprocess,sys
+          value={'status':'passed' if sys.argv[1]=='0' else 'failed','exitCode':int(sys.argv[1]),'sourceCommit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'command':'npm test','runtime':'packaged Node and media tools'}
+          pathlib.Path('artifacts/core-tests/results.json').write_text(json.dumps(value,indent=2)+'\n')
+          PY
+          exit "$CODE"
       - name: Test native boundary, recovery, and acceptance predicates before credentials
         run: swift test --package-path apps/macos --configuration release
       - name: Compile and package before a credential enters the test environment
@@ -97,12 +115,47 @@ jobs:
           name: maviso-native-baseline-evidence
           path: artifacts/native-baseline/
           if-no-files-found: warn
+      - name: Run every independent secret-free native acceptance gate
+        run: |
+          set -euo pipefail
+          IFS= read -r BIN < dist/native-acceptance/executable-path.txt
+          IFS= read -r APP < dist/native-acceptance/relocated-app-path.txt
+          bash scripts/native-final-gates.sh "$BIN" "$APP/Contents/Resources" artifacts/native-final-gates "$APP"
+      - name: Upload complete secret-free native gate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: maviso-native-final-gates-evidence
+          path: artifacts/native-final-gates/
+          if-no-files-found: warn
+      - name: Upload core test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: maviso-core-tests-evidence
+          path: artifacts/core-tests/
+          if-no-files-found: warn
       - name: Exercise actual native UI, private worker and bounded live API
         id: native_acceptance
         env:
-          MAVISO_DEEPSEEK_TEST_KEY: ${{ secrets.MAVISO_DEEPSEEK_TEST_KEY }}
+          MAVISO_MODEL_TEST_KEY: ${{ secrets.MAVISO_MODEL_TEST_KEY }}
+          MAVISO_TEST_PROVIDER: openai-compatible
+          MAVISO_TEST_BASE_URL: https://maas.qianwenaiapi.com/compatible-mode/v1
+          MAVISO_TEST_MODEL: qwen3.8-flash
+          NATIVE_FORMAL_LIVE: '1'
           NATIVE_LIVE_REQUIRED: '1'
+          NATIVE_INCLUDE_LIVE_GATES: '1'
         run: bash scripts/native-integration-test.sh --run-only
+      - name: Recover any timed-out formal Keychain fixture and confirm absence
+        if: always()
+        run: |
+          set -euo pipefail
+          BIN="$(cat dist/native-acceptance/executable-path.txt 2>/dev/null || true)"
+          for REL in '' integration-gates/invalid-key integration-gates/generation-race; do
+            OUT="artifacts/native-integration${REL:+/$REL}"
+            [[ -d "$OUT" ]] || continue
+            bash scripts/native-keychain-recover.sh "$BIN" "$OUT"
+          done
       - name: Verify whether failed-run evidence is safe to upload
         id: evidence_safety
         if: always()
@@ -145,4 +198,6 @@ jobs:
             dist/Maviso-macos26-arm64.zip
             dist/Maviso-macos26-arm64.zip.sha256
             artifacts/native-integration/
+            artifacts/native-final-gates/
+            artifacts/core-tests/
           if-no-files-found: error
