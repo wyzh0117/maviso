@@ -29,11 +29,11 @@ extension IntegrationVerifier{
   for info in windows{
    guard let rawBounds=info[kCGWindowBounds as String] as? [String:Any],let number=info[kCGWindowNumber as String] as? Int else{continue}
    let owner=info[kCGWindowOwnerName as String] as? String ?? "?"
-   if owner=="Window Server Cursor"{continue}
    let alpha=info[kCGWindowAlpha as String] as? Double ?? 1
-   guard alpha>0 else{continue}
    let bounds=CGRect(x:rawBounds["X"] as? Double ?? 0,y:rawBounds["Y"] as? Double ?? 0,width:rawBounds["Width"] as? Double ?? 0,height:rawBounds["Height"] as? Double ?? 0)
-   guard bounds.contains(point) else{continue}
+   guard alpha > 0,owner != "Dock",owner != "Window Server Cursor" else{continue}
+   let blocks=AcceptanceInput.screenWindowBlocksHIDInput(windowNumber:number,ownerName:owner,alpha:alpha,bounds:bounds,point:point,expectedWindow:expectedWindow)
+   guard AcceptanceInput.screenWindowReportsHIDHit(windowNumber:number,expectedWindow:expectedWindow,containsPoint:bounds.contains(point),blocksHIDInput:blocks) else{continue}
    let name=info[kCGWindowName as String] as? String ?? ""
    return (number==expectedWindow,"\(number):owner=\(owner):name=\(name):layer=\(info[kCGWindowLayer as String] ?? 0):alpha=\(alpha):pid=\(info[kCGWindowOwnerPID as String] ?? 0):bounds=\(bounds)")
   }
