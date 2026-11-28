@@ -115,6 +115,8 @@ jobs:
           name: maviso-native-baseline-evidence
           path: artifacts/native-baseline/
           if-no-files-found: warn
+      - name: Enable the installed Pinyin input source for the native IME gate (CI only)
+        run: xcrun swift scripts/ci-enable-pinyin.swift
       - name: Run every independent secret-free native acceptance gate
         run: |
           set -euo pipefail

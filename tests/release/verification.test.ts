@@ -139,6 +139,50 @@ test('application CI requires core tests, every independent native gate and cras
  assert(workflow.includes('artifacts/native-final-gates/\n            artifacts/core-tests/'));
 });
 
+test('CI-only Pinyin preflight fails closed without selecting an input source or writing preferences',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const script=await readFile(new URL('../../scripts/ci-enable-pinyin.swift',import.meta.url),'utf8');
+ const guard=script.indexOf('guard ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true"');
+ const firstCarbonCall=script.indexOf('TISCreateInputSourceList');
+ assert(guard>=0&&guard<firstCarbonCall);
+ assert.match(script,/CI-only Pinyin preflight requires GITHUB_ACTIONS=true; refusing to run outside GitHub Actions\./);
+ assert.match(script,/let identifier = "com\.apple\.inputmethod\.SCIM\.ITABC"/);
+ assert.ok(script.includes('TISCreateInputSourceList(nil, true)'));
+ assert.ok(script.includes('TISCreateInputSourceList(nil, false)'));
+ assert.ok(script.includes('kTISPropertyInputSourceID'));
+ assert.ok(script.includes('kTISPropertyInputSourceIsEnabled'));
+ assert.match(script,/repeat \{[\s\S]*TISCreateInputSourceList\(nil, false\)[\s\S]*Thread\.sleep\(forTimeInterval: pollInterval\)[\s\S]*\} while Date\(\) < deadline/);
+ assert.equal(script.match(/TISEnableInputSource\(source\)/g)?.length,1);
+ const alreadyEnabledStart=script.indexOf('if isEnabled(source) {'),disabledStart=script.indexOf('} else {',alreadyEnabledStart),verificationStart=script.indexOf('let deadline =');
+ assert(alreadyEnabledStart>=0&&disabledStart>alreadyEnabledStart&&verificationStart>disabledStart);
+ assert(!script.slice(alreadyEnabledStart,disabledStart).includes('TISEnableInputSource'));
+ assert(script.slice(disabledStart,verificationStart).includes('TISEnableInputSource(source)'));
+ assert.doesNotMatch(script,/TISSelectInputSource|TISCopyCurrentKeyboard|TISDisableInputSource|UserDefaults|\.defaults|defaults write/);
+ assert.doesNotMatch(script,/continue-on-error|\|\| true|try[?!]/);
+ for(const message of [
+  'Cannot enumerate installed native input sources; refusing to run the IME gate.',
+  String.raw`Required Pinyin input source \(identifier) is not installed; provision Pinyin in the macOS runner image before IME acceptance.`,
+  String.raw`Cannot enable required Pinyin input source \(identifier) (OSStatus \(status)); refusing to run the IME gate.`,
+  String.raw`Pinyin input source \(identifier) did not become enabled within \(verificationSeconds) seconds; refusing to run the IME gate.`
+ ])assert.ok(script.includes(message),message);
+});
+
+test('application CI runs the fail-closed Pinyin preflight immediately before independent native gates',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const [workflow,mirror]=await Promise.all([
+  readFile(new URL('../../.github/workflows/application.yml',import.meta.url)),
+  readFile(new URL('../../docs/application-workflow.yml',import.meta.url))
+ ]);
+ assert.deepEqual(mirror,workflow,'application workflow documentation must remain byte-identical');
+ const source=workflow.toString('utf8'),step='name: Enable the installed Pinyin input source for the native IME gate (CI only)',gates='name: Run every independent secret-free native acceptance gate';
+ const preflight=source.indexOf(step),gate=source.indexOf(gates),live=source.indexOf('MAVISO_MODEL_TEST_KEY:');
+ assert.equal(source.indexOf(step,preflight+1),-1,'Pinyin preflight must run exactly once');
+ assert(preflight>0&&gate>preflight&&live>gate);
+ const block=source.slice(preflight,gate);
+ assert.match(block,/name: Enable the installed Pinyin input source for the native IME gate \(CI only\)\n        run: xcrun swift scripts\/ci-enable-pinyin\.swift\n/);
+ assert.doesNotMatch(block,/continue-on-error|\|\| true|if: always\(\)/);
+});
+
 test('release evidence accepts only the bounded Qwen model routes',()=>{
  for(const path of ['/models','/v1/chat/completions','/v1/tools/search','https://api.deepseek.com/v1/models']){
   const evidence=fixture();evidence.results.liveModelGate.http[0].path=path;
