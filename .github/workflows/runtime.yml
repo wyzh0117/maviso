@@ -25,6 +25,25 @@ jobs:
           key: runtime-inputs-${{ runner.arch }}-${{ hashFiles('runtime/artifacts.tsv') }}
       - uses: actions/setup-node@v4
         with: {node-version: 24.22.1}
+      - name: Restore pinned local-cache inputs when the runtime cache is cold
+        if: steps.runtime_cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/runtime-downloads
+          for FILE in yt-dlp-onedir-arm64.tar.gz yt-dlp-2026.10.26-no-shahid-source.tar.gz; do
+            DEST="dist/runtime-downloads/$FILE"
+            [[ ! -L "$DEST" ]] || { echo "Refusing symlinked runtime input: $DEST" >&2; exit 65; }
+            if [[ ! -e "$DEST" ]]; then
+              gh release download runtime-inputs-2026.10.26 --repo "$GITHUB_REPOSITORY" \
+                --pattern "$FILE" --dir dist/runtime-downloads
+            fi
+          done
+          bash scripts/runtime-download.sh --verify dist/runtime-downloads/yt-dlp-onedir-arm64.tar.gz \
+            cfe751dc881f0c3d29d3a1b55fecb98260d2f9197afb19606017a88fad33dbc9 22311758
+          bash scripts/runtime-download.sh --verify dist/runtime-downloads/yt-dlp-2026.10.26-no-shahid-source.tar.gz \
+            bfdb583fccec53b665a48066e2a8c2fd6e235c7864b4ff706be6e901cf380cb5 3164496
       - name: Prove production sandbox bootstrap before expensive runtime builds
         run: node tests/runtime/mac-sandbox-preflight.mjs
       - name: Restore the hash-pinned rebuilt LibreOffice input
