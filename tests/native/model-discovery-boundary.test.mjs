@@ -77,7 +77,9 @@ test('production keeps Keychain defaults while the internal memory-store seam is
  const harnessBuild=harnessCommands.find(line=>line.includes('swift build')&&line.includes('--product MavisoIntegrationTest')&&!line.includes('--show-bin-path'));
  assert.ok(harnessBuild?.includes('--scratch-path \"$HARNESS_SCRATCH\"'));
  assert.ok(harnessBuild?.includes('-Xswiftc -enable-testing'));
- assert.ok(integrationBuildScript.includes('require_trusted_native_harness \"$OUT\" \"$BIN\"'));
+ assert.ok(integrationBuildScript.includes('BUILD_OUT=\"${NATIVE_INTEGRATION_BUILD_ARTIFACTS:-$ROOT/artifacts/native-integration}\"'),'the harness trust root defaults to the canonical build-artifacts directory');
+ assert.ok(integrationBuildScript.includes('HARNESS_SCRATCH=\"$BUILD_OUT/swiftpm-harness\"'),'the isolated harness scratch stays under the build-artifacts root, not the results root');
+ assert.ok(integrationBuildScript.includes('require_trusted_native_harness \"$BUILD_OUT\" \"$BIN\"'),'run-only verifies the recorded harness against the build-artifacts root even when results go elsewhere');
  assert.ok(relocationScript.includes('require_trusted_native_harness \"$OUT\" \"$BIN\"'));
  assert.match(harnessPathPolicy,/out\/Products\/Debug\/MavisoIntegrationTest/);
  assert.match(harnessPathPolicy,/out\/Products\/Release\/MavisoIntegrationTest/);

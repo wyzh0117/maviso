@@ -64,6 +64,9 @@ run_gate public-media --public-media-preflight
 run_gate acceptance-gaps --acceptance-gaps-preflight
 
 [[ ! -e "$OUT/gates/document-review" && ! -L "$OUT/gates/document-review" ]] || { echo 'Native gate output already exists: document-review' >&2;exit 66; }
+# A fresh CI runner home may not have the standard Downloads folder yet; the
+# gate still requires a fresh owner-only directory directly under real Downloads.
+mkdir -p "$HOME/Downloads"
 REVIEW="$(mktemp -d "$HOME/Downloads/maviso-document-review-XXXXXX")"
 chmod 700 "$REVIEW"
 printf 'START document-review\n'

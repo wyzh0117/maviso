@@ -19,6 +19,20 @@ test('native relocation accepts only the canonical executable in its isolated ha
  await makeExecutable(expected);
  assert.equal(check(out,expected).status,0,'the exact canonical Release harness is accepted');
 
+ // Classic native-engine layout (Xcode 26.6 CI): <scratch>/<triple>/<config>.
+ const classicRelease=join(scratch,'arm64-apple-macosx','release','MavisoIntegrationTest');
+ await makeExecutable(classicRelease);
+ assert.equal(check(out,classicRelease).status,0,'the canonical classic native-engine release harness is accepted');
+ const classicDebug=join(scratch,'arm64-apple-macosx','debug','MavisoIntegrationTest');
+ await makeExecutable(classicDebug);
+ assert.equal(check(out,classicDebug).status,0,'the canonical classic native-engine debug harness is accepted');
+ const classicWrongConfig=join(scratch,'arm64-apple-macosx','Development','MavisoIntegrationTest');
+ await makeExecutable(classicWrongConfig);
+ assert.equal(check(out,classicWrongConfig).status,66,'a classic layout with an arbitrary configuration is rejected');
+ const classicDeep=join(scratch,'nested','triple','release','MavisoIntegrationTest');
+ await makeExecutable(classicDeep);
+ assert.equal(check(out,classicDeep).status,66,'a classic layout deeper than a single triple component is rejected');
+
  const outside=join(root,'outside','MavisoIntegrationTest');
  await makeExecutable(outside);
  assert.equal(check(out,outside).status,66,'an executable outside the scratch root is rejected');

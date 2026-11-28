@@ -17,6 +17,10 @@ extension IntegrationVerifier {
         let resourceURL = URL(fileURLWithPath: args[2], isDirectory: true).standardizedFileURL
         let outputURL = URL(fileURLWithPath: args[4], isDirectory: true).standardizedFileURL
         let bundleResources = projectRoot.appendingPathComponent("dist/Maviso.app/Contents/Resources", isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+        // The canonical relocated product that native-integration-test.sh extracts
+        // from the hash-verified, codesign-verified release ZIP; CI acceptance runs
+        // every independent gate against exactly this shipped bundle.
+        let relocatedResources = projectRoot.appendingPathComponent("dist/native-acceptance/Relocated 满视 Workspace/Maviso.app/Contents/Resources", isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
         let stagedResources = projectRoot.appendingPathComponent("dist/native-acceptance/document-review-resources-v10", isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
         let finalBundleResources = projectRoot.appendingPathComponent("dist/native-acceptance/final-release-20261029/Maviso.app/Contents/Resources", isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
         let finalStagedResources = projectRoot.appendingPathComponent("dist/native-acceptance/final-release-20261029/acceptance-resources", isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
@@ -24,6 +28,8 @@ extension IntegrationVerifier {
         let expectedBundleResources: URL?
         if resourceURL == bundleResources || resourceURL == stagedResources {
             expectedBundleResources = bundleResources
+        } else if resourceURL == relocatedResources {
+            expectedBundleResources = relocatedResources
         } else if resourceURL == finalBundleResources || resourceURL == finalStagedResources {
             expectedBundleResources = finalBundleResources
         } else if resourceURL == isolatedV3BundleResources {

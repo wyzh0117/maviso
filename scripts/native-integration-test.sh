@@ -21,12 +21,18 @@ if [[ -n "$NATIVE_SECRET" && "$MODE" != --run-only ]];then echo 'Secret-enabled 
 if [[ "$FORMAL_LIVE" == 1 && -z "$NATIVE_SECRET" ]];then echo 'Formal live acceptance requires MAVISO_MODEL_TEST_KEY.' >&2;exit 65;fi
 if [[ "$LIVE_GATES" == 1 && ( "$FORMAL_LIVE" != 1 || -z "$NATIVE_SECRET" ) ]];then echo 'Supplemental live gates require formal live acceptance with MAVISO_MODEL_TEST_KEY.' >&2;exit 65;fi
 OUT="${NATIVE_INTEGRATION_ARTIFACTS:-$ROOT/artifacts/native-integration}"
-mkdir -p "$OUT" dist/native-acceptance
+# The harness trust root is the build-artifacts directory, decoupled from the
+# results directory: --build-only records the canonical harness scratch here,
+# and every --run-only (including a credential-free baseline writing results to
+# a separate NATIVE_INTEGRATION_ARTIFACTS) verifies that same recorded harness.
+BUILD_OUT="${NATIVE_INTEGRATION_BUILD_ARTIFACTS:-$ROOT/artifacts/native-integration}"
+mkdir -p "$OUT" "$BUILD_OUT" dist/native-acceptance
 OUT="$(cd "$OUT" && pwd -P)"
-HARNESS_SCRATCH="$OUT/swiftpm-harness"
+BUILD_OUT="$(cd "$BUILD_OUT" && pwd -P)"
+HARNESS_SCRATCH="$BUILD_OUT/swiftpm-harness"
 if [[ "$MODE" != --run-only ]];then
  node scripts/native-sanitizer-probe.mjs
- bash scripts/native-build.sh --full 2>&1 | tee "$OUT/build.log"
+ bash scripts/native-build.sh --full 2>&1 | tee "$BUILD_OUT/build.log"
  # Keep the test-only initializer internal: compile only this Release harness
  # testable in an isolated scratch path, after the production products built.
  swift build --package-path apps/macos --configuration "${CONFIGURATION:-debug}" \
@@ -35,12 +41,12 @@ if [[ "$MODE" != --run-only ]];then
   --product MavisoIntegrationTest --scratch-path "$HARNESS_SCRATCH" --show-bin-path)/MavisoIntegrationTest"
  printf '%s\n' "$BIN" > dist/native-acceptance/executable-path.txt
  shasum -a 256 "$BIN" > dist/native-acceptance/executable.sha256
- bash scripts/native-relocation-test.sh "$BIN" "$OUT"
+ bash scripts/native-relocation-test.sh "$BIN" "$BUILD_OUT"
  if [[ "$MODE" == --build-only ]];then exit 0;fi
 fi
 IFS= read -r BIN < dist/native-acceptance/executable-path.txt
 source scripts/native-harness-path.sh
-require_trusted_native_harness "$OUT" "$BIN"
+require_trusted_native_harness "$BUILD_OUT" "$BIN"
 shasum -a 256 -c dist/native-acceptance/executable.sha256
 IFS= read -r RELOCATED_APP < dist/native-acceptance/relocated-app-path.txt
 [[ "$RELOCATED_APP" == "$ROOT/dist/native-acceptance/Relocated 满视 Workspace/Maviso.app" && -d "$RELOCATED_APP" ]] || { echo 'Verified relocated product is missing.' >&2;exit 66; }

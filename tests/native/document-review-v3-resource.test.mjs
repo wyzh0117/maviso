@@ -12,3 +12,11 @@ test('document review accepts only the exact lifecycle candidate Resources path 
   assert.match(gate, /helpers\.resolvingSymlinksInPath\(\)\.standardizedFileURL == expectedHelpers/);
   assert.match(gate, /expectedBundleResources != nil/);
 });
+
+test('document review accepts the exact hash-verified relocated product Resources used by CI acceptance', () => {
+  assert.match(gate, /dist\/native-acceptance\/Relocated 满视 Workspace\/Maviso\.app\/Contents\/Resources/);
+  assert.match(gate, /resourceURL == relocatedResources/);
+  assert.match(gate, /expectedBundleResources = relocatedResources/);
+  const relocation = readFileSync(new URL('../../scripts/native-relocation-test.sh', import.meta.url), 'utf8');
+  assert.ok(relocation.includes('dist/native-acceptance/Relocated 满视 Workspace'),'the allowlisted path stays the exact canonical relocation stage');
+});

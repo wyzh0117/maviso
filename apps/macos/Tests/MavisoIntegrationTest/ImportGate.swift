@@ -265,6 +265,10 @@ extension IntegrationVerifier {
         var media=CGRect(x:0,y:0,width:612,height:792)
         guard let context=CGContext(consumer:consumer,mediaBox:&media,nil) else{throw HostError.invalid("Cannot create synthetic PDF graphics context")}
         context.beginPDFPage(nil)
+        // NSString.draw renders through the current AppKit graphics context; without
+        // one the text layer is silently omitted and PDFKit honestly extracts nothing.
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current=NSGraphicsContext(cgContext:context,flipped:false)
         let title="PDF 混排验收：标题、正文、表格、图片与脚注",body="这是 PDF 文字层正文。整理操作不得改写原文件字节。"
         title.draw(in:CGRect(x:48,y:735,width:516,height:30),withAttributes:[.font:NSFont.boldSystemFont(ofSize:18)])
         body.draw(in:CGRect(x:48,y:690,width:516,height:44),withAttributes:[.font:NSFont.systemFont(ofSize:12)])
@@ -279,6 +283,7 @@ extension IntegrationVerifier {
         context.draw(image,in:CGRect(x:48,y:480,width:192,height:128))
         "图 1：合成双色图片，应与原稿一起核对。".draw(in:CGRect(x:48,y:458,width:516,height:22),withAttributes:[.font:NSFont.systemFont(ofSize:10)])
         "脚注 1：PDF 脚注文字层必须保留。".draw(in:CGRect(x:48,y:90,width:516,height:22),withAttributes:[.font:NSFont.systemFont(ofSize:10)])
+        NSGraphicsContext.restoreGraphicsState()
         context.endPDFPage();context.closePDF()
         try data.write(to:file,options:.atomic)
     }
