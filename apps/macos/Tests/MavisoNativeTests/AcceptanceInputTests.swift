@@ -1,6 +1,16 @@
 import XCTest
 import MavisoAcceptanceSupport
 final class AcceptanceInputTests:XCTestCase{
+    func testHIDWindowInputRequiresForegroundKeyUnobstructedWindow(){
+        let ready=AcceptanceInput.permitsHIDWindowInput(applicationActive:true,isForegroundProcess:true,windowVisible:true,windowKey:true,hasAttachedSheet:false,hasModalWindow:false)
+        XCTAssertTrue(ready)
+        XCTAssertFalse(AcceptanceInput.permitsHIDWindowInput(applicationActive:false,isForegroundProcess:true,windowVisible:true,windowKey:true,hasAttachedSheet:false,hasModalWindow:false))
+        XCTAssertFalse(AcceptanceInput.permitsHIDWindowInput(applicationActive:true,isForegroundProcess:false,windowVisible:true,windowKey:true,hasAttachedSheet:false,hasModalWindow:false))
+        XCTAssertFalse(AcceptanceInput.permitsHIDWindowInput(applicationActive:true,isForegroundProcess:true,windowVisible:false,windowKey:true,hasAttachedSheet:false,hasModalWindow:false))
+        XCTAssertFalse(AcceptanceInput.permitsHIDWindowInput(applicationActive:true,isForegroundProcess:true,windowVisible:true,windowKey:false,hasAttachedSheet:false,hasModalWindow:false))
+        XCTAssertFalse(AcceptanceInput.permitsHIDWindowInput(applicationActive:true,isForegroundProcess:true,windowVisible:true,windowKey:true,hasAttachedSheet:true,hasModalWindow:false))
+        XCTAssertFalse(AcceptanceInput.permitsHIDWindowInput(applicationActive:true,isForegroundProcess:true,windowVisible:true,windowKey:true,hasAttachedSheet:false,hasModalWindow:true))
+    }
     func testLongUnicodeKeyboardTextRoundTripsWithoutSplittingSurrogatePairs(){
         for text in ["",String(repeating:"a",count:115),String(repeating:"目录🚀𠮷👩🏽‍💻x",count:20),String(repeating:"a",count:15)+"🚀Z"]{
             let chunks=AcceptanceInput.keyChunks(text)
