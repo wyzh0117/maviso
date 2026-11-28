@@ -279,8 +279,20 @@ private final class ShippedLifecycleHarness {
         return try Data(contentsOf: url)
     }
 
+    private func canonicalExistingPath(_ path: String) -> String? {
+        path.withCString { path in
+            var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+            return buffer.withUnsafeMutableBufferPointer { buffer -> String? in
+                guard let resolved = realpath(path, buffer.baseAddress) else { return nil }
+                return String(cString: resolved)
+            }
+        }
+    }
+
     private func bundleInventory(_ root: URL) throws -> [String: String] {
-        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]) else {
+        guard let canonicalPath = canonicalExistingPath(root.path) else { throw HostError.unavailable("Cannot canonicalize cold bundle root") }
+        let canonicalRoot = URL(fileURLWithPath: canonicalPath, isDirectory: true)
+        guard let enumerator = FileManager.default.enumerator(at: canonicalRoot, includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]) else {
             throw HostError.unavailable("Cannot enumerate cold bundle")
         }
         var result: [String: String] = [:]
@@ -291,7 +303,7 @@ private final class ShippedLifecycleHarness {
             let values = try file.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
             guard values.isSymbolicLink != true else { throw HostError.denied("Cold bundle symlinks are not accepted") }
             if values.isRegularFile == true {
-                result[String(file.path.dropFirst(root.path.count + 1))] = sha256(try readRegularFile(file, maximumBytes: 512 * 1_024 * 1_024))
+                result[String(file.path.dropFirst(canonicalRoot.path.count + 1))] = sha256(try readRegularFile(file, maximumBytes: 512 * 1_024 * 1_024))
             }
         }
         return result
@@ -373,9 +385,20 @@ private final class ShippedLifecycleHarness {
             guard let state = try? self.latestRecoveryState(), self.snapshotContains(state.snapshot, markers: [input.marker, input.reopenSuffix, editMarker]) else { return nil }
             return state
         }
-        try assert(beforeKill.target == input.markdown.path && beforeKill.sourceHash == input.expectedHash,
-                   "checkpoint retains cold source identity without writing the source", "target=\(beforeKill.target ?? "none"), sha256=\(beforeKill.sourceHash ?? "none")")
-        checkpointEvidence = beforeKill.evidence
+        let canonicalTarget = beforeKill.target.flatMap(canonicalExistingPath)
+        let canonicalSource = canonicalExistingPath(input.markdown.path)
+        let identityDetail = "rawTarget=\(beforeKill.target ?? "none"), canonicalTarget=\(canonicalTarget ?? "none"), rawSource=\(input.markdown.path), canonicalSource=\(canonicalSource ?? "none"), sourceHash=\(beforeKill.sourceHash ?? "none"), expectedHash=\(input.expectedHash)"
+        let identityEvidence: [String: Any] = [
+            "rawTarget": beforeKill.target as Any? ?? NSNull(),
+            "canonicalTarget": canonicalTarget as Any? ?? NSNull(),
+            "rawSource": input.markdown.path,
+            "canonicalSource": canonicalSource as Any? ?? NSNull(),
+            "sourceHash": beforeKill.sourceHash as Any? ?? NSNull(),
+            "expectedHash": input.expectedHash
+        ]
+        checkpointEvidence = beforeKill.evidence.merging(["sourceIdentity": identityEvidence]) { _, new in new }
+        try assert(canonicalTarget != nil && canonicalTarget == canonicalSource && beforeKill.sourceHash == input.expectedHash,
+                   "checkpoint retains cold source identity without writing the source", identityDetail)
         try assert(sha256(try readOwnedFile(input.markdown, root: input.bundle, maximumBytes: 64 * 1_024 * 1_024)) == input.expectedHash,
                    "HID edit leaves cold Markdown bytes unchanged", input.expectedHash)
         completedStages.insert("hid_checkpoint")
@@ -414,7 +437,7 @@ private final class ShippedLifecycleHarness {
         }
         try assert(afterRecoveryEdit.target == nil && afterRecoveryEdit.sourceHash == nil && afterRecoveryEdit.savedVersion == beforeKill.savedVersion,
                    "recovery does not restore stale write authority", "target=nil, sourceHash=nil, savedVersion=\(afterRecoveryEdit.savedVersion)")
-        checkpointEvidence = ["beforeKill": beforeKill.evidence, "afterRelaunch": afterRelaunch.evidence, "afterRestoreEdit": afterRecoveryEdit.evidence]
+        checkpointEvidence = ["beforeKill": beforeKill.evidence, "afterRelaunch": afterRelaunch.evidence, "afterRestoreEdit": afterRecoveryEdit.evidence, "sourceIdentity": identityEvidence]
         completedStages.insert("recovery_restore")
         try await capture("shipped-lifecycle-05-restored-and-edited")
 
@@ -585,31 +608,17 @@ private final class ShippedLifecycleHarness {
         try? stderr.close()
     }
 
-    private func dismissFirstRunModelSettingsIfNeeded() async throws {
-        // A fresh HOME presents model setup in the WebView welcome pane, not as
-        // an NSOpenPanel/AXSheet. The native Open action also leaves the settings
-        // page. Handle only these visible, non-credential Accessibility controls.
-        if let back = findButton(title: "返回工作台") {
-            try requireForegroundOwnedProcess()
-            try await press(back)
-            _ = try await waitFor("model settings returns to the workspace", seconds: 10) {
-                self.findButton(title: "返回工作台") == nil
-            }
-            actions.append("Left the first-run model settings page through its visible Accessibility '返回工作台' control.")
-        }
-        if let discard = findButton(title: "放弃此连接") {
-            try requireForegroundOwnedProcess()
-            try await press(discard)
-            actions.append("Discarded the unconfigured first-run model connection draft through its visible Accessibility '放弃此连接' control; no credential control was used.")
-        }
-    }
-
     private func openColdBundle(_ input: ShippedLifecycleInput) async throws {
+        verifier.mark("shipped-lifecycle-wait-welcome-button")
+        _ = try await waitFor("shipped WebView welcome button", seconds: 45) {
+            guard let welcome = self.findButton(title: "新建空白稿"), let frame = welcome.frame else { return false }
+            return frame.width > 1 && frame.height > 1
+        }
         verifier.mark("shipped-lifecycle-find-open-button")
-        try await dismissFirstRunModelSettingsIfNeeded()
         let open = try await waitFor("native shipped Open button", seconds: 30) { self.findButton(title: "打开") }
-        verifier.mark("shipped-lifecycle-press-open-button")
-        try await press(open)
+        verifier.mark("shipped-lifecycle-click-open-button")
+        try requireForegroundOwnedProcess()
+        try await click(open)
         verifier.mark("shipped-lifecycle-find-open-panel")
         let openPanel = try await waitFor("actual shipped NSOpenPanel", seconds: 20) { self.findPanel(kind: .open) }
         verifier.mark("shipped-lifecycle-navigate-open-panel")

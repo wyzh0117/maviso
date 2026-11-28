@@ -120,18 +120,24 @@ test('shipped native picker evidence rejects the main-window toolbar false posit
  assert.equal(attempt20MainWindow.role==='AXSheet'||attempt20MainWindow.role==='AXWindow'&&attempt20MainWindow.subrole==='AXDialog',false,'the canonical failed-run main window is not a native panel surface');
 });
 
-test('shipped Go-to-Folder and first-run handling stay scoped to visible Accessibility controls',async()=>{
+test('shipped Open waits for the loaded welcome UI and guarded HID while Go-to-Folder stays native',async()=>{
  const {readFile}=await import('node:fs/promises');
  const source=await readFile(new URL('../../apps/macos/Tests/MavisoIntegrationTest/ShippedLifecycleGate.swift',import.meta.url),'utf8');
  const compact=source.replace(/\s+/g,'');
- const prepareStart=compact.indexOf('privatefuncdismissFirstRunModelSettingsIfNeeded('),openStart=compact.indexOf('privatefuncopenColdBundle(',prepareStart),navigateStart=compact.indexOf('privatefuncnavigatePanel(',openStart),goStart=compact.indexOf('privatefuncfindGoToFolderField(',navigateStart),filenameStart=compact.indexOf('privatefuncenterFilename(',goStart);
- assert(prepareStart>=0&&openStart>prepareStart&&navigateStart>openStart&&goStart>navigateStart&&filenameStart>goStart);
- const prepare=compact.slice(prepareStart,openStart),open=compact.slice(openStart,navigateStart),navigate=compact.slice(navigateStart,goStart),go=compact.slice(goStart,filenameStart),filename=compact.slice(filenameStart,compact.indexOf('privatefuncreturnFromPanel(',filenameStart));
- assert.ok(open.indexOf('tryawaitdismissFirstRunModelSettingsIfNeeded()')<open.indexOf('waitFor("nativeshippedOpenbutton"'),'first-run handling precedes native Open');
- assert.match(prepare,/findButton\(title:"返回工作台"\)/);
- assert.match(prepare,/findButton\(title:"放弃此连接"\)/);
- assert.match(prepare,/tryrequireForegroundOwnedProcess\(\)/,'first-run controls retain exact foreground/security checks');
- assert.doesNotMatch(prepare,/输入APIKey|获取模型|typeText|postKey|pasteText|evaluateJavaScript|WKWebView|maviso\.|bridge/i,'no credential entry, injected script or test bridge is used');
+ const openStart=compact.indexOf('privatefuncopenColdBundle('),openEnd=compact.indexOf('privatefuncplaceCaretAtEnd(',openStart),navigateStart=compact.indexOf('privatefuncnavigatePanel(',openEnd),goStart=compact.indexOf('privatefuncfindGoToFolderField(',navigateStart),filenameStart=compact.indexOf('privatefuncenterFilename(',goStart);
+ assert(openStart>=0&&openEnd>openStart&&navigateStart>openEnd&&goStart>navigateStart&&filenameStart>goStart);
+ const open=compact.slice(openStart,openEnd),navigate=compact.slice(navigateStart,goStart),go=compact.slice(goStart,filenameStart),filename=compact.slice(filenameStart,compact.indexOf('privatefuncreturnFromPanel(',filenameStart));
+ const welcomeStart=open.indexOf('waitFor("shippedWebViewwelcomebutton",seconds:45)'),nativeOpenStart=open.indexOf('waitFor("nativeshippedOpenbutton",seconds:30)');
+ assert(welcomeStart>=0&&nativeOpenStart>welcomeStart,'the shipped welcome UI must load before native Open is located');
+ assert.match(open.slice(welcomeStart,nativeOpenStart),/findButton\(title:"新建空白稿"\)/,'readiness requires the exact welcome Accessibility button');
+ assert.match(open.slice(welcomeStart,nativeOpenStart),/letframe=welcome\.frame/,'welcome readiness requires Accessibility geometry');
+ assert.match(open.slice(welcomeStart,nativeOpenStart),/frame\.width>1&&frame\.height>1/,'welcome readiness requires a visible enabled control');
+ const guardStart=open.indexOf('tryrequireForegroundOwnedProcess()'),hidStart=open.indexOf('tryawaitclick(open)');
+ assert(guardStart>nativeOpenStart&&hidStart>guardStart,'the exact foreground/security guard precedes HID Open');
+ assert.equal(open.slice(guardStart,hidStart),'tryrequireForegroundOwnedProcess()','nothing may intervene between the foreground/security guard and HID Open');
+ assert.doesNotMatch(open,/press\(open\)|AXUIElementPerformAction|kAXPressAction/,'Open must not use AXPress');
+ assert.doesNotMatch(source,/dismissFirstRunModelSettingsIfNeeded|返回工作台|放弃此连接/,'no first-run draft handler remains');
+ assert.doesNotMatch(open,/输入APIKey|获取模型|typeText|postKey|pasteText|evaluateJavaScript|WKWebView|maviso\.|bridge/i,'no credential entry, injected script or test bridge is used');
  assert.match(navigate,/letapproved=tryrequireInside\(location,root:output\)/);
  assert.ok(navigate.indexOf('tryrequireForegroundOwnedProcess()')<0,'navigation delegates HID guards to postKey/pasteText without bypassing them');
  assert.match(go,/guardletcurrent=findPanel\(kind:panel\.kind\),CFEqual\(current\.window\.element,panel\.window\.element\)/,'the exact current genuine picker AX element is required');
@@ -142,6 +148,39 @@ test('shipped Go-to-Folder and first-run handling stay scoped to visible Accessi
  assert.doesNotMatch(go,/axWindows\(\)\.flatMap|frame\?\.width\)<600/,'path lookup cannot fall back to the main window or a generic small sheet');
  assert.doesNotMatch(navigate,/axWindows\(\)\.flatMap/,'exact-path polling is scoped through findGoToFolderField');
  assert.match(filename,/\$0\.role=="AXTextField"&&\$0\.identifier=="saveAsNameTextField"/,'filename input cannot select search/tag/model fields');
+});
+
+test('shipped lifecycle inventories canonicalize the root before enumeration and relative hashing',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../../apps/macos/Tests/MavisoIntegrationTest/ShippedLifecycleGate.swift',import.meta.url),'utf8');
+ const compact=source.replace(/\s+/g,'');
+ const helperStart=compact.indexOf('privatefunccanonicalExistingPath('),inventoryStart=compact.indexOf('privatefuncbundleInventory('),inventoryEnd=compact.indexOf('privatefuncrelativeResourceReferences(',inventoryStart);
+ assert(helperStart>=0&&inventoryStart>helperStart&&inventoryEnd>inventoryStart);
+ const helper=compact.slice(helperStart,inventoryStart),inventory=compact.slice(inventoryStart,inventoryEnd);
+ assert.match(helper,/privatefunccanonicalExistingPath\(_path:String\)->String\?\{/,'canonical identity uses one small optional-path helper');
+ assert.match(helper,/realpath\(path,buffer\.baseAddress\)/,'POSIX realpath must resolve /tmp to the same canonical /private/tmp spelling returned by FileManager enumeration');
+ assert.match(helper,/guardletresolved=realpath\(path,buffer\.baseAddress\)else\{returnnil\}/,'missing or unresolvable paths return nil');
+ assert.match(helper,/returnString\(cString:resolved\)/);
+ const canonicalStart=inventory.indexOf('guardletcanonicalPath=canonicalExistingPath(root.path)else{throwHostError.unavailable("Cannotcanonicalizecoldbundleroot")}'),enumeratorStart=inventory.indexOf('FileManager.default.enumerator(at:canonicalRoot'),relativeStart=inventory.indexOf('result[String(file.path.dropFirst(canonicalRoot.path.count+1))]');
+ assert(canonicalStart>=0&&enumeratorStart>canonicalStart&&relativeStart>enumeratorStart,'one canonical root must drive both enumeration and relative-path calculation');
+ assert.doesNotMatch(inventory,/dropFirst\(root\.path\.count/,'the noncanonical input root cannot determine relative inventory keys');
+});
+
+test('shipped lifecycle checkpoint requires canonical source identity, exact hash equality and fail-closed target resolution',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../../apps/macos/Tests/MavisoIntegrationTest/ShippedLifecycleGate.swift',import.meta.url),'utf8');
+ const compact=source.replace(/\s+/g,'');
+ const beforeKillStart=compact.indexOf('letbeforeKill:ShippedRecoveryState='),identityStart=compact.indexOf('letcanonicalTarget=beforeKill.target.flatMap(canonicalExistingPath)',beforeKillStart),bytesStart=compact.indexOf('tryassert(sha256(tryreadOwnedFile(input.markdown',identityStart);
+ assert(beforeKillStart>=0&&identityStart>beforeKillStart&&bytesStart>identityStart);
+ const identity=compact.slice(identityStart,bytesStart);
+ assert.match(identity,/letcanonicalTarget=beforeKill\.target\.flatMap\(canonicalExistingPath\)/,'the persisted target must resolve through the existing-path realpath helper');
+ assert.match(identity,/letcanonicalSource=canonicalExistingPath\(input\.markdown\.path\)/,'the expected source must be independently canonicalized');
+ assert.ok(identity.includes('tryassert(canonicalTarget!=nil&&canonicalTarget==canonicalSource&&beforeKill.sourceHash==input.expectedHash,'),'canonical identity, fail-closed target resolution and exact source-hash equality are all mandatory in one assertion');
+ assert.doesNotMatch(identity,/\|\||beforeKill\.target==input\.markdown\.path/,'path aliases cannot bypass resolution and hash equality cannot be replaced by path equality');
+ for(const field of ['rawTarget=','canonicalTarget=','rawSource=','canonicalSource=','sourceHash=','expectedHash='])assert.ok(identity.includes(field),'assertion detail retains '+field);
+ for(const field of ['"rawTarget"','"canonicalTarget"','"rawSource"','"canonicalSource"','"sourceHash"','"expectedHash"'])assert.ok(identity.includes(field),'checkpoint evidence retains '+field);
+ assert.ok(identity.indexOf('checkpointEvidence=beforeKill.evidence.merging(["sourceIdentity":identityEvidence])')<identity.indexOf('tryassert(canonicalTarget!=nil'),'canonical identity evidence is recorded before a failing assertion can throw');
+ assert.ok(compact.includes('checkpointEvidence=["beforeKill":beforeKill.evidence,"afterRelaunch":afterRelaunch.evidence,"afterRestoreEdit":afterRecoveryEdit.evidence,"sourceIdentity":identityEvidence]'),'the final recovery evidence must retain the canonical identity instead of replacing it');
 });
 
 test('releases only exact tested private-repo commit and scanned live acceptance archive',()=>{
