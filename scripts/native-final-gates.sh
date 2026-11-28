@@ -12,6 +12,7 @@ for name in fixture-server workspace editor ime import save-picker model-cancel 
  [[ ! -e "$OUT/logs/$name.log" && ! -L "$OUT/logs/$name.log" ]] || { echo "Native gate log already exists: $name" >&2;exit 66; }
 done
 [[ ! -e "$OUT/gate-summary.json" && ! -L "$OUT/gate-summary.json" ]] || { echo 'Native gate summary already exists.' >&2;exit 66; }
+OUT="$(cd "$OUT" && pwd -P)"
 set -o noclobber
 quiet_ci_notifications(){
  local uid service disabled attempt

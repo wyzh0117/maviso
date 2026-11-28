@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,chmodSync,readFileSync,rmSync,mkdirSync,existsSync,symlinkSync,realpathSync,readdirSync} from 'node:fs';
-import {join} from 'node:path';
+import {join,relative,isAbsolute} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
 function fakeRecoveryHarness(temp){const bin=join(temp,'MavisoIntegrationTest'),call=join(temp,'fixture-call.txt');writeFileSync(bin,'#!/bin/sh\n[ "$1" = --formal-keychain-fixture ] && [ "$3" = cleanup ] || exit 9\n[ -f "$2/scope.json" ] || exit 10\nprintf "%s\\n" "$2" > "$FIXTURE_CALL"\n');chmodSync(bin,0o755);return{bin,call};}
@@ -87,6 +87,37 @@ printf '%s\\n' '{"status":"passed","checks":[{"passed":true}]}' > "$out/results.
   const stale=spawnSync('bash',['scripts/native-final-gates.sh',harness,resources,staleOut,app],{encoding:'utf8',timeout:15000,env:{...process.env,HOME:join(temp,'home-stale'),PATH:binDir+':'+process.env.PATH,GITHUB_ACTIONS:'',REVIEW_SCENARIO:'fail'}});
   assert.notEqual(stale.status,0);assert.equal(readFileSync(staleResult,'utf8'),'{"status":"passed","checks":[{"passed":true}]}\n');
  }finally{rmSync(temp,{recursive:true,force:true})}
+});
+test('native final gates pass canonical absolute output for a relative output directory',()=>{
+ const temp=mkdtempSync(join(tmpdir(),'maviso-final-gate-relative-'));try{
+  const binDir=join(temp,'bin'),resources=join(temp,'resources'),app=join(temp,'Maviso.app'),home=join(temp,'home'),out=join(temp,'out-relative'),shippedOutput=join(temp,'shipped-output.txt');mkdirSync(binDir);mkdirSync(resources);mkdirSync(app);mkdirSync(join(home,'Downloads'),{recursive:true});
+  writeFileSync(join(binDir,'python3'),'#!/bin/sh\nif [ "$1" = -u ] && [ "$2" = -m ] && [ "$3" = http.server ];then exec /bin/sleep 60;fi\nexec /usr/bin/python3 "$@"\n');writeFileSync(join(binDir,'curl'),'#!/bin/sh\nexit 0\n');chmodSync(join(binDir,'python3'),0o755);chmodSync(join(binDir,'curl'),0o755);
+  const harness=join(temp,'harness');writeFileSync(harness,`#!/bin/sh
+out=""
+previous=""
+for argument in "$@";do
+ if [ "$previous" = --output ];then out="$argument";fi
+ previous="$argument"
+done
+[ -n "$out" ] || exit 90
+mkdir -p "$out"
+case " $* " in
+ *" --acceptance-gaps-preflight "*) printf '%s\\n' '{"status":"partial_ui_passed","checks":[{"passed":true}]}' > "$out/results.json";printf '%s\\n' '{}' > "$out/c08-cold-reopen-input.json";exit 0;;
+ *" --document-review-preflight "*) printf '%s\\n' '{"status":"document_review_preflight_passed","checks":[{"passed":true}]}' > "$out/results.json";exit 0;;
+ *" --shipped-lifecycle-preflight "*)
+  case "$out" in /*) ;; *) echo '--output must be a canonical absolute directory' >&2;exit 70;; esac
+  printf '%s\\n' "$out" > "$SHIPPED_OUTPUT_CALL"
+  printf '%s\\n' '{"status":"passed","checks":[{"passed":true}]}' > "$out/shipped-lifecycle-results.json";exit 0;;
+esac
+printf '%s\\n' '{"status":"passed","checks":[{"passed":true}]}' > "$out/results.json"
+`);chmodSync(harness,0o755);
+  const relativeOut=relative(process.cwd(),out);assert(!isAbsolute(relativeOut));
+  const result=spawnSync('bash',['scripts/native-final-gates.sh',harness,resources,relativeOut,app],{encoding:'utf8',timeout:15000,env:{...process.env,HOME:home,PATH:binDir+':'+process.env.PATH,GITHUB_ACTIONS:'',SHIPPED_OUTPUT_CALL:shippedOutput}});
+  assert.equal(result.status,0,result.stderr);
+  const received=readFileSync(shippedOutput,'utf8').trim();
+  assert.equal(received,realpathSync(join(out,'gates/shipped-lifecycle')));
+  assert(isAbsolute(received));
+ }finally{rmSync(temp,{recursive:true,force:true});}
 });
 test('native final gates reject pre-existing log and summary symlinks without touching their targets',()=>{
  const temp=mkdtempSync(join(tmpdir(),'maviso-final-gate-links-'));try{
