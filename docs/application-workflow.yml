@@ -50,6 +50,8 @@ jobs:
           printf '%s\n' "$RUN_ID" > dist/verified-runtime-run.txt
       - run: npm ci
       - run: npm run typecheck && npm run build
+      - name: Compile and package before a credential enters the test environment
+        run: bash scripts/native-integration-test.sh --build-only
       - name: Run complete core tests against the packaged runtime
         run: |
           set -euo pipefail
@@ -70,8 +72,6 @@ jobs:
           exit "$CODE"
       - name: Test native boundary, recovery, and acceptance predicates before credentials
         run: swift test --package-path apps/macos --configuration release
-      - name: Compile and package before a credential enters the test environment
-        run: bash scripts/native-integration-test.sh --build-only
       - name: Upload secret-free build, relocation and launcher evidence
         if: always()
         uses: actions/upload-artifact@v4
