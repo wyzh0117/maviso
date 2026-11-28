@@ -13,6 +13,28 @@ for name in fixture-server workspace editor ime import save-picker model-cancel 
 done
 [[ ! -e "$OUT/gate-summary.json" && ! -L "$OUT/gate-summary.json" ]] || { echo 'Native gate summary already exists.' >&2;exit 66; }
 set -o noclobber
+quiet_ci_notifications(){
+ local uid service disabled attempt
+ uid="$(id -u)"
+ [[ "$uid" =~ ^[0-9]+$ ]] || { echo 'CI quiet-desktop preflight: invalid user ID; native gates were not started.' >&2;return 1; }
+ service="gui/$uid/com.apple.UserNotificationCenterAgent"
+ # macOS 26 banner windows belong to UserNotificationCenter.app, which this
+ # on-demand agent launches. Disable first to prevent relaunch during bootout.
+ launchctl disable "user/$uid/com.apple.UserNotificationCenterAgent" || { echo "CI quiet-desktop preflight: cannot disable $service; check the macOS runner's launchctl permissions. Native gates were not started." >&2;return 1; }
+ if launchctl print "$service" >/dev/null 2>&1;then launchctl bootout "$service" || true;fi
+ for ((attempt=0;attempt<20;attempt++));do
+  if ! launchctl print "$service" >/dev/null 2>&1;then
+   disabled="$(LC_ALL=C launchctl print-disabled "user/$uid")" || { echo 'CI quiet-desktop preflight: cannot inspect disabled launch services. Native gates were not started.' >&2;return 1; }
+   [[ "$disabled" == *'"com.apple.UserNotificationCenterAgent" => disabled'* ]] || { echo "CI quiet-desktop preflight: $service is not disabled; notification banners remain enabled. Native gates were not started." >&2;return 1; }
+   printf 'CI quiet desktop verified: notification banners disabled.\n'
+   return 0
+  fi
+  sleep 0.25
+ done
+ echo "CI quiet-desktop preflight: $service did not unload; notification banners cannot be suppressed. Check the macOS runner's launchctl service state. Native gates were not started." >&2
+ return 1
+}
+if [[ "${GITHUB_ACTIONS:-}" == true ]];then quiet_ci_notifications;fi
 source scripts/native-fixture-server.sh
 REVIEW=""
 cleanup(){

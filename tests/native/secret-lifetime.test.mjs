@@ -79,12 +79,12 @@ printf '%s\\n' '{"status":"passed","checks":[{"passed":true}]}' > "$out/results.
 `);chmodSync(join(binDir,'python3'),0o755);chmodSync(join(binDir,'curl'),0o755);chmodSync(harness,0o755);
   for(const scenario of ['fail','term','int']){
    const home=join(temp,'home-'+scenario),downloads=join(home,'Downloads'),out=join(temp,'out-'+scenario);mkdirSync(downloads,{recursive:true});
-   const result=spawnSync('bash',['scripts/native-final-gates.sh',harness,resources,out,app],{encoding:'utf8',timeout:15000,env:{...process.env,HOME:home,PATH:binDir+':'+process.env.PATH,REVIEW_SCENARIO:scenario}});
+   const result=spawnSync('bash',['scripts/native-final-gates.sh',harness,resources,out,app],{encoding:'utf8',timeout:15000,env:{...process.env,HOME:home,PATH:binDir+':'+process.env.PATH,GITHUB_ACTIONS:'',REVIEW_SCENARIO:scenario}});
    assert.notEqual(result.status,0,scenario+': '+(result.stderr??''));assert.deepEqual(readdirSync(downloads).filter(name=>name.startsWith('maviso-document-review-')),[],scenario);
    if(scenario==='fail')assert(existsSync(join(out,'gates/document-review/results.json')));
   }
   const staleOut=join(temp,'out-stale');mkdirSync(join(staleOut,'gates/workspace'),{recursive:true});const staleResult=join(staleOut,'gates/workspace/results.json');writeFileSync(staleResult,'{"status":"passed","checks":[{"passed":true}]}\n');
-  const stale=spawnSync('bash',['scripts/native-final-gates.sh',harness,resources,staleOut,app],{encoding:'utf8',timeout:15000,env:{...process.env,HOME:join(temp,'home-stale'),PATH:binDir+':'+process.env.PATH,REVIEW_SCENARIO:'fail'}});
+  const stale=spawnSync('bash',['scripts/native-final-gates.sh',harness,resources,staleOut,app],{encoding:'utf8',timeout:15000,env:{...process.env,HOME:join(temp,'home-stale'),PATH:binDir+':'+process.env.PATH,GITHUB_ACTIONS:'',REVIEW_SCENARIO:'fail'}});
   assert.notEqual(stale.status,0);assert.equal(readFileSync(staleResult,'utf8'),'{"status":"passed","checks":[{"passed":true}]}\n');
  }finally{rmSync(temp,{recursive:true,force:true})}
 });
@@ -108,7 +108,7 @@ case " $* " in
 esac
 printf '%s\\n' '{"status":"passed","checks":[{"passed":true}]}' > "$out/results.json"
 `);chmodSync(harness,0o755);
-  const env={...process.env,HOME:home,PATH:binDir+':'+process.env.PATH},control=join(temp,'out-control');
+  const env={...process.env,HOME:home,PATH:binDir+':'+process.env.PATH,GITHUB_ACTIONS:''},control=join(temp,'out-control');
   const baseline=spawnSync('bash',['scripts/native-final-gates.sh',harness,resources,control,app],{encoding:'utf8',timeout:15000,env});
   assert.equal(baseline.status,0,baseline.stderr);assert.equal(readFileSync(join(control,'gate-summary.json'),'utf8').includes('"status": "passed"'),true);
   const external=join(temp,'external.txt');writeFileSync(external,'KEEP');
@@ -116,6 +116,62 @@ printf '%s\\n' '{"status":"passed","checks":[{"passed":true}]}' > "$out/results.
    const out=join(temp,'out-'+kind);mkdirSync(join(out,'logs'),{recursive:true});const link=kind==='log'?join(out,'logs/workspace.log'):join(out,'gate-summary.json');symlinkSync(external,link);
    const result=spawnSync('bash',['scripts/native-final-gates.sh',harness,resources,out,app],{encoding:'utf8',timeout:15000,env});
    assert.notEqual(result.status,0,kind);assert.match(result.stderr,kind==='log'?/Native gate log already exists: workspace/: /Native gate summary already exists\./);assert.equal(readFileSync(external,'utf8'),'KEEP');
+  }
+ }finally{rmSync(temp,{recursive:true,force:true});}
+});
+test('native final gates quietly disable CI notifications and fail closed when verification fails',()=>{
+ const temp=mkdtempSync(join(tmpdir(),'maviso-final-gate-quiet-'));try{
+  const binDir=join(temp,'bin'),resources=join(temp,'resources'),app=join(temp,'Maviso.app'),home=join(temp,'home');mkdirSync(binDir);mkdirSync(resources);mkdirSync(app);mkdirSync(join(home,'Downloads'),{recursive:true});
+  const launchctl=join(binDir,'launchctl'),state=join(temp,'service-state'),harnessCalls=join(temp,'harness-calls');
+  writeFileSync(state,'1\n');writeFileSync(launchctl,`#!/bin/sh
+printf '%s\\n' "$*" >> "$LAUNCHCTL_CALLS"
+case "$1" in
+ disable) exit "\${DISABLE_STATUS:-0}";;
+ print) read -r loaded < "$SERVICE_STATE";[ "$loaded" = 1 ];;
+ bootout) if [ "\${BOOTOUT_STATUS:-0}" = 0 ];then printf '0\\n' > "$SERVICE_STATE";fi;exit "\${BOOTOUT_STATUS:-0}";;
+ print-disabled) [ "\${INSPECT_STATUS:-0}" = 0 ] || exit "$INSPECT_STATUS";if [ "\${DISABLED_VERIFIED:-1}" = 1 ];then printf '"com.apple.UserNotificationCenterAgent" => disabled\\n';else printf '"com.apple.UserNotificationCenterAgent" => enabled\\n';fi;;
+ *) exit 91;;
+esac
+`);chmodSync(launchctl,0o755);
+  writeFileSync(join(binDir,'python3'),'#!/bin/sh\nif [ "$1" = -u ] && [ "$2" = -m ] && [ "$3" = http.server ];then exec /bin/sleep 60;fi\nexec /usr/bin/python3 "$@"\n');writeFileSync(join(binDir,'curl'),'#!/bin/sh\nexit 0\n');writeFileSync(join(binDir,'sleep'),'#!/bin/sh\nexit 0\n');
+  const harness=join(temp,'harness');writeFileSync(harness,`#!/bin/sh
+printf 'called\\n' >> "$HARNESS_CALLS"
+[ "\${HARNESS_MODE:-pass}" = pass ] || exit 31
+out=""
+previous=""
+for argument in "$@";do
+ if [ "$previous" = --output ];then out="$argument";fi
+ previous="$argument"
+done
+[ -n "$out" ] || exit 90
+mkdir -p "$out"
+case " $* " in
+ *" --acceptance-gaps-preflight "*) printf '%s\\n' '{"status":"partial_ui_passed","checks":[{"passed":true}]}' > "$out/results.json";printf '%s\\n' '{}' > "$out/c08-cold-reopen-input.json";exit 0;;
+ *" --document-review-preflight "*) printf '%s\\n' '{"status":"document_review_preflight_passed","checks":[{"passed":true}]}' > "$out/results.json";exit 0;;
+ *" --shipped-lifecycle-preflight "*) printf '%s\\n' '{"status":"passed","checks":[{"passed":true}]}' > "$out/shipped-lifecycle-results.json";exit 0;;
+esac
+printf '%s\\n' '{"status":"passed","checks":[{"passed":true}]}' > "$out/results.json"
+`);for(const name of ['python3','curl','sleep'])chmodSync(join(binDir,name),0o755);chmodSync(harness,0o755);
+  let index=0;
+  const run=(githubActions,overrides={},mode='pass')=>{
+   const currentCalls=join(temp,'calls-'+(++index));const env={...process.env,HOME:home,PATH:binDir+':'+process.env.PATH,GITHUB_ACTIONS:githubActions,LAUNCHCTL_CALLS:currentCalls,SERVICE_STATE:state,HARNESS_CALLS:harnessCalls,HARNESS_MODE:mode,...overrides};
+   if(githubActions===undefined)delete env.GITHUB_ACTIONS;
+   const result=spawnSync('bash',['scripts/native-final-gates.sh',harness,resources,join(temp,'out-'+index),app],{encoding:'utf8',timeout:15000,env});
+   return{result,calls:currentCalls};
+  };
+  for(const value of [undefined,'','false','TRUE','1','true ']){
+   const {result,calls:currentCalls}=run(value,{},'fail');assert.notEqual(result.status,0,String(value));assert(!existsSync(currentCalls),String(value));
+  }
+  const uid=process.getuid(),service='gui/'+uid+'/com.apple.UserNotificationCenterAgent',success=run('true');assert.equal(success.result.status,0,success.result.stderr);assert.match(success.result.stdout,/CI quiet desktop verified/);assert(existsSync(harnessCalls));
+  assert.deepEqual(readFileSync(success.calls,'utf8').trim().split('\n'),['disable user/'+uid+'/com.apple.UserNotificationCenterAgent','print '+service,'bootout '+service,'print '+service,'print-disabled user/'+uid]);
+  rmSync(harnessCalls);writeFileSync(state,'1\n');
+  for(const [name,overrides,error] of [
+   ['disable',{DISABLE_STATUS:'9'},/cannot disable/],
+   ['unload',{BOOTOUT_STATUS:'9'},/did not unload/],
+   ['state',{DISABLED_VERIFIED:'0'},/is not disabled/],
+   ['inspect',{INSPECT_STATUS:'9'},/cannot inspect disabled launch services/]
+  ]){
+   const {result,calls:currentCalls}=run('true',overrides);assert.notEqual(result.status,0,name);assert.match(result.stderr,error,name);assert(!existsSync(harnessCalls),name);assert(existsSync(currentCalls),name);writeFileSync(state,'1\n');
   }
  }finally{rmSync(temp,{recursive:true,force:true});}
 });
