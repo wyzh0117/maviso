@@ -55,10 +55,13 @@ cleanup(){
  bash scripts/native-keychain-recover.sh "$BIN" "$OUT" || status=1
  if [[ "$LIVE_GATES" == 1 ]];then
   for gate in invalid-key generation-race;do
-   bash scripts/native-keychain-recover.sh "$BIN" "$OUT/integration-gates/$gate" || status=1
+   marker="$OUT/integration-gates/$gate/keychain-recovery.txt"
+   if [[ ! -f "$marker" || -L "$marker" || "$(<"$marker")" == failed ]];then
+    bash scripts/native-keychain-recover.sh "$BIN" "$OUT/integration-gates/$gate" || status=1
+   fi
   done
  fi
- if [[ "$ORIGINAL" == absent ]];then defaults delete com.apple.universalaccess reduceTransparency 2>/dev/null || true;else defaults write com.apple.universalaccess reduceTransparency -bool "$ORIGINAL";fi
+ if [[ "$ORIGINAL" == absent ]];then defaults delete com.apple.universalaccess reduceTransparency 2>/dev/null || true;else defaults write com.apple.universalaccess reduceTransparency -bool "$ORIGINAL" 2>/dev/null || true;fi
  if [[ -n "$NATIVE_SECRET" ]];then
   if python3 - "$OUT/results.json" "$OUT/private-test-session" "$FORMAL_LIVE" <<'PY'
 import json,pathlib,sys
@@ -130,7 +133,9 @@ if [[ "$LIVE_GATES" == 1 ]];then
  for gate in invalid-key generation-race;do [[ ! -e "$OUT/integration-gates/$gate" ]] || { echo "Supplemental live gate output already exists: $gate" >&2;exit 66; };done
  mkdir -p "$OUT/integration-gates/invalid-key" "$OUT/integration-gates/generation-race"
  "$BIN" --invalid-key-preflight "${LIVE_ARGS[@]}" --resources "$RELOCATED_APP/Contents/Resources" --output "$OUT/integration-gates/invalid-key" 2>&1 | tee "$OUT/integration-gates/invalid-key/runtime.log"
+ bash scripts/native-keychain-recover.sh "$BIN" "$OUT/integration-gates/invalid-key"
  printf '%s\n' "$NATIVE_SECRET" | "$BIN" --generation-race-live "${LIVE_ARGS[@]}" --resources "$RELOCATED_APP/Contents/Resources" --output "$OUT/integration-gates/generation-race" 2>&1 | tee "$OUT/integration-gates/generation-race/runtime.log"
+ bash scripts/native-keychain-recover.sh "$BIN" "$OUT/integration-gates/generation-race"
 fi
 if [[ "$FORMAL_LIVE" == 1 ]];then
  printf '%s\n' "$NATIVE_SECRET" | "$BIN" "${LIVE_ARGS[@]}" --formal-live --resources "$RELOCATED_APP/Contents/Resources" --output "$OUT" 2>&1 | tee "$OUT/runtime.log"

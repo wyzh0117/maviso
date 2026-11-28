@@ -8,6 +8,11 @@ BIN="$1";RES="$2";OUT="$3";APP="$4"
 unset MAVISO_MODEL_TEST_KEY MAVISO_DEEPSEEK_TEST_KEY OPENAI_API_KEY DEEPSEEK_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GROQ_API_KEY MISTRAL_API_KEY COHERE_API_KEY AZURE_OPENAI_API_KEY
 mkdir -p "$OUT/gates" "$OUT/logs"
 [[ ! -L "$OUT/gates" && ! -L "$OUT/logs" ]] || { echo 'Native gate output directories must not be symlinks.' >&2;exit 66; }
+for name in fixture-server workspace editor ime import save-picker model-cancel real-browser public-media acceptance-gaps document-review shipped-lifecycle;do
+ [[ ! -e "$OUT/logs/$name.log" && ! -L "$OUT/logs/$name.log" ]] || { echo "Native gate log already exists: $name" >&2;exit 66; }
+done
+[[ ! -e "$OUT/gate-summary.json" && ! -L "$OUT/gate-summary.json" ]] || { echo 'Native gate summary already exists.' >&2;exit 66; }
+set -o noclobber
 source scripts/native-fixture-server.sh
 REVIEW=""
 cleanup(){
@@ -74,7 +79,7 @@ validate_gate "$OUT/gates/document-review/results.json" document-review
 run_gate shipped-lifecycle --shipped-lifecycle-preflight --app "$APP" --cold-bundle-manifest "$OUT/gates/acceptance-gaps/c08-cold-reopen-input.json"
 
 python3 - "$OUT" <<'PY'
-import json,pathlib,subprocess,sys
+import json,os,pathlib,subprocess,sys
 out=pathlib.Path(sys.argv[1]);entries=[]
 for directory in sorted((out/'gates').iterdir()):
  if not directory.is_dir():continue
@@ -83,6 +88,8 @@ for directory in sorted((out/'gates').iterdir()):
  entries.append({'name':directory.name,'status':r['status'],'checks':len(r['checks']),'screenshots':len(r.get('screenshots',[])),'result':str(path.relative_to(out))})
 assert len(entries)==11,entries
 summary={'status':'passed','sourceCommit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'gates':entries}
-(out/'gate-summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2)+'\n')
+path=out/'gate-summary.json'
+fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_NOFOLLOW',0),0o600)
+with os.fdopen(fd,'w') as stream:stream.write(json.dumps(summary,ensure_ascii=False,indent=2)+'\n')
 print('ALL SECRET-FREE NATIVE GATES PASSED')
 PY

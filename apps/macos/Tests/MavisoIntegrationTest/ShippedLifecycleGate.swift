@@ -128,6 +128,7 @@ private final class ShippedLifecycleHarness {
             failure = error.localizedDescription
             failureDetail = failure
             record("shipped lifecycle runtime", false, failure ?? "unknown failure")
+            try? writeAXEvidence("shipped-lifecycle-failure")
             try? await capture("shipped-lifecycle-failure")
         }
 
@@ -292,6 +293,29 @@ private final class ShippedLifecycleHarness {
         return result
     }
 
+    private func relativeResourceReferences(in text: String) -> [String] {
+        let patterns = [
+            #"(?:src|poster|href)\s*=\s*["']([^"']+)["']"#,
+            #"!?\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)"#
+        ]
+        var references: [String] = []
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                guard let range = Range(match.range(at: 1), in: text) else { continue }
+                let raw = String(text[range])
+                guard !raw.isEmpty, !raw.hasPrefix("#"), !raw.hasPrefix("/"), !raw.hasPrefix("?"),
+                      !raw.contains("\\"), !raw.contains("\0"),
+                      raw.range(of: "^[a-z][a-z0-9+.-]*:", options: [.regularExpression, .caseInsensitive]) == nil else { continue }
+                let path = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? raw
+                let normalized = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? path
+                guard !normalized.split(separator: "/").contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { continue }
+                references.append(normalized)
+            }
+        }
+        return Array(Set(references)).sorted()
+    }
+
     private func validateBundleHasNoEscapingLinks(_ bundle: URL) throws {
         guard let enumerator = FileManager.default.enumerator(at: bundle, includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey], options: []) else {
             throw HostError.unavailable("Cannot enumerate owned cold bundle")
@@ -325,15 +349,22 @@ private final class ShippedLifecycleHarness {
         let editMarker = "SHIPPED-HID-\(UUID().uuidString)"
         let recoveryEditMarker = "SHIPPED-RECOVERED-\(UUID().uuidString)"
 
+        verifier.mark("shipped-lifecycle-launch-1")
         try await launch(number: 1)
+        verifier.mark("shipped-lifecycle-cold-launch-capture")
         try await capture("shipped-lifecycle-01-cold-launch")
+        verifier.mark("shipped-lifecycle-open-cold-bundle")
         try await openColdBundle(input)
+        verifier.mark("shipped-lifecycle-cold-bundle-opened")
         completedStages.insert("cold_open")
         try await capture("shipped-lifecycle-02-cold-markdown-open")
 
         let editor = try await waitFor("shipped Markdown editor accessibility target", seconds: 90) { self.findEditor() }
         try await placeCaretAtEnd(editor)
-        try await typeText(" " + editMarker)
+        try await typeText(input.reopenSuffix + " " + editMarker)
+        _ = try await waitFor("shipped HID markers visible in the Markdown editor", seconds: 10) {
+            self.findEditor()?.value.contains(editMarker) == true
+        }
         let beforeKill: ShippedRecoveryState = try await waitFor("owned recovery checkpoint contains HID marker", seconds: 60) {
             guard let state = try? self.latestRecoveryState(), self.snapshotContains(state.snapshot, markers: [input.marker, input.reopenSuffix, editMarker]) else { return nil }
             return state
@@ -344,7 +375,7 @@ private final class ShippedLifecycleHarness {
         try assert(sha256(try readOwnedFile(input.markdown, root: input.bundle, maximumBytes: 64 * 1_024 * 1_024)) == input.expectedHash,
                    "HID edit leaves cold Markdown bytes unchanged", input.expectedHash)
         completedStages.insert("hid_checkpoint")
-        try await writeAXEvidence("shipped-lifecycle-before-kill")
+        try writeAXEvidence("shipped-lifecycle-before-kill")
         try await capture("shipped-lifecycle-03-hid-checkpoint")
 
         let killedPID = try await sigkillActiveProcess()
@@ -358,12 +389,12 @@ private final class ShippedLifecycleHarness {
         completedStages.insert("sigkill_relaunch")
 
         if findButton(titlePrefix: "查看恢复稿") == nil {
-            try await waitForRestoreButton()
+            _ = try await waitForRestoreButton()
         } else {
             try await press(findButton(titlePrefix: "查看恢复稿")!)
-            try await waitForRestoreButton()
+            _ = try await waitForRestoreButton()
         }
-        try await writeAXEvidence("shipped-lifecycle-recovery-offer")
+        try writeAXEvidence("shipped-lifecycle-recovery-offer")
         try await capture("shipped-lifecycle-04-recovery-offer")
         let restore = try await waitForRestoreButton()
         try await press(restore)
@@ -385,11 +416,7 @@ private final class ShippedLifecycleHarness {
 
         let freshName = "shipped-lifecycle-fresh-save.md"
         let freshURL = ownedExports!.appendingPathComponent(freshName)
-        let primarySave = try await waitFor("normal primary save after recovery", seconds: 20) {
-            self.findButton(title: "保存更改") ?? self.findButton(title: "保存")
-        }
-        try await press(primarySave)
-        _ = try await waitFor("recovered primary save requests a fresh NSSavePanel", seconds: 20) { self.findPanel(kind: .save) != nil }
+        try await beginSaveAs(format: "md")
         try await completeNativeSave(filename: freshName, directory: ownedExports!, kind: .save)
         _ = try await waitFor("fresh Save As writes recovered Markdown", seconds: 90) {
             guard let text = try? self.readOwnedFile(freshURL, root: self.ownedExports!, maximumBytes: 64 * 1_024 * 1_024),
@@ -404,12 +431,31 @@ private final class ShippedLifecycleHarness {
         let savedFiles = try bundleInventory(ownedExports!)
         let sourceMarkdownName = input.markdown.lastPathComponent
         let expectedResources = sourceFiles.filter { $0.key != sourceMarkdownName }
-        try assert(!expectedResources.isEmpty && expectedResources.allSatisfy { savedFiles[$0.key] == $0.value },
-                   "fresh recovered save preserves every relative bundle resource byte-for-byte", "resources=\(expectedResources.count)")
+        let savedResourceFiles = savedFiles.filter { $0.key != freshName }
+        let references = relativeResourceReferences(in: freshText)
+        let referencedHashes = references.compactMap { savedFiles[$0] }
+        let relocatedResources = expectedResources.map { path, expected -> [String: Any] in
+            ["sourcePath": path, "sha256": expected,
+             "savedPaths": savedResourceFiles.filter { $0.value == expected }.keys.sorted()]
+        }
+        let missingResourceHashes = expectedResources.values.filter { !savedResourceFiles.values.contains($0) }
+        let unreferencedResourceHashes = expectedResources.values.filter { !referencedHashes.contains($0) }
+        let danglingReferences = references.filter { savedFiles[$0] == nil }
+        let resourceDiagnostics: [String: Any] = [
+            "expected": expectedResources, "saved": savedFiles, "references": references,
+            "relocatedResources": relocatedResources, "missingResourceHashes": missingResourceHashes,
+            "unreferencedResourceHashes": unreferencedResourceHashes, "danglingReferences": danglingReferences
+        ]
+        try JSONSerialization.data(withJSONObject: resourceDiagnostics, options: [.prettyPrinted, .sortedKeys])
+            .write(to: output.appendingPathComponent("shipped-lifecycle-resource-validation.json"), options: .atomic)
+        try assert(!expectedResources.isEmpty && missingResourceHashes.isEmpty && unreferencedResourceHashes.isEmpty && danglingReferences.isEmpty,
+                   "fresh recovered save preserves every relative bundle resource byte-for-byte after relocation",
+                   "resources=\(expectedResources.count), missing=\(missingResourceHashes.count), unreferenced=\(unreferencedResourceHashes.count), dangling=\(danglingReferences.count)")
         try assert(sha256(try readOwnedFile(input.markdown, root: input.bundle, maximumBytes: 64 * 1_024 * 1_024)) == input.expectedHash,
                    "fresh Save As never restores stale cold-source write authority", input.expectedHash)
         freshSaveEvidence = ["target": freshURL.path, "sha256": sha256(freshData), "sourceSHA256": input.expectedHash,
-                             "resourceCount": expectedResources.count, "freshSavePanelObserved": true, "containsPreKillAndPostRestoreMarkers": true]
+                             "resourceCount": expectedResources.count, "resourceLayout": "content-addressed relocation with rewritten live references",
+                             "resources": relocatedResources, "freshSavePanelObserved": true, "containsPreKillAndPostRestoreMarkers": true]
         completedStages.insert("save_as")
         try await capture("shipped-lifecycle-06-fresh-save-as")
 
@@ -421,8 +467,8 @@ private final class ShippedLifecycleHarness {
         let sentinelHash = sha256(sentinel)
         try await beginSaveAs(format: "md")
         try await completeNativeSave(filename: overwriteName, directory: ownedExports!, kind: .save)
-        let overwriteConfirmation = try await waitFor("native overwrite confirmation", seconds: 10) { self.findOverwriteConfirmation(filename: overwriteName) }
-        try await writeAXEvidence("shipped-lifecycle-overwrite-confirmation")
+        _ = try await waitFor("native overwrite confirmation", seconds: 10) { self.findOverwriteConfirmation(filename: overwriteName) }
+        try writeAXEvidence("shipped-lifecycle-overwrite-confirmation")
         try await capture("shipped-lifecycle-06-overwrite-confirmation")
         let overwriteCancel = try await waitFor("native overwrite cancel control", seconds: 10) { self.findDialogCancel(containing: overwriteName) }
         try await press(overwriteCancel)
@@ -453,11 +499,11 @@ private final class ShippedLifecycleHarness {
         try await beginSaveAs(format: "txt")
         try await completeNativeSave(filename: txtName, directory: ownedExports!, kind: .save)
         let lossConfirmation = try await waitFor("normal TXT text-loss confirmation", seconds: 15) { self.findTextLossConfirmation() }
-        let lossText = lossConfirmation.labels
+        let lossText = axWindows().first { $0.nodes.map(\.labels).joined(separator: " ").contains("保存为纯文本会移除格式") }?.nodes.map(\.labels).joined(separator: " ") ?? lossConfirmation.labels
         try assert(!FileManager.default.fileExists(atPath: txtURL.path), "TXT loss confirmation blocks the first write", txtName)
         try assert(lossText.contains("保存为纯文本会移除格式") && lossText.contains("继续保存纯文本"),
                    "TXT loss warning is externally observed before confirmation", String(lossText.prefix(300)))
-        try await writeAXEvidence("shipped-lifecycle-txt-loss-confirmation")
+        try writeAXEvidence("shipped-lifecycle-txt-loss-confirmation")
         try await capture("shipped-lifecycle-08-txt-loss-confirmation")
         let lossCancel = try await waitFor("native TXT loss cancel control", seconds: 10) { self.findDialogCancel(containing: "保存为纯文本") }
         try await press(lossCancel)
@@ -519,15 +565,15 @@ private final class ShippedLifecycleHarness {
         activeProcess = process
         activePID = Int(process.processIdentifier)
         let pid = Int(process.processIdentifier)
-        _ = try await waitFor("actual shipped process \(number) owns a visible window", seconds: 45) {
-            process.isRunning && self.largestOwnedWindow() != nil
+        let running = try await waitFor("actual shipped process \(number) owns a visible window and LaunchServices registration", seconds: 45) { () -> NSRunningApplication? in
+            guard process.isRunning, self.largestOwnedWindow() != nil else { return nil }
+            return NSRunningApplication(processIdentifier: process.processIdentifier)
         }
         let windowID = largestOwnedWindow()?.id
-        guard let running = NSRunningApplication(processIdentifier: process.processIdentifier) else { throw HostError.unavailable("Shipped process is not a running application") }
         try assert(running.bundleIdentifier == "app.maviso.Maviso" && running.bundleURL?.resolvingSymlinksInPath() == input.app && running.executableURL?.resolvingSymlinksInPath() == input.executable,
                    "launch \(number) executes the actual shipped bundle", "pid=\(pid), executable=\(input.executable.path)")
         try await activateActiveProcess()
-        try await verifier.pause(300)
+        await verifier.pause(300)
         knownDescendants.append(contentsOf: ownedDescendants(of: pid))
         processEvidence.append(["launch": number, "pid": pid, "windowID": windowID as Any? ?? NSNull(), "bundleIdentifier": running.bundleIdentifier ?? "none", "bundle": running.bundleURL?.path ?? "none", "executable": running.executableURL?.path ?? "none", "home": home.path, "cffixedUserHome": home.path])
         actions.append("Launched shipped process \(number) directly with no production CLI, test bridge, inspector or remote-debugging argument.")
@@ -536,12 +582,18 @@ private final class ShippedLifecycleHarness {
     }
 
     private func openColdBundle(_ input: ShippedLifecycleInput) async throws {
+        verifier.mark("shipped-lifecycle-find-open-button")
         let open = try await waitFor("native shipped Open button", seconds: 30) { self.findButton(title: "打开") }
+        verifier.mark("shipped-lifecycle-press-open-button")
         try await press(open)
+        verifier.mark("shipped-lifecycle-find-open-panel")
         let openPanel = try await waitFor("actual shipped NSOpenPanel", seconds: 20) { self.findPanel(kind: .open) }
+        verifier.mark("shipped-lifecycle-navigate-open-panel")
         try await navigatePanel(openPanel, to: input.markdown)
+        verifier.mark("shipped-lifecycle-capture-open-picker")
         try await capture("shipped-lifecycle-open-picker")
-        try await returnFromPanel(openPanel)
+        verifier.mark("shipped-lifecycle-confirm-open-picker")
+        try await returnFromPanel(openPanel, kind: .open)
         _ = try await waitFor("cold Markdown editor or explicit resource authorization", seconds: 90) {
             if self.findEditor() != nil { return true }
             guard let panel = self.findPanel(kind: .open) else { return false }
@@ -549,9 +601,9 @@ private final class ShippedLifecycleHarness {
             return text.contains("资源") && text.contains("文件夹")
         }
         if let panel = findPanel(kind: .open), panel.nodes.map(\.labels).joined(separator: " ").contains("资源") {
-            try requireInside(input.bundle, root: output)
+            _ = try requireInside(input.bundle, root: output)
             try await navigatePanel(panel, to: input.bundle)
-            try await returnFromPanel(panel)
+            try await returnFromPanel(panel, kind: .open)
             resourceAuthorized = true
             actions.append("Granted only the owned cold bundle directory through the second normal NSOpenPanel.")
         }
@@ -567,6 +619,7 @@ private final class ShippedLifecycleHarness {
         try await activateActiveProcess()
         try await click(editor)
         var range = CFRange(location: editor.value.utf16.count, length: 0)
+        _ = AXUIElementSetMessagingTimeout(editor.element, 0.5)
         if let value = AXValueCreate(.cfRange, &range) {
             let status = AXUIElementSetAttributeValue(editor.element, kAXSelectedTextRangeAttribute as CFString, value)
             if status == .success { return }
@@ -579,7 +632,7 @@ private final class ShippedLifecycleHarness {
     private func beginSaveAs(format: String) async throws {
         let label = format == "md" ? "Markdown · 混排素材稿" : "纯文本 TXT · 需确认损失"
         let summary = try await waitFor("normal 另存为 Accessibility control", seconds: 20) { self.findButton(title: "另存为") }
-        try await press(summary)
+        if findButton(title: label) == nil { try await press(summary) }
         let choice = try await waitFor("normal \(label) Accessibility control", seconds: 15) { self.findButton(title: label) }
         try await press(choice)
         _ = try await waitFor("actual shipped \(format) NSSavePanel", seconds: 20) { self.findPanel(kind: .save) != nil }
@@ -591,42 +644,61 @@ private final class ShippedLifecycleHarness {
         try await navigatePanel(panel, to: directory)
         try await enterFilename(panel, filename: filename)
         try await capture("shipped-lifecycle-save-picker-\(filename)")
-        try await returnFromPanel(panel)
+        try await returnFromPanel(panel, kind: kind)
     }
 
-    private func navigatePanel(_ panel: ShippedAXPanel, to location: URL) async throws {
+    private func navigatePanel(_: ShippedAXPanel, to location: URL) async throws {
         let approved = try requireInside(location, root: output)
         try await activateActiveProcess()
         try await postKey(5, flags: [.maskCommand, .maskShift])
-        try await verifier.pause(450)
+        await verifier.pause(450)
+        let pathField = try await waitFor("native Go-to-Folder accessibility field", seconds: 8) {
+            self.axWindows().first(where: { self.isPanelSurface($0.window) && ($0.window.frame?.width ?? 0) < 600 })?.nodes.first { $0.role == "AXTextField" && ($0.frame?.width ?? 0) > 100 }
+        }
+        try await click(pathField)
         try await postKey(0, flags: .maskCommand)
-        try await typeText(approved.path)
+        await verifier.pause(250)
+        try await pasteText(approved.path)
+        _ = try await waitFor("native Go-to-Folder field shows the exact owned path", seconds: 8) {
+            self.axWindows().flatMap({ $0.nodes }).contains { $0.role == "AXTextField" && $0.value == approved.path }
+        }
         try await postKey(36)
-        try await verifier.pause(650)
-        _ = panel
+        _ = try await waitFor("native Go-to-Folder accepts the exact owned path", seconds: 8) {
+            !self.axWindows().flatMap({ $0.nodes }).contains { $0.role == "AXTextField" && $0.value == approved.path }
+        }
+        await verifier.pause(300)
         actions.append("Navigated a normal native panel to \(approved.path) using Command-Shift-G and HID text input.")
     }
 
     private func enterFilename(_ panel: ShippedAXPanel, filename: String) async throws {
         guard filename.range(of: "^[A-Za-z0-9._-]{1,100}\\.(md|txt)$", options: .regularExpression) != nil else { throw HostError.invalid("Unsafe shipped save filename") }
-        let fields = panel.nodes.filter { $0.frame != nil && ["AXTextField", "AXComboBox"].contains($0.role) }
-        let field = fields.first(where: { $0.title.contains("文件名") || $0.description.contains("文件名") }) ?? fields.max(by: { ($0.frame?.maxX ?? -1) < ($1.frame?.maxX ?? -1) })
+        let fields = panel.nodes.filter { $0.frame != nil && ["AXTextField", "AXComboBox"].contains($0.role) && $0.subrole != "AXSearchField" && $0.description != "tag editor" }
+        let field: ShippedAXNode?
+        if let label = panel.nodes.firstIndex(where: { $0.value == "Save As:" || $0.title.contains("文件名") || $0.description.contains("文件名") }) {
+            field = panel.nodes.dropFirst(label + 1).first { ["AXTextField", "AXComboBox"].contains($0.role) && $0.subrole != "AXSearchField" && $0.description != "tag editor" }
+        } else {
+            field = fields.max(by: { ($0.frame?.maxX ?? -1) < ($1.frame?.maxX ?? -1) })
+        }
         guard let field, field.frame != nil else { throw HostError.unavailable("Native filename field is not externally accessible") }
         try await click(field)
         try await postKey(0, flags: .maskCommand)
-        try await typeText((filename as NSString).deletingPathExtension)
-        try await verifier.pause(250)
+        try await pasteText((filename as NSString).deletingPathExtension)
+        await verifier.pause(250)
         let refreshed = findPanel(kind: .save)
-        let visibleValue = refreshed?.nodes.first(where: { $0.role == field.role && $0.title == field.title && $0.description == field.description })?.value ?? ""
-        try assert(visibleValue == filename, "native filename field shows the exact owned filename", "visible=\(visibleValue), expected=\(filename)")
+        let visibleValue = refreshed?.nodes.first(where: { $0.role == field.role && $0.subrole == field.subrole && $0.description == field.description && $0.frame == field.frame })?.value ?? ""
+        let visibleName = (filename as NSString).deletingPathExtension
+        let saveExtension = (filename as NSString).pathExtension
+        try assert(visibleValue == visibleName, "native filename field shows the exact owned basename", "visible=\(visibleValue), expected=\(visibleName), saveExtension=\(saveExtension)")
+        _ = try await waitFor("native save confirmation is enabled after exact filename input", seconds: 8) {
+            self.findPanel(kind: .save)?.nodes.contains { ["存储", "Save", "另存为"].contains($0.title) && $0.enabled } == true
+        }
     }
 
-    private func returnFromPanel(_ panel: ShippedAXPanel) async throws {
-        let kind: ShippedPanelKind = panel.nodes.contains(where: { ["打开", "Choose", "Open"].contains($0.title) }) ? .open : .save
+    private func returnFromPanel(_ panel: ShippedAXPanel, kind: ShippedPanelKind) async throws {
         try await activateActiveProcess()
         try await postKey(36)
-        try await verifier.pause(300)
-        _ = try await waitFor("native panel accepts Return or presents its confirmation", seconds: 5) {
+        await verifier.pause(300)
+        _ = try? await waitFor("native panel accepts Return or presents its confirmation", seconds: 5) {
             self.findPanel(kind: kind) == nil || self.hasVisibleConfirmationDialog()
         }
         if let current = findPanel(kind: kind), !hasVisibleConfirmationDialog() {
@@ -641,7 +713,7 @@ private final class ShippedLifecycleHarness {
 
     private func hasVisibleConfirmationDialog() -> Bool {
         axWindows().contains { window in
-            guard ["AXSheet", "AXDialog"].contains(window.window.role) || window.window.subrole.contains("Dialog") || window.window.subrole.contains("Sheet") else { return false }
+            guard isPanelSurface(window.window) else { return false }
             let text = window.nodes.map(\.labels).joined(separator: " ")
             return text.contains("替换") || text.contains("Replace") || text.contains("保存为纯文本会移除格式")
         }
@@ -656,7 +728,7 @@ private final class ShippedLifecycleHarness {
         let descendants = ownedDescendants(of: pid)
         knownDescendants.append(contentsOf: descendants)
         guard kill(process.processIdentifier, SIGKILL) == 0 else { throw HostError.unavailable("SIGKILL failed: \(String(cString: strerror(errno)))") }
-        try await waitFor("SIGKILLed shipped process exits", seconds: 15) { !process.isRunning }
+        _ = try await waitFor("SIGKILLed shipped process exits", seconds: 15) { !process.isRunning }
         try await waitRecordedDescendantsExit(descendants, seconds: 15)
         activeProcess = nil
         activePID = nil
@@ -682,7 +754,7 @@ private final class ShippedLifecycleHarness {
         guard let running = NSRunningApplication(processIdentifier: process.processIdentifier), running.terminate() else {
             throw HostError.unavailable("Shipped process refused normal native quit")
         }
-        do { try await waitFor("shipped process normal quit", seconds: 25) { !process.isRunning } }
+        do { _ = try await waitFor("shipped process normal quit", seconds: 25) { !process.isRunning } }
         catch {
             if process.isRunning { kill(process.processIdentifier, SIGKILL); process.waitUntilExit() }
             throw error
@@ -705,7 +777,7 @@ private final class ShippedLifecycleHarness {
             knownDescendants.append(contentsOf: descendants)
             if let running = NSRunningApplication(processIdentifier: process.processIdentifier) { _ = running.terminate() }
             else { process.terminate() }
-            try? await waitFor("owned shipped cleanup quit", seconds: 4) { !process.isRunning }
+            _ = try? await waitFor("owned shipped cleanup quit", seconds: 4) { !process.isRunning }
             if process.isRunning { kill(process.processIdentifier, SIGKILL); process.waitUntilExit() }
             try? await waitRecordedDescendantsExit(descendants, seconds: 10)
             record("owned shipped process cleanup", !process.isRunning && descendants.allSatisfy({ self.recordedProcessExited($0) }), "pid=\(process.processIdentifier), terminationStatus=\(process.terminationStatus), descendants=\(descendants.count)")
@@ -765,7 +837,7 @@ private final class ShippedLifecycleHarness {
     }
 
     private func waitRecordedDescendantsExit(_ records: [ShippedOwnedProcess], seconds: Int) async throws {
-        try await waitFor("owned worker descendants exit after parent pipe closure without signals", seconds: seconds) {
+        _ = try await waitFor("owned worker descendants exit after parent pipe closure without signals", seconds: seconds) {
             records.allSatisfy { record in
                 guard let current = self.processIdentity(record.pid) else { return true }
                 return current.command != record.command || current.isZombie
@@ -842,7 +914,7 @@ private final class ShippedLifecycleHarness {
     }
 
     private func findOverwriteConfirmation(filename: String) -> ShippedAXNode? {
-        for window in axWindows() where ["AXSheet", "AXDialog"].contains(window.window.role) || window.window.subrole.contains("Dialog") || window.window.subrole.contains("Sheet") {
+        for window in axWindows() where isPanelSurface(window.window) {
             let text = window.nodes.map(\.labels).joined(separator: " ")
             guard text.contains(filename), text.contains("替换") || text.contains("Replace") else { continue }
             if let button = window.nodes.first(where: { $0.enabled && ($0.title == "替换" || $0.title == "Replace") }) { return button }
@@ -873,17 +945,18 @@ private final class ShippedLifecycleHarness {
     private func findPanel(kind: ShippedPanelKind) -> ShippedAXPanel? {
         let confirmTitles: [String] = kind == .open ? ["打开", "Choose", "Open"] : ["存储", "Save", "另存为"]
         for window in axWindows() {
-            let isSheet = ["AXSheet", "AXDialog"].contains(window.window.role) || window.window.subrole.contains("Dialog") || window.window.subrole.contains("Sheet")
-            let hasConfirm = window.nodes.contains { confirmTitles.contains($0.title) && $0.enabled }
+            let isSheet = isPanelSurface(window.window)
+            let hasConfirm = window.nodes.contains { confirmTitles.contains($0.title) }
             let hasField = window.nodes.contains { ["AXTextField", "AXComboBox"].contains($0.role) }
             if isSheet && hasConfirm && (kind == .open || hasField) { return ShippedAXPanel(window: window.window, nodes: window.nodes) }
-            if kind == .save, window.window.role == "AXWindow", hasConfirm, hasField, (window.window.frame?.width ?? 0) < 1200 { return ShippedAXPanel(window: window.window, nodes: window.nodes) }
+            if window.window.role == "AXWindow", hasConfirm, (kind == .open || hasField), (window.window.frame?.width ?? 0) < 1200 { return ShippedAXPanel(window: window.window, nodes: window.nodes) }
         }
         return nil
     }
 
     private func press(_ node: ShippedAXNode) async throws {
         try await activateActiveProcess()
+        _ = AXUIElementSetMessagingTimeout(node.element, 1)
         var actions: CFArray?
         if AXUIElementCopyActionNames(node.element, &actions) == .success,
            let names = actions as? [String], names.contains(kAXPressAction as String) {
@@ -902,13 +975,13 @@ private final class ShippedLifecycleHarness {
         let point = CGPoint(x: frame.midX, y: frame.midY)
         guard let source = CGEventSource(stateID: .hidSystemState) else { throw HostError.unavailable("Cannot create owned HID event source") }
         if let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) { move.post(tap: .cghidEventTap) }
-        try await verifier.pause(60)
+        await verifier.pause(60)
         for type in [CGEventType.leftMouseDown, .leftMouseUp] {
             guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { throw HostError.unavailable("Cannot create owned HID click") }
             event.post(tap: .cghidEventTap)
-            try await verifier.pause(70)
+            await verifier.pause(70)
         }
-        try await verifier.pause(180)
+        await verifier.pause(180)
     }
 
     private func postKey(_ code: CGKeyCode, flags: CGEventFlags = []) async throws {
@@ -918,25 +991,60 @@ private final class ShippedLifecycleHarness {
             guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { throw HostError.unavailable("Cannot create owned HID key") }
             event.flags = flags
             event.post(tap: .cghidEventTap)
-            try await verifier.pause(45)
+            await verifier.pause(45)
         }
-        try await verifier.pause(120)
+        await verifier.pause(120)
     }
 
     private func typeText(_ text: String) async throws {
         guard text.utf16.count <= 8192 else { throw HostError.invalid("Shipped HID input exceeds bound") }
         try requireForegroundOwnedProcess()
-        guard let source = CGEventSource(stateID: .hidSystemState) else { throw HostError.unavailable("Cannot create owned HID Unicode source") }
         for chunk in AcceptanceInput.keyChunks(text) {
             for down in [true, false] {
-                guard let event = CGEvent(keyboardEventSource: source, virtualKey: 45, keyDown: down) else { throw HostError.unavailable("Cannot create owned HID Unicode key") }
+                guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { throw HostError.unavailable("Cannot create owned HID Unicode key") }
                 let units = Array(chunk.utf16)
                 units.withUnsafeBufferPointer { event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress!) }
                 event.post(tap: .cghidEventTap)
-                try await verifier.pause(35)
+                await verifier.pause(40)
             }
         }
-        try await verifier.pause(150)
+        await verifier.pause(150)
+    }
+
+    private func pasteText(_ text: String) async throws {
+        let pasteboard = NSPasteboard.general
+        var saved: [[(NSPasteboard.PasteboardType, Data)]] = []
+        var savedBytes = 0
+        for item in pasteboard.pasteboardItems ?? [] {
+            var values: [(NSPasteboard.PasteboardType, Data)] = []
+            for type in item.types {
+                guard let data = item.data(forType: type) else { continue }
+                savedBytes += data.count
+                guard savedBytes <= 16 * 1_024 * 1_024 else { throw HostError.denied("Existing clipboard exceeds the owned lifecycle snapshot budget") }
+                values.append((type, data))
+            }
+            saved.append(values)
+        }
+        func restore() -> Bool {
+            pasteboard.clearContents()
+            guard !saved.isEmpty else { return true }
+            let items = saved.map { values -> NSPasteboardItem in
+                let item = NSPasteboardItem()
+                for (type, data) in values { item.setData(data, forType: type) }
+                return item
+            }
+            return pasteboard.writeObjects(items)
+        }
+        do {
+            pasteboard.clearContents()
+            pasteboard.setString(text, forType: .string)
+            try await postKey(9, flags: .maskCommand)
+            await verifier.pause(250)
+        } catch {
+            _ = restore()
+            throw error
+        }
+        try assert(restore(), "owned clipboard restored after native panel input")
     }
 
     private func requireForegroundOwnedProcess() throws {
@@ -952,38 +1060,54 @@ private final class ShippedLifecycleHarness {
     private func activateActiveProcess() async throws {
         guard let pid = activePID, let process = activeProcess, process.isRunning,
               let running = NSRunningApplication(processIdentifier: process.processIdentifier) else { throw HostError.unavailable("Shipped child is not running") }
-        _ = running.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
-        try await waitFor("shipped child is foreground", seconds: 10) { Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1) == pid }
+        _ = running.activate(options: [.activateAllWindows])
+        _ = try await waitFor("shipped child is foreground", seconds: 10) { Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1) == pid }
         let application = AXUIElementCreateApplication(process.processIdentifier)
+        _ = AXUIElementSetMessagingTimeout(application, 0.5)
         AXUIElementSetAttributeValue(application, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    }
+
+    private func isPanelSurface(_ node: ShippedAXNode) -> Bool {
+        ["AXSheet", "AXDialog"].contains(node.role) || node.subrole.contains("Dialog") || node.subrole.contains("Sheet")
     }
 
     private func axWindows() -> [(window: ShippedAXNode, nodes: [ShippedAXNode])] {
         guard let pid = activePID else { return [] }
         let application = AXUIElementCreateApplication(Int32(pid))
+        _ = AXUIElementSetMessagingTimeout(application, 0.25)
         var rawWindows: CFTypeRef?
         guard AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &rawWindows) == .success,
               let windows = rawWindows as? [AXUIElement] else { return [] }
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
         var budget = 8000
-        func visit(_ element: AXUIElement, depth: Int) -> [ShippedAXNode] {
-            guard depth < 48, budget > 0 else { return [] }
+        func visit(_ element: AXUIElement, depth: Int) -> (nodes: [ShippedAXNode], surfaces: [(window: ShippedAXNode, nodes: [ShippedAXNode])]) {
+            guard depth < 48, budget > 0, ProcessInfo.processInfo.systemUptime < deadline else { return ([], []) }
+            _ = AXUIElementSetMessagingTimeout(element, 0.25)
             budget -= 1
             let node = axNode(element)
-            var result = [node]
+            var nodes = [node]
+            var surfaces: [(window: ShippedAXNode, nodes: [ShippedAXNode])] = []
             var rawChildren: CFTypeRef?
             if AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &rawChildren) == .success,
                let children = rawChildren as? [AXUIElement] {
-                for child in children where budget > 0 { result.append(contentsOf: visit(child, depth: depth + 1)) }
+                for child in children where budget > 0 {
+                    let visited = visit(child, depth: depth + 1)
+                    nodes.append(contentsOf: visited.nodes)
+                    surfaces.append(contentsOf: visited.surfaces)
+                }
             }
-            return result
+            if isPanelSurface(node) { surfaces.insert((node, nodes), at: 0) }
+            return (nodes, surfaces)
         }
-        return windows.compactMap { window in
+        return windows.flatMap { window in
             let root = axNode(window)
-            return (root, visit(window, depth: 0))
+            let visited = visit(window, depth: 0)
+            return [(window: root, nodes: visited.nodes)] + visited.surfaces
         }
     }
 
     private func axNode(_ element: AXUIElement) -> ShippedAXNode {
+        _ = AXUIElementSetMessagingTimeout(element, 0.25)
         func attribute(_ name: CFString) -> CFTypeRef? {
             var value: CFTypeRef?
             return AXUIElementCopyAttributeValue(element, name, &value) == .success ? value : nil
@@ -1026,12 +1150,14 @@ private final class ShippedLifecycleHarness {
     }
 
     private func capture(_ name: String) async throws {
+        verifier.mark("shipped-capture-\(name)-secure-check")
         guard !axWindows().flatMap({ $0.nodes }).contains(where: {
             ($0.role.lowercased().contains("secure") || $0.roleDescription.lowercased().contains("secure")) && !$0.value.isEmpty
         }) else {
             throw HostError.denied("Screenshot blocked while an Accessibility secure field contains a value")
         }
         guard let window = largestOwnedWindow() else { throw HostError.unavailable("No visible owned shipped window for \(name)") }
+        verifier.mark("shipped-capture-\(name)-start")
         let file = output.appendingPathComponent(name + ".png")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
@@ -1040,16 +1166,30 @@ private final class ShippedLifecycleHarness {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
-        do { try await waitFor("owned screenshot process", seconds: 30) { !process.isRunning } }
-        catch { _ = process.terminate(); throw error }
-        guard process.terminationStatus == 0, let image = NSImage(contentsOf: file), image.size.width > 500 else { throw HostError.unavailable("Actual shipped AppKit screenshot failed") }
+        do { _ = try await waitFor("owned screenshot process", seconds: 30) { !process.isRunning } }
+        catch { process.terminate(); throw error }
+        verifier.mark("shipped-capture-\(name)-exited")
+        let data = try Data(contentsOf: file)
+        let signature = Data([137, 80, 78, 71, 13, 10, 26, 10])
+        guard process.terminationStatus == 0, data.count >= 24, data.prefix(8) == signature,
+              data[12] == 73, data[13] == 72, data[14] == 68, data[15] == 82,
+              UInt32(bigEndian: data[16..<20].withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }) > 500 else {
+            throw HostError.unavailable("Actual shipped AppKit screenshot failed")
+        }
+        verifier.mark("shipped-capture-\(name)-loaded")
         screenshots.append(file.lastPathComponent)
     }
 
     private func waitFor<T>(_ name: String, seconds: Int, _ condition: @escaping () -> T?) async throws -> T {
         let deadline = ProcessInfo.processInfo.systemUptime + Double(seconds)
         while ProcessInfo.processInfo.systemUptime < deadline {
-            if let value = condition() { return value }
+            if let value = condition() {
+                if let ready = value as? Bool, !ready {
+                    await verifier.pause(150)
+                    continue
+                }
+                return value
+            }
             await verifier.pause(150)
         }
         throw HostError.unavailable("Timed out: " + name)

@@ -1,15 +1,95 @@
 // A fail-closed release gate: no network calls, no credentials, no release mutation.
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {createReadStream} from 'node:fs';
+import {lstat,open,readFile} from 'node:fs/promises';
+import {constants} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {resolve,join,sep} from 'node:path';
+import {resolve,join,sep,basename,dirname,isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {inflateSync} from 'node:zlib';
 const MODEL_BASE='https://maas.qianwenaiapi.com/compatible-mode/v1',MODEL_ORIGIN='https://maas.qianwenaiapi.com',MODEL='qwen3.8-flash',MODELS_PATH='/compatible-mode/v1/models',CHAT_PATH='/compatible-mode/v1/chat/completions';
 const formalChecks=['official catalog selected the explicitly requested model','formal real Keychain value can be read and updated','formal actual provider capability authentication','formal actual provider capability text','formal actual provider capability structuredOutput','formal actual provider capability image','formal authenticated text through actual Chat UI','formal search result explicitly adopted via UI','formal structured plan with actual image pixels produces real preview','formal generation returns to organizer, edits content and regenerates with real model','edited plan regenerates locally without another model request','four output formats complete real generation preview and UI export','formal configured task cancellation publishes no result','formal native HTML save and reopen retains synthetic content','formal provider error remains visible without losing draft','formal corrected model retries retained draft','owned temporary Keychain cleanup','owned worker exit confirmed'];
 const nativeGateNames=['workspace','editor','ime','import','save-picker','model-cancel','real-browser','public-media','acceptance-gaps','document-review','shipped-lifecycle'];
 const recoveryStates=new Set(['confirmed_absent','recovered_and_absent']);
+const sha256=/^[a-f0-9]{64}$/;
+const CRC_TABLE=Uint32Array.from({length:256},(_,index)=>{let value=index;for(let bit=0;bit<8;bit++)value=(value&1)?((value>>>1)^0xedb88320):(value>>>1);return value>>>0;});
+function crc32(bytes){let crc=0xffffffff;for(const byte of bytes)crc=CRC_TABLE[(crc^byte)&255]^(crc>>>8);return(crc^0xffffffff)>>>0;}
+function validatePNG(bytes,label){
+ assert(bytes.length>1024&&bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])),label+' is not a valid PNG');
+ let offset=8,chunks=0,header=null,idatClosed=false,ended=false,palette=false;const idat=[];let idatBytes=0;
+ while(offset<bytes.length){
+  assert(offset+12<=bytes.length,label+' has a truncated PNG chunk');
+  const size=bytes.readUInt32BE(offset),end=offset+12+size;assert(end<=bytes.length,label+' has a truncated PNG chunk');
+  const type=bytes.toString('ascii',offset+4,offset+8);assert(/^[A-Za-z]{4}$/.test(type),label+' has an invalid PNG chunk type');
+  assert(type[0]<'A'||type[0]>'Z'||['IHDR','PLTE','IDAT','IEND'].includes(type),label+' has an unknown critical PNG chunk');
+  assert(crc32(bytes.subarray(offset+4,offset+8+size))===bytes.readUInt32BE(offset+8+size),label+' has an invalid PNG chunk CRC');
+  const data=bytes.subarray(offset+8,offset+8+size);
+  if(chunks===0)assert(type==='IHDR'&&size===13,label+' has no valid leading IHDR');
+  if(type==='IHDR'){assert(!header&&size===13,label+' has duplicate or invalid IHDR');header={width:data.readUInt32BE(0),height:data.readUInt32BE(4),depth:data[8],color:data[9],compression:data[10],filter:data[11],interlace:data[12]};}
+  else assert(header,label+' has image data before IHDR');
+  if(type==='PLTE'){assert(!palette&&idat.length===0&&!ended&&size>0&&size<=768&&size%3===0&&header.color!==0&&header.color!==4,label+' has an invalid PNG palette');palette=true;}
+  if(type==='IDAT'){assert(!ended&&!idatClosed,label+' has non-consecutive PNG image data');assert(header.color!==3||palette,label+' has indexed PNG data without PLTE');idat.push(data);idatBytes+=size;}
+  else if(idat.length>0)idatClosed=true;
+  if(type==='IEND'){assert(size===0&&end===bytes.length,label+' has invalid PNG trailing data');ended=true;}
+  offset=end;chunks++;assert(chunks<=100000,label+' has excessive PNG chunks');
+ }
+ assert(header&&ended&&idatBytes>0,label+' is missing PNG image data or IEND');
+ const depths={0:[1,2,4,8,16],2:[8,16],3:[1,2,4,8],4:[8,16],6:[8,16]},channels={0:1,2:3,3:1,4:2,6:4};
+ assert(depths[header.color]?.includes(header.depth)&&header.compression===0&&header.filter===0&&[0,1].includes(header.interlace),label+' has invalid PNG image parameters');
+ const passes=header.interlace?[[0,0,8,8],[4,0,8,8],[0,4,4,8],[2,0,4,4],[0,2,2,4],[1,0,2,2],[0,1,1,2]]:[[0,0,1,1]];
+ const rows=[];let expected=0;
+ for(const [x,y,dx,dy] of passes){const width=header.width>x?Math.ceil((header.width-x)/dx):0,height=header.height>y?Math.ceil((header.height-y)/dy):0;if(!width||!height)continue;const stride=Math.ceil(width*channels[header.color]*header.depth/8);rows.push({height,stride});expected+=height*(stride+1);}
+ assert(expected>0&&expected<=536870912,label+' has unreasonable PNG image data');
+ let raw;try{raw=inflateSync(Buffer.concat(idat,idatBytes),{maxOutputLength:expected+1});}catch{throw new Error(label+' has invalid compressed PNG image data');}
+ assert(raw.length===expected,label+' has inconsistent PNG image data length');let cursor=0;
+ for(const row of rows)for(let line=0;line<row.height;line++){assert(raw[cursor]<=4,label+' has an invalid PNG scanline filter');cursor+=row.stride+1;}
+ assert(cursor===raw.length,label+' has inconsistent PNG scanlines');return header;
+}
 function plain(value,label){assert(typeof value==='string'&&value.length>0,label);return value;}
+async function evidencePath(root,relativePath,label){
+ assert(typeof relativePath==='string'&&relativePath.length>0&&!isAbsolute(relativePath)&&!relativePath.includes('\0'),label+' has an invalid path');
+ const parts=relativePath.split('/');assert(parts.every(part=>part&&part!=='.'&&part!=='..'),label+' escapes its evidence directory');
+ const target=resolve(root,...parts);assert(target.startsWith(root+sep),label+' escaped the downloaded artifact');
+ let current=root;
+ for(const part of parts){current=join(current,part);const stat=await lstat(current);assert(!stat.isSymbolicLink(),label+' contains a symbolic link');if(current!==target)assert(stat.isDirectory(),label+' has a non-directory parent');}
+ return target;
+}
+async function openEvidence(root,relativePath,label,maximum){
+ const path=await evidencePath(root,relativePath,label),target=await lstat(path);assert(target.isFile()&&!target.isSymbolicLink(),label+' is not a regular file');
+ const handle=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+ try{
+  const before=await handle.stat({bigint:true});assert(before.isFile()&&before.size>0n&&before.size<=BigInt(maximum),label+' is not a bounded regular file');
+  return {path,handle,before};
+ }catch(error){await handle.close();throw error;}
+}
+function unchanged(path,before,label){
+ return lstat(path,{bigint:true}).then(after=>{assert(after.isFile()&&['dev','ino','size','mtimeNs','ctimeNs'].every(field=>after[field]===before[field]),label+' changed during verification');});
+}
+async function readEvidence(root,relativePath,label,digests,maximum=134217728){
+ const {path,handle,before}=await openEvidence(root,relativePath,label,maximum),hash=createHash('sha256'),chunks=[];
+ try{for await(const chunk of handle.createReadStream({autoClose:false})){hash.update(chunk);chunks.push(chunk);}await unchanged(path,before,label);}
+ finally{await handle.close();}
+ const digest=hash.digest('hex');digests[relativePath]=digest;return Buffer.concat(chunks);
+}
+async function hashEvidence(root,relativePath,label,digests,maximum=2000000000){
+ const {path,handle,before}=await openEvidence(root,relativePath,label,maximum),hash=createHash('sha256');
+ try{for await(const chunk of handle.createReadStream({autoClose:false}))hash.update(chunk);await unchanged(path,before,label);}
+ finally{await handle.close();}
+ const digest=hash.digest('hex');digests[relativePath]=digest;return digest;
+}
+async function readJSONEvidence(root,relativePath,label,digests){return JSON.parse((await readEvidence(root,relativePath,label,digests)).toString('utf8'));}
+async function readTextEvidence(root,relativePath,label,digests){return (await readEvidence(root,relativePath,label,digests,1048576)).toString('utf8');}
+async function verifyScreenshots(root,base,names,label,digests,minimum=0){
+ assert(Array.isArray(names)&&names.length>=minimum,label+' screenshot list is incomplete');
+ const paths=new Set(),images=new Set();
+ for(const name of names){
+  assert(typeof name==='string'&&name===basename(name)&&name!=='.'&&name!=='..',label+' has an unsafe screenshot name');
+  const relativePath=base?join(base,name):name,bytes=await readEvidence(root,relativePath,label+' screenshot '+name,digests,67108864),digest=digests[relativePath];
+  const image=validatePNG(bytes,label+' screenshot '+name);
+  assert(image.width>=320&&image.height>=200&&image.width<=16384&&image.height<=16384,label+' screenshot dimensions are invalid');
+  assert(!paths.has(relativePath),label+' contains duplicate screenshot evidence');paths.add(relativePath);images.add(digest);
+ }
+ return images.size;
+}
 function passedChecks(result,label,required=[]){assert(result&&typeof result==='object',label);assert(Array.isArray(result.checks)&&result.checks.length>0&&result.checks.every(x=>x&&x.passed===true),label+' checks failed');const names=new Set(result.checks.map(x=>x.name));for(const name of required)assert(names.has(name),label+' is missing '+name);}
 function exactTarget(gate,label){assert(gate?.provider==='openai-compatible'&&gate.baseURL===MODEL_BASE&&gate.origin===MODEL_ORIGIN&&gate.model===MODEL,label+' must use the exact Qwen target');}
 function errorCategory(status){if(status>=200&&status<300)return null;return ({400:'invalid_request',401:'authentication',402:'insufficient_balance',403:'forbidden',404:'not_found',408:'timeout',429:'rate_limit'})[status]??(status>=500?'service_unavailable':status>=300&&status<400?'redirect_refused':'http_error');}
@@ -48,7 +128,7 @@ function formalModelEvidence(gate){
  assert(invalidIndex>=0&&posts.some(x=>x.index>invalidIndex&&x.status>=200&&x.status<300),'Invalid-model rejection and corrected retry are not both evidenced');
 }
 export function verifyReleaseEvidence(input){
- const {manifest:m,run:r,results:e,literalScan,keychainCleanup,keychainRecovery,keychainRecoveries,actualArchiveSHA256,coreTests,nativeGates,invalidKey,generationRace}=input;
+ const {manifest:m,run:r,results:e,literalScan,keychainCleanup,keychainRecovery,keychainRecoveries,actualArchiveSHA256,coreTests,nativeGates,invalidKey,generationRace,evidenceDigests}=input;
  assert(m&&/^v\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(m.tag),'Invalid immutable release version');
  assert(/^[a-f0-9]{40}$/.test(m.sourceCommit),'Release requires an exact source commit');
  assert(Number.isSafeInteger(m.acceptanceRunId)&&m.acceptanceRunId>0,'Invalid acceptance run');
@@ -86,18 +166,34 @@ export function verifyReleaseEvidence(input){
  assert(raceOutcomes.every(x=>x.phase==='transport_failure'||x.httpStatus>=200&&x.httpStatus<300),'Generation-race contains an unexpected provider failure');
  assert(generationRace.credentialCleanup==='deleted and absent'&&generationRace.workerStopped===true,'Generation-race cleanup unverified');
  assert(actualArchiveSHA256===m.archiveSHA256,'Download archive differs from approved acceptance bytes');
- return {tag:m.tag,sourceCommit:m.sourceCommit,acceptanceRunId:m.acceptanceRunId,archiveSHA256:m.archiveSHA256};
+ if(evidenceDigests){assert(evidenceDigests&&typeof evidenceDigests==='object'&&!Array.isArray(evidenceDigests),'Evidence digest inventory missing');const entries=Object.entries(evidenceDigests);assert(entries.length>=8&&entries.every(([path,digest])=>typeof path==='string'&&path.length>0&&sha256.test(digest)),'Evidence digest inventory is invalid');assert(new Set(entries.map(([,digest])=>digest)).size>=5,'Actual screenshot evidence is not distinct');}
+ const verified={tag:m.tag,sourceCommit:m.sourceCommit,acceptanceRunId:m.acceptanceRunId,archiveSHA256:m.archiveSHA256};
+ if(evidenceDigests)verified.evidenceSHA256=evidenceDigests;
+ return verified;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  try{
   assert(process.argv.length===5,'Usage: release-verify.mjs manifest.json run.json downloaded-artifact-directory');
-  const directory=resolve(process.argv[4]),evidence=join(directory,'artifacts/native-integration');
-  const json=async p=>JSON.parse(await readFile(p,'utf8'));
-  const hash=createHash('sha256');for await(const chunk of createReadStream(join(directory,'dist/Maviso-macos26-arm64.zip')))hash.update(chunk);
-  const summary=await json(join(directory,'artifacts/native-final-gates/gate-summary.json')),nativeResults={};
-  for(const gate of summary.gates){const path=resolve(directory,'artifacts/native-final-gates',gate.result);assert(path.startsWith(resolve(directory,'artifacts/native-final-gates')+sep),'Native gate result escaped its evidence directory');nativeResults[gate.name]=await json(path);}
-  const recovery=async rel=>readFile(join(directory,'artifacts/native-integration',rel,'keychain-recovery.txt'),'utf8');
-  const result=verifyReleaseEvidence({manifest:await json(process.argv[2]),run:await json(process.argv[3]),results:await json(join(evidence,'results.json')),literalScan:await readFile(join(evidence,'secret-literal-scan.txt'),'utf8'),keychainCleanup:await readFile(join(evidence,'keychain-cleanup.txt'),'utf8'),keychainRecovery:await recovery(''),keychainRecoveries:{'invalid-key':await recovery('integration-gates/invalid-key'),'generation-race':await recovery('integration-gates/generation-race')},actualArchiveSHA256:hash.digest('hex'),coreTests:await json(join(directory,'artifacts/core-tests/results.json')),nativeGates:{summary,results:nativeResults},invalidKey:await json(join(evidence,'integration-gates/invalid-key/invalid-credential-results.json')),generationRace:await json(join(evidence,'integration-gates/generation-race/generation-race-results.json'))});
+  const directory=resolve(process.argv[4]),artifactRoot=await lstat(directory);
+  assert(artifactRoot.isDirectory()&&!artifactRoot.isSymbolicLink(),'Downloaded artifact root is not a plain directory');
+  const digests={},json=async relativePath=>readJSONEvidence(directory,relativePath,'Release evidence '+relativePath,digests);
+  const text=async relativePath=>readTextEvidence(directory,relativePath,'Release evidence '+relativePath,digests);
+  const summary=await json('artifacts/native-final-gates/gate-summary.json'),nativeResults={};
+  for(const gate of summary.gates){
+   const relativePath=join('artifacts/native-final-gates',gate.result);
+   assert(!isAbsolute(gate.result)&&gate.result.split('/').every(part=>part&&part!=='.'&&part!=='..'),'Native gate result escaped its evidence directory');
+   const result=await json(relativePath);nativeResults[gate.name]=result;
+   await verifyScreenshots(directory,dirname(relativePath),result.screenshots??[],'Native gate '+gate.name,digests);
+  }
+  const recovery=async relativePath=>text(join('artifacts/native-integration',relativePath,'keychain-recovery.txt'));
+  const nativeEvidence='artifacts/native-integration',results=await json(join(nativeEvidence,'results.json'));
+  await verifyScreenshots(directory,nativeEvidence,results.screenshots,'Native acceptance',digests,5);
+  const invalidKey=await json(join(nativeEvidence,'integration-gates/invalid-key/invalid-credential-results.json'));
+  const generationRace=await json(join(nativeEvidence,'integration-gates/generation-race/generation-race-results.json'));
+  await verifyScreenshots(directory,join(nativeEvidence,'integration-gates/invalid-key'),invalidKey.screenshots??[],'Invalid-key acceptance',digests);
+  await verifyScreenshots(directory,join(nativeEvidence,'integration-gates/generation-race'),generationRace.screenshots??[],'Generation-race acceptance',digests);
+  const actualArchiveSHA256=await hashEvidence(directory,'dist/Maviso-macos26-arm64.zip','Accepted release archive',digests);
+  const result=verifyReleaseEvidence({manifest:JSON.parse(await readFile(process.argv[2],'utf8')),run:JSON.parse(await readFile(process.argv[3],'utf8')),results,literalScan:await text(join(nativeEvidence,'secret-literal-scan.txt')),keychainCleanup:await text(join(nativeEvidence,'keychain-cleanup.txt')),keychainRecovery:await recovery(''),keychainRecoveries:{'invalid-key':await recovery('integration-gates/invalid-key'),'generation-race':await recovery('integration-gates/generation-race')},actualArchiveSHA256,coreTests:await json('artifacts/core-tests/results.json'),nativeGates:{summary,results:nativeResults},invalidKey,generationRace,evidenceDigests:digests});
   console.log(JSON.stringify(result));
  }catch(error){console.error('Release verification failed:',error.message);process.exitCode=1;}
 }

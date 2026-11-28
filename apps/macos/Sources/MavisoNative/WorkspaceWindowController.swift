@@ -78,6 +78,11 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
     private let themePreferences:any ThemePreferenceStore
     public var onAcceptanceReady:(()->Void)?
     public var onUpdateHealthReady:(()->Void)?
+    // Internal acceptance seam; nil during ordinary application use.
+    var acceptanceRequestObserver:((BridgeRequest)->Void)?
+    var acceptanceResponseObserver:((BridgeRequest,Any?)->Void)?
+    var acceptanceResponseDelay:((BridgeRequest,Any?) async -> Void)?
+    var acceptanceEventObserver:((String,[String:Any])->Bool)?
     private var acceptanceReadyDelivered=false
     private var updateHealthDelivered=false
     private var inFlight=Set<String>()
@@ -194,7 +199,10 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         let script=NativeThemeBootstrap.transparencyAssignment(glassHeader.isReducedTransparency)
         workspace.evaluateJavaScript(script,completionHandler:nil)
     }
-    public func emit(_ type:String,payload:[String:Any]) { deliver(["type":type,"payload":payload],function:"emit") }
+    public func emit(_ type:String,payload:[String:Any]) {
+        if let acceptanceEventObserver, !acceptanceEventObserver(type, payload) { return }
+        deliver(["type":type,"payload":payload],function:"emit")
+    }
     private func deliver(_ object:[String:Any],function:String) {
         guard JSONSerialization.isValidJSONObject(object),let data=try? JSONSerialization.data(withJSONObject:object,options:[.fragmentsAllowed]),let json=String(data:data,encoding:.utf8) else{return}
         // JSON only, never interpolate webpage text as executable JavaScript.
@@ -206,9 +214,15 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
             let request=try BridgeRequest(body:message.body)
             guard inFlight.count<64,!inFlight.contains(request.id) else{throw HostError.invalid("Too many or duplicate native requests")}
             acceptedBridgeRequests += 1;inFlight.insert(request.id)
+            acceptanceRequestObserver?(request)
             Task{@MainActor [weak self] in
                 guard let self else{return};defer{self.inFlight.remove(request.id)}
-                do{let result=try await self.handle(request);self.deliver(["id":request.id,"result":result],function:"receive")}
+                do{
+                    let result=try await self.handle(request)
+                    self.acceptanceResponseObserver?(request, result)
+                    if let delay=self.acceptanceResponseDelay { await delay(request, result) }
+                    self.deliver(["id":request.id,"result":result],function:"receive")
+                }
                 catch{self.rejectedBridgeRequests += 1;self.deliver(["id":request.id,"error":["code":(error as? WorkerFailure)?.code ?? "HOST_REJECTED","message":error.localizedDescription]],function:"receive")}
             }
         } catch {

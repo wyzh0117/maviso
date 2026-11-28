@@ -27,6 +27,20 @@ extension IntegrationVerifier {
             "screenshots": []
         ]
         var raceScreenshots: [String] = []
+        var starts: [[String: Any]] = []
+        var startIndexesByRequestID: [String: Int] = [:]
+        var activeGenerateStarts = Set<String>()
+        var maximumActiveGenerateStarts = 0
+        var heldStartMarker = ""
+        var heldStartContinuation: CheckedContinuation<Void, Never>?
+        var heldSuccessMarker = ""
+        var heldSuccess: [String: Any]?
+
+        func generationMarker(_ input: [String: Any]) -> String {
+            if let plan = input["plan"] as? [String: Any], let title = plan["title"] as? String { return title }
+            if let brief = input["brief"] as? [String: Any], let takeaway = brief["takeaway"] as? String { return takeaway }
+            return input["id"] as? String ?? ""
+        }
 
         func checkpoint() throws {
             evidence["checks"] = checks.map { ["name": $0.name, "passed": $0.passed, "detail": $0.detail] as [String: Any] }
@@ -57,7 +71,7 @@ extension IntegrationVerifier {
             let key = "__g04Native" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
             let payload = try JSONSerialization.data(withJSONObject: ["method": method, "params": params])
             let payloadJSON = String(data: payload, encoding: .utf8)!
-            _ = try await evaluate(controller.workspace, "(()=>{const p=\(payloadJSON);window.__g04NativeCounts[p.method]=(window.__g04NativeCounts[p.method]??0)+1;window.__g04OriginalRequest(p.method,p.params).then(value=>window.\(key)={done:true,value},error=>window.\(key)={done:true,error:{code:error.code,message:error.message}})})();void 0")
+            _ = try await evaluate(controller.workspace, "(()=>{const p=\(payloadJSON);window.__g04NativeCounts[p.method]=(window.__g04NativeCounts[p.method]??0)+1;window.maviso.request(p.method,p.params).then(value=>window.\(key)={done:true,value},error=>window.\(key)={done:true,error:{code:error.code,message:error.message}})})();void 0")
             try await wait("G04 native \(method)", seconds: 30) {
                 (try? await self.evaluate(self.controller.workspace, "window.\(key)?.done===true")) as? Bool == true
             }
@@ -72,9 +86,8 @@ extension IntegrationVerifier {
         }
 
         func syncCounts() async throws {
-            let starts = try await json("JSON.stringify(window.__g04Starts??[])")["starts"] as? [[String: Any]] ?? []
-            let nativeCounts = try await json("JSON.stringify(window.__g04NativeCounts??{})")["counts"] as? [String: Int] ?? [:]
-            let state = try await json("JSON.stringify({maximumConcurrentGenerateStarts:window.__g04MaximumActive??0,observedModelHTTPDispatches:(window.__g04HTTP??[]).length,activeGenerateStarts:window.__g04ActiveGenerate?.size??0})")
+            let nativeCounts = try await json("JSON.stringify(window.__g04NativeCounts??{})") as? [String: Int] ?? [:]
+            let observedHTTP = try await evaluate(controller.workspace, "(window.__g04HTTP??[]).length") as? Int ?? 0
             let previousCounts = evidence["counts"] as? [String: Any] ?? [:]
             evidence["counts"] = [
                 "generateTaskDispatches": starts.count,
@@ -82,9 +95,9 @@ extension IntegrationVerifier {
                 "localPlanRegenerations": starts.filter { $0["localPlan"] as? Bool == true }.count,
                 "cancelRequests": nativeCounts["tasks.cancel"] ?? 0,
                 "injectedLateCompletions": previousCounts["injectedLateCompletions"] as? Int ?? 0,
-                "maximumConcurrentGenerateStarts": state["maximumConcurrentGenerateStarts"] as? Int ?? 0,
-                "observedModelHTTPDispatches": state["observedModelHTTPDispatches"] as? Int ?? 0,
-                "activeGenerateStarts": state["activeGenerateStarts"] as? Int ?? 0
+                "maximumConcurrentGenerateStarts": maximumActiveGenerateStarts,
+                "observedModelHTTPDispatches": observedHTTP,
+                "activeGenerateStarts": activeGenerateStarts.count
             ]
             evidence["realNetworkRequests"] = (evidence["counts"] as? [String: Any])?["observedModelHTTPDispatches"] as? Int ?? 0
             try checkpoint()
@@ -120,11 +133,9 @@ extension IntegrationVerifier {
         }
 
         func startRecord(_ marker: String) async throws -> [String: Any] {
-            let markerJSON = String(data: try JSONSerialization.data(withJSONObject: [marker]), encoding: .utf8)!
             try await wait("G04 generation dispatch \(marker)", seconds: 30) {
-                (try? await self.evaluate(self.controller.workspace, "(()=>{const r=window.__g04Starts?.find(x=>x.marker===\(markerJSON)[0]);return !!r?.jobId})()")) as? Bool == true
+                starts.contains { $0["marker"] as? String == marker && $0["jobId"] as? String != nil }
             }
-            let starts = try await json("JSON.stringify(window.__g04Starts)")["starts"] as? [[String: Any]] ?? []
             guard let record = starts.first(where: { $0["marker"] as? String == marker }), record["jobId"] as? String != nil else {
                 throw HostError.unavailable("G04 dispatch record has no task identifier")
             }
@@ -140,7 +151,8 @@ extension IntegrationVerifier {
         }
 
         func releaseStart() async throws {
-            _ = try await evaluate(controller.workspace, "window.__g04Control.releaseStart?.();void 0")
+            heldStartContinuation?.resume()
+            heldStartContinuation = nil
         }
 
         func currentPreview() async throws -> [String: Any] {
@@ -174,7 +186,7 @@ extension IntegrationVerifier {
 
         func setContent(_ marker: String) async throws {
             let markerJSON = String(data: try JSONSerialization.data(withJSONObject: [marker]), encoding: .utf8)!
-            _ = try await evaluate(controller.workspace, "(()=>{const e=document.querySelector('.doc-section.current .editable[aria-label=\"编辑内容\"]');if(!e)throw Error('Missing synthetic editor fixture');e.innerHTML='<p>'+\(markerJSON)[0]+'</p>';e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('focusout',{bubbles:true}))})();void 0")
+            _ = try await evaluate(controller.workspace, "(()=>{const e=document.querySelector('.doc-section.current .editable[aria-label=\"编辑内容\"]');if(!e)throw Error('Missing synthetic editor fixture');e.innerHTML='<p>'+\(markerJSON)+'</p>';e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('focusout',{bubbles:true}))})();void 0")
             try await wait("G04 content checkpoint \(marker)") {
                 guard let state = try? self.snapshot() else { return false }
                 return String(describing: state).contains(marker)
@@ -183,7 +195,7 @@ extension IntegrationVerifier {
 
         func setBrief(_ marker: String, targetPages: Int = 1) async throws {
             let markerJSON = String(data: try JSONSerialization.data(withJSONObject: [marker]), encoding: .utf8)!
-            _ = try await evaluate(controller.workspace, "(()=>{const root=document.querySelector('.brief-pane');if(!root)throw Error('Missing synthetic brief fixture');const field=label=>Array.from(root.querySelectorAll('label.field')).find(e=>e.querySelector('span')?.textContent===label)?.querySelector('input,textarea,select');const set=(e,value)=>{if(!e)throw Error('Missing brief field');const proto=e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value')?.set?.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))};set(field('输出格式'),'html');set(field('希望记住的一句话 · 必填'),\(markerJSON)[0]);set(field('目标页数'),'\(targetPages)')})();void 0")
+            _ = try await evaluate(controller.workspace, "(()=>{const root=document.querySelector('.brief-pane');if(!root)throw Error('Missing synthetic brief fixture');const field=label=>Array.from(root.querySelectorAll('label.field')).find(e=>e.querySelector('span')?.textContent===label)?.querySelector('input,textarea,select');const set=(e,value)=>{if(!e)throw Error('Missing brief field');const proto=e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:e instanceof HTMLSelectElement?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value')?.set?.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))};set(field('输出格式'),'html');set(field('希望记住的一句话 · 必填'),\(markerJSON));set(field('目标页数'),'\(targetPages)')})();void 0")
             try await wait("G04 brief checkpoint \(marker)") {
                 guard let state = try? self.snapshot(), let draft = state["generationDraft"] as? [String: Any] else { return false }
                 return draft["takeaway"] as? String == marker && draft["targetPages"] as? Int == targetPages
@@ -254,38 +266,56 @@ extension IntegrationVerifier {
             evidence["transport"] = ["kind": "real_qwen", "controlledBoundaries": ["start_response_delay", "late_dom_completion", "duplicate_native_submission", "success_delivery_delay"]]
             try checkpoint()
 
-            _ = try await evaluate(controller.workspace, """
-            (()=>{
-             window.__g04OriginalRequest=window.maviso.request.bind(window.maviso);
-             window.__g04OriginalEmit=window.maviso.emit.bind(window.maviso);
-             window.__g04Starts=[];window.__g04HTTP=[];window.__g04NativeCounts={};window.__g04SubmitAttempts=0;
-             window.__g04ActiveGenerate=new Set();window.__g04MaximumActive=0;
-             window.__g04Control={holdStartMarker:'',holdSuccessMarker:'',releaseStart:null,heldStart:null,heldSuccess:null};
-             window.maviso.request=async(method,params={})=>{
-              if(method!=='tasks.start'||params.kind!=='generate')return window.__g04OriginalRequest(method,params);
-              const input=params.input??{},marker=input.plan?.title??input.brief?.takeaway??input.id;
-              const record={marker,requestId:input.id,jobId:null,documentRef:params.documentRef??'',inputVersion:input.snapshot?.version??null,localPlan:!!input.plan,input:structuredClone(input),dispatchedAt:new Date().toISOString()};
-              window.__g04Starts.push(record);
-              const job=await window.__g04OriginalRequest(method,params);record.jobId=job.jobId;
-              if(window.__g04Control.holdStartMarker===marker){
-               window.__g04Control.holdStartMarker='';record.responseHeld=true;window.__g04Control.heldStart=record;
-               await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{record.responseHeld=false;record.holdError='timeout';reject(new Error('G04 held start timed out'))},15000);window.__g04Control.releaseStart=()=>{clearTimeout(timer);record.responseHeld=false;resolve()}});
-              }
-              return job;
-             };
-             window.maviso.emit=(type,payload)=>{
-              if(type==='job.updated'&&payload?.kind==='generate'){
-               if(['queued','running'].includes(payload.status)){window.__g04ActiveGenerate.add(payload.jobId);window.__g04MaximumActive=Math.max(window.__g04MaximumActive,window.__g04ActiveGenerate.size)}else window.__g04ActiveGenerate.delete(payload.jobId);
-               const record=window.__g04Starts.find(x=>x.jobId===payload.jobId||x.requestId===payload.result?.requestId);
-               if(payload.status==='succeeded'&&record&&window.__g04Control.holdSuccessMarker===record.marker){window.__g04Control.holdSuccessMarker='';window.__g04Control.heldSuccess=payload;return}
-              }
-              return window.__g04OriginalEmit(type,payload);
-             };
-             window.maviso.on('acceptance.http',x=>window.__g04HTTP.push(x));
-            })();void 0
-            """)
+            _ = try await evaluate(controller.workspace, "window.__g04HTTP=[];window.__g04NativeCounts={};window.__g04SubmitAttempts=0;window.maviso.on('acceptance.http',x=>window.__g04HTTP.push(x));void 0")
+            controller.acceptanceRequestObserver = { request in
+                guard request.method == "tasks.start", request.params["kind"] as? String == "generate" else { return }
+                let input = request.params["input"] as? [String: Any] ?? [:]
+                let snapshot = input["snapshot"] as? [String: Any]
+                starts.append([
+                    "marker": generationMarker(input), "requestId": input["id"] ?? NSNull(), "jobId": NSNull(),
+                    "documentRef": request.params["documentRef"] ?? "", "inputVersion": snapshot?["version"] ?? NSNull(),
+                    "localPlan": input["plan"] != nil, "input": input,
+                    "dispatchedAt": ISO8601DateFormatter().string(from: Date()), "responseHeld": false
+                ])
+                startIndexesByRequestID[request.id] = starts.count - 1
+            }
+            controller.acceptanceResponseObserver = { request, value in
+                guard let index = startIndexesByRequestID[request.id], let job = value as? [String: Any], let jobID = job["jobId"] as? String else { return }
+                starts[index]["jobId"] = jobID
+            }
+            controller.acceptanceResponseDelay = { request, _ in
+                guard let index = startIndexesByRequestID[request.id], starts[index]["marker"] as? String == heldStartMarker,
+                      starts[index]["jobId"] as? String != nil else { return }
+                heldStartMarker = ""
+                starts[index]["responseHeld"] = true
+                await withCheckedContinuation { heldStartContinuation = $0 }
+                starts[index]["responseHeld"] = false
+            }
+            controller.acceptanceEventObserver = { type, payload in
+                guard type == "job.updated", payload["kind"] as? String == "generate", let jobID = payload["jobId"] as? String else { return true }
+                if ["queued", "running"].contains(payload["status"] as? String ?? "") {
+                    activeGenerateStarts.insert(jobID)
+                    maximumActiveGenerateStarts = max(maximumActiveGenerateStarts, activeGenerateStarts.count)
+                } else {
+                    activeGenerateStarts.remove(jobID)
+                }
+                if payload["status"] as? String == "succeeded" {
+                    let requestID = (payload["result"] as? [String: Any])?["requestId"] as? String
+                    if let record = starts.first(where: { $0["jobId"] as? String == jobID || ($0["requestId"] as? String) == requestID }),
+                       record["marker"] as? String == heldSuccessMarker {
+                        heldSuccessMarker = ""
+                        heldSuccess = payload
+                        return false
+                    }
+                }
+                return true
+            }
 
             try await newDocumentForAcceptance("G04 native new document")
+            try await clickNativeOnlyElement("Array.from(document.querySelectorAll('.doc-section.current .insert-row button')).find(button=>button.textContent.trim()==='正文')")
+            try await wait("G04 synthetic paragraph fixture") {
+                (try? await self.evaluate(self.controller.workspace, "!!document.querySelector('.doc-section.current .editable[aria-label=\"编辑内容\"]')")) as? Bool == true
+            }
             let priorMarker = runID + "-PRIOR"
             try await setContent(priorMarker)
             try await setBrief(priorMarker)
@@ -303,7 +333,7 @@ extension IntegrationVerifier {
             try await setContent(cancelMarker)
             try await setBrief(cancelMarker)
             try await formalStage(true)
-            _ = try await evaluate(controller.workspace, "window.__g04Control.holdStartMarker='\(cancelMarker)';void 0")
+            heldStartMarker = cancelMarker
             // Hold the native start response while the real planner request remains in flight.
             try await submit(cancelMarker)
             let cancelStart = try await startRecord(cancelMarker)
@@ -328,8 +358,7 @@ extension IntegrationVerifier {
             late["updatedAt"] = ISO8601DateFormatter().string(from: Date())
             late.removeValue(forKey: "error")
             late["result"] = ["requestId": cancelStart["requestId"] ?? "", "inputVersion": cancelStart["inputVersion"] ?? 0, "plan": (priorTask["result"] as? [String: Any])?["plan"] ?? [:]]
-            let lateJSON = String(data: try JSONSerialization.data(withJSONObject: late), encoding: .utf8)!
-            _ = try await evaluate(controller.workspace, "window.__g04OriginalEmit('job.updated',\(lateJSON));void 0")
+            controller.emit("job.updated", payload: late)
             await pause(500)
             let cancelledAfterLate = try await nativeRecord("tasks.get", ["jobId": cancelJobID])
             let previewAfterLate = try await waitPreview(unchanged: priorPreview)
@@ -343,25 +372,26 @@ extension IntegrationVerifier {
             try await setContent(duplicateMarker)
             try await setBrief(duplicateMarker)
             try await formalStage(true)
-            let startsBeforeDuplicate = (try await json("JSON.stringify(window.__g04Starts)"))["starts"] as? [[String: Any]] ?? []
-            _ = try await evaluate(controller.workspace, "window.__g04Control.holdStartMarker='\(duplicateMarker)';window.__g04SubmitAttempts=0;void 0")
+            let startsBeforeDuplicate = starts.count
+            heldStartMarker = duplicateMarker
+            _ = try await evaluate(controller.workspace, "window.__g04SubmitAttempts=0;void 0")
             try await submit(duplicateMarker)
             let duplicateStart = try await startRecord(duplicateMarker)
             _ = try await evaluate(controller.workspace, "window.__g04SubmitAttempts=(window.__g04SubmitAttempts??0)+1;void 0")
             try await attemptNativeClick("document.querySelector('.brief-footer .button.primary')")
             await pause(500)
-            let startsDuringDuplicate = (try await json("JSON.stringify(window.__g04Starts)"))["starts"] as? [[String: Any]] ?? []
-            let duplicateDispatchDelta = startsDuringDuplicate.count - startsBeforeDuplicate.count
+            let startsDuringDuplicate = starts.count
+            let duplicateDispatchDelta = startsDuringDuplicate - startsBeforeDuplicate
             let attempts = try await evaluate(controller.workspace, "window.__g04SubmitAttempts") as? Int ?? 0
             try await releaseStart()
             let duplicateTask = try await waitJob(duplicateStart["jobId"] as! String, "succeeded")
             let duplicatePreview = try await waitPreview(duplicateStart["requestId"] as! String)
             let duplicateScenario = try await artifact("duplicate", duplicateStart, duplicateTask)
             await pause(500)
-            let startsAfterDuplicate = (try await json("JSON.stringify(window.__g04Starts)"))["starts"] as? [[String: Any]] ?? []
+            let startsAfterDuplicate = starts.count
             try await syncCounts()
             let maximumActive = (evidence["counts"] as? [String: Any])?["maximumConcurrentGenerateStarts"] as? Int ?? 0
-            try await check("G04 duplicate generate submission creates one task/request and no concurrent second start", attempts == 2 && duplicateDispatchDelta == 1 && startsAfterDuplicate.count == startsDuringDuplicate.count && maximumActive <= 1, "submission attempts=\(attempts), task dispatches=\(duplicateDispatchDelta), maximum active=\(maximumActive)")
+            try await check("G04 duplicate generate submission creates one task/request and no concurrent second start", attempts == 2 && duplicateDispatchDelta == 1 && startsAfterDuplicate == startsDuringDuplicate && maximumActive <= 1, "submission attempts=\(attempts), task dispatches=\(duplicateDispatchDelta), maximum active=\(maximumActive)")
             try await setScenario("duplicate", duplicateScenario.merging(["submissionAttempts": attempts, "taskDispatchDelta": duplicateDispatchDelta, "modelDispatchDelta": duplicateDispatchDelta, "maximumConcurrentStarts": maximumActive]) { _, new in new })
             try await captureRace("generation-race-04-duplicate-single-dispatch")
 
@@ -370,22 +400,21 @@ extension IntegrationVerifier {
             let newerMarker = runID + "-NEWER"
             try await setBrief(staleMarker)
             try await formalStage(true)
-            _ = try await evaluate(controller.workspace, "window.__g04Control.holdSuccessMarker='\(staleMarker)';void 0")
+            heldSuccessMarker = staleMarker
             try await submit(staleMarker)
             let staleStart = try await startRecord(staleMarker)
             let staleJobID = staleStart["jobId"] as! String
             let staleTask = try await waitJob(staleJobID, "succeeded")
             try await wait("G04 stale success is held at the DOM fault boundary") {
-                (try? await self.evaluate(self.controller.workspace, "!!window.__g04Control.heldSuccess")) as? Bool == true
+                heldSuccess != nil
             }
             try await formalStage(false)
             try await setContent(newerMarker)
             try await setBrief(newerMarker)
             guard let newerSnapshot = try snapshot(), let newerVersion = newerSnapshot["version"] as? Int else { throw HostError.unavailable("G04 newer document checkpoint missing") }
             try await formalStage(true)
-            let heldSuccess = try await json("JSON.stringify(window.__g04Control.heldSuccess)")["heldSuccess"] as? [String: Any] ?? [:]
-            let heldJSON = String(data: try JSONSerialization.data(withJSONObject: heldSuccess), encoding: .utf8)!
-            _ = try await evaluate(controller.workspace, "window.__g04OriginalEmit('job.updated',\(heldJSON));void 0")
+            guard let heldSuccess else { throw HostError.unavailable("G04 held success is missing") }
+            controller.emit("job.updated", payload: heldSuccess)
             try await wait("G04 stale completion reports the newer context") {
                 guard let message = try? await self.evaluate(self.controller.workspace, "document.querySelector('.notice')?.textContent??''") as? String else { return false }
                 return message.contains("任务已结束") && message.contains("请按当前内容重新生成")
@@ -411,20 +440,24 @@ extension IntegrationVerifier {
             let planMarker = runID + "-PLAN"
             try await clickNativeOnlyElement("Array.from(document.querySelectorAll('.preview-toolbar .segmented button')).find(e=>e.textContent==='编辑规划')")
             try await fillPublicField("本页标题", planMarker)
+            // The dispatch marker reads input.plan.title (成品标题); editing only the
+            // page title would leave the marker unmatched and time out startRecord.
+            try await fillPublicField("成品标题", planMarker)
             let selector = "Array.from(document.querySelectorAll('.preview-pane button')).find(e=>e.textContent==='按修改后的规划生成')"
             try await wait("G04 edited-plan generation control enabled") {
                 guard let enabled = try? await self.evaluate(self.controller.workspace, "(()=>{const e=\(selector);return !!e&&!e.disabled})()") as? Bool else { return false }
                 return enabled
             }
-            let startsBeforePlan = (try await json("JSON.stringify(window.__g04Starts)"))["starts"] as? [[String: Any]] ?? []
+            let startsBeforePlan = starts.count
+            let modelStartsBeforePlan = starts.filter { $0["localPlan"] as? Bool != true }.count
             try await submit(planMarker, expression: selector)
             let planStart = try await startRecord(planMarker)
             let planTask = try await waitJob(planStart["jobId"] as! String, "succeeded")
             let planPreview = try await waitPreview(planStart["requestId"] as! String)
             let planScenario = try await artifact("regenerated", planStart, planTask)
-            let startsAfterPlan = (try await json("JSON.stringify(window.__g04Starts)"))["starts"] as? [[String: Any]] ?? []
-            let planTaskDelta = startsAfterPlan.count - startsBeforePlan.count
-            let planModelDelta = startsAfterPlan.filter { $0["localPlan"] as? Bool != true }.count - startsBeforePlan.filter { $0["localPlan"] as? Bool != true }.count
+            let startsAfterPlan = starts.count
+            let planTaskDelta = startsAfterPlan - startsBeforePlan
+            let planModelDelta = starts.filter { $0["localPlan"] as? Bool != true }.count - modelStartsBeforePlan
             let planTitle = ((planTask["result"] as? [String: Any])?["plan"] as? [String: Any])?["title"] as? String ?? ""
             try await check("G04 edited-plan regeneration replaces the preview locally without another model dispatch", planTaskDelta == 1 && planModelDelta == 0 && planPreview["requestId"] as? String == planScenario["requestId"] as? String && planPreview["requestId"] as? String != freshScenario["requestId"] as? String, "task delta=\(planTaskDelta), model dispatch delta=\(planModelDelta)")
             try await setScenario("regenerated", planScenario.merging(["taskDispatchDelta": planTaskDelta, "modelDispatchDelta": planModelDelta, "planTitle": planTitle]) { _, new in new })

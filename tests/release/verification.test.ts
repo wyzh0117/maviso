@@ -1,5 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {dirname,join} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {deflateSync} from 'node:zlib';
 import {verifyReleaseEvidence} from '../../scripts/release-verify.mjs';
 const sha='a'.repeat(40),digest='b'.repeat(64);
 const formalCheckNames=['official catalog selected the explicitly requested model','formal real Keychain value can be read and updated','formal actual provider capability authentication','formal actual provider capability text','formal actual provider capability structuredOutput','formal actual provider capability image','formal authenticated text through actual Chat UI','formal search result explicitly adopted via UI','formal structured plan with actual image pixels produces real preview','formal generation returns to organizer, edits content and regenerates with real model','edited plan regenerates locally without another model request','four output formats complete real generation preview and UI export','formal configured task cancellation publishes no result','formal native HTML save and reopen retains synthetic content','formal provider error remains visible without losing draft','formal corrected model retries retained draft','owned temporary Keychain cleanup','owned worker exit confirmed'];
@@ -16,14 +22,35 @@ function nativeGateEvidence(){
  const results:Record<string,any>={};
  const gates=nativeGateNames.map(name=>{
   const status=name==='acceptance-gaps'?'partial_ui_passed':name==='document-review'?'document_review_preflight_passed':'passed';
-  const checks=[{name:name+' acceptance',passed:true}],screenshots=name==='acceptance-gaps'?['1','2','3','4','5']:[];
+  const checks=[{name:name+' acceptance',passed:true}],screenshots=name==='acceptance-gaps'?['1.png','2.png','3.png','4.png','5.png']:[];
   results[name]={status,checks,screenshots};
   return {name,status,checks:checks.length,screenshots:screenshots.length,result:'gates/'+name+'/results.json'};
  });
  return {summary:{status:'passed',sourceCommit:sha,gates},results};
 }
-function fixture(){return {manifest:{tag:'v0.1.0',sourceCommit:sha,acceptanceRunId:123,archiveSHA256:digest},run:{id:123,status:'completed',conclusion:'success',head_sha:sha,head_branch:'main',path:'.github/workflows/application.yml',event:'push',repository:{id:1435368889,full_name:'wyzh0117/maviso',private:true}},results:{status:'passed',checks:formalCheckNames.map(name=>({name,passed:true})),screenshots:['1','2','3','4','5'],ownedWorkerStopped:true,liveModelGate:{status:'passed',maximum:16,provider:'openai-compatible',baseURL:'https://maas.qianwenaiapi.com/compatible-mode/v1',origin:'https://maas.qianwenaiapi.com',model:'qwen3.8-flash',...formalTraffic(),credentialStore:'unique temporary real Keychain item',credentialCleanup:'deleted and absent',workerStopped:true,keychainCreated:true,keychainReadCount:2,keychainSuccessfulUpdates:1}},literalScan:'passed',keychainCleanup:'true',keychainRecovery:'recovered_and_absent',keychainRecoveries:{'invalid-key':'confirmed_absent','generation-race':'recovered_and_absent'},actualArchiveSHA256:digest,coreTests:{status:'passed',exitCode:0,sourceCommit:sha,command:'npm test',runtime:'packaged Node and media tools'},nativeGates:nativeGateEvidence(),invalidKey:{status:'passed',maximumModelRequests:1,provider:'openai-compatible',baseURL:'https://maas.qianwenaiapi.com/compatible-mode/v1',origin:'https://maas.qianwenaiapi.com',model:'qwen3.8-flash',http:[{count:1,maximum:1,method:'GET',path:'/compatible-mode/v1/models'}],httpOutcomes:[{count:1,maximum:1,method:'GET',path:'/compatible-mode/v1/models',phase:'response_headers',httpStatus:401,errorCategory:'authentication',elapsedMs:1}],credentialCleanup:'deleted and absent',workerStopped:true,checks:[{name:'O01 real Qwen invalid key returns 401 and stops without retry',passed:true}]},generationRace:{status:'passed',maximumModelRequests:6,provider:'openai-compatible',baseURL:'https://maas.qianwenaiapi.com/compatible-mode/v1',origin:'https://maas.qianwenaiapi.com',model:'qwen3.8-flash',realNetworkRequests:3,http:[1,2,3].map(count=>({count,maximum:6,method:'POST',path:'/compatible-mode/v1/chat/completions'})),httpOutcomes:[1,2,3].map(count=>({count,maximum:6,method:'POST',path:'/compatible-mode/v1/chat/completions',phase:'response_headers',httpStatus:200,errorCategory:null,elapsedMs:count})) as HTTPOutcome[],credentialCleanup:'deleted and absent',workerStopped:true,checks:['G04 real Qwen credential is confined to its owned Keychain item','G04 delayed generation cancels terminally without a result and retains the prior preview/task','G04 edited-plan regeneration replaces the preview locally without another model dispatch'].map(name=>({name,passed:true}))}};}
+function fixture(){return {manifest:{tag:'v0.1.0',sourceCommit:sha,acceptanceRunId:123,archiveSHA256:digest},run:{id:123,status:'completed',conclusion:'success',head_sha:sha,head_branch:'main',path:'.github/workflows/application.yml',event:'push',repository:{id:1435368889,full_name:'wyzh0117/maviso',private:true}},results:{status:'passed',checks:formalCheckNames.map(name=>({name,passed:true})),screenshots:['1.png','2.png','3.png','4.png','5.png'],ownedWorkerStopped:true,liveModelGate:{status:'passed',maximum:16,provider:'openai-compatible',baseURL:'https://maas.qianwenaiapi.com/compatible-mode/v1',origin:'https://maas.qianwenaiapi.com',model:'qwen3.8-flash',...formalTraffic(),credentialStore:'unique temporary real Keychain item',credentialCleanup:'deleted and absent',workerStopped:true,keychainCreated:true,keychainReadCount:2,keychainSuccessfulUpdates:1}},literalScan:'passed',keychainCleanup:'true',keychainRecovery:'recovered_and_absent',keychainRecoveries:{'invalid-key':'confirmed_absent','generation-race':'recovered_and_absent'},actualArchiveSHA256:digest,coreTests:{status:'passed',exitCode:0,sourceCommit:sha,command:'npm test',runtime:'packaged Node and media tools'},nativeGates:nativeGateEvidence(),invalidKey:{status:'passed',maximumModelRequests:1,provider:'openai-compatible',baseURL:'https://maas.qianwenaiapi.com/compatible-mode/v1',origin:'https://maas.qianwenaiapi.com',model:'qwen3.8-flash',http:[{count:1,maximum:1,method:'GET',path:'/compatible-mode/v1/models'}],httpOutcomes:[{count:1,maximum:1,method:'GET',path:'/compatible-mode/v1/models',phase:'response_headers',httpStatus:401,errorCategory:'authentication',elapsedMs:1}],credentialCleanup:'deleted and absent',workerStopped:true,checks:[{name:'O01 real Qwen invalid key returns 401 and stops without retry',passed:true}]},generationRace:{status:'passed',maximumModelRequests:6,provider:'openai-compatible',baseURL:'https://maas.qianwenaiapi.com/compatible-mode/v1',origin:'https://maas.qianwenaiapi.com',model:'qwen3.8-flash',realNetworkRequests:3,http:[1,2,3].map(count=>({count,maximum:6,method:'POST',path:'/compatible-mode/v1/chat/completions'})),httpOutcomes:[1,2,3].map(count=>({count,maximum:6,method:'POST',path:'/compatible-mode/v1/chat/completions',phase:'response_headers',httpStatus:200,errorCategory:null,elapsedMs:count})) as HTTPOutcome[],credentialCleanup:'deleted and absent',workerStopped:true,checks:['G04 real Qwen credential is confined to its owned Keychain item','G04 delayed generation cancels terminally without a result and retains the prior preview/task','G04 edited-plan regeneration replaces the preview locally without another model dispatch'].map(name=>({name,passed:true}))}};}
 type Evidence=ReturnType<typeof fixture>;
+function crc32(bytes:Buffer){let crc=0xffffffff;for(const byte of bytes){crc^=byte;for(let bit=0;bit<8;bit++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}return (crc^0xffffffff)>>>0;}
+function pngChunk(type:string,data:Buffer){const name=Buffer.from(type,'ascii'),length=Buffer.alloc(4),checksum=Buffer.alloc(4);length.writeUInt32BE(data.length);checksum.writeUInt32BE(crc32(Buffer.concat([name,data])));return Buffer.concat([length,name,data,checksum]);}
+function evidencePNG(seed:number,pixels=Buffer.alloc((640*3+1)*480)){const header=Buffer.alloc(13);header.writeUInt32BE(640,0);header.writeUInt32BE(480,4);header[8]=8;header[9]=2;const note=Buffer.from('screenshot-'+seed+' '+ 'x'.repeat(2048));return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),pngChunk('IHDR',header),pngChunk('tEXt',note),pngChunk('IDAT',deflateSync(pixels)),pngChunk('IEND',Buffer.alloc(0))]);}
+function indexedPNG(palette:Buffer|null,critical?:string){const header=Buffer.alloc(13);header.writeUInt32BE(640,0);header.writeUInt32BE(480,4);header[8]=8;header[9]=3;const chunks=[pngChunk('IHDR',header),pngChunk('tEXt',Buffer.from('indexed screenshot '+'x'.repeat(2048)))];if(palette)chunks.push(pngChunk('PLTE',palette));if(critical)chunks.push(pngChunk(critical,Buffer.alloc(0)));chunks.push(pngChunk('IDAT',deflateSync(Buffer.alloc((640+1)*480))),pngChunk('IEND',Buffer.alloc(0)));return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),...chunks]);}
+function writeEvidenceFile(root:string,relativePath:string,bytes:Buffer|string){const path=join(root,relativePath);mkdirSync(dirname(path),{recursive:true});writeFileSync(path,bytes);}
+function writeEvidenceJSON(root:string,relativePath:string,value:unknown){writeEvidenceFile(root,relativePath,JSON.stringify(value)+'\n');}
+function materializeReleaseArtifact(temp:string){
+ const evidence=fixture(),artifact=join(temp,'artifact'),manifestPath=join(temp,'publish.json'),runPath=join(temp,'run.json');
+ const archive=Buffer.from('synthetic accepted release archive\n'),archiveSHA256=createHash('sha256').update(archive).digest('hex');
+ evidence.manifest.archiveSHA256=archiveSHA256;
+ writeEvidenceFile(artifact,'dist/Maviso-macos26-arm64.zip',archive);writeEvidenceJSON(temp,'publish.json',evidence.manifest);writeEvidenceJSON(temp,'run.json',evidence.run);
+ writeEvidenceJSON(artifact,'artifacts/native-integration/results.json',evidence.results);
+ evidence.results.screenshots.forEach((name,index)=>writeEvidenceFile(artifact,join('artifacts/native-integration',name),evidencePNG(index)));
+ writeEvidenceFile(artifact,'artifacts/native-integration/secret-literal-scan.txt',evidence.literalScan+'\n');writeEvidenceFile(artifact,'artifacts/native-integration/keychain-cleanup.txt',evidence.keychainCleanup+'\n');writeEvidenceFile(artifact,'artifacts/native-integration/keychain-recovery.txt',evidence.keychainRecovery+'\n');
+ for(const [name,state] of Object.entries(evidence.keychainRecoveries))writeEvidenceFile(artifact,join('artifacts/native-integration/integration-gates',name,'keychain-recovery.txt'),state+'\n');
+ writeEvidenceJSON(artifact,'artifacts/native-integration/integration-gates/invalid-key/invalid-credential-results.json',evidence.invalidKey);writeEvidenceJSON(artifact,'artifacts/native-integration/integration-gates/generation-race/generation-race-results.json',evidence.generationRace);
+ writeEvidenceJSON(artifact,'artifacts/core-tests/results.json',evidence.coreTests);writeEvidenceJSON(artifact,'artifacts/native-final-gates/gate-summary.json',evidence.nativeGates.summary);
+ for(const gate of evidence.nativeGates.summary.gates){const result=evidence.nativeGates.results[gate.name],path=join('artifacts/native-final-gates',gate.result);writeEvidenceJSON(artifact,path,result);result.screenshots.forEach((name:string,index:number)=>writeEvidenceFile(artifact,join(dirname(path),name),evidencePNG(index+10)));}
+ return {artifact,manifestPath,runPath};
+}
+function verifyMaterializedRelease(paths:ReturnType<typeof materializeReleaseArtifact>){return spawnSync(process.execPath,['scripts/release-verify.mjs',paths.manifestPath,paths.runPath,paths.artifact],{encoding:'utf8',timeout:30000});}
 test('releases only exact tested private-repo commit and scanned live acceptance archive',()=>{
  assert.deepEqual(verifyReleaseEvidence(fixture()),{tag:'v0.1.0',sourceCommit:sha,acceptanceRunId:123,archiveSHA256:digest});
 });
@@ -192,4 +219,54 @@ test('trusted publication and acceptance push routes follow main and checked-in 
 
 test('explicit offline fixture cannot satisfy actual native/live release evidence',()=>{
  const f=fixture();f.results.status='offline_fixture_passed';f.results.liveModelGate.status='not_run';f.results.liveModelGate.maximum=0;f.results.liveModelGate.http=[];assert.throws(()=>verifyReleaseEvidence(f));
+});
+
+test('release verification rejects malformed PNG data and non-regular evidence without blocking',()=>{
+ const temp=mkdtempSync(join(tmpdir(),'maviso-release-png-'));try{
+  const paths=materializeReleaseArtifact(temp),screenshot=join(paths.artifact,'artifacts/native-integration/1.png'),valid=evidencePNG(0);
+  assert.equal(verifyMaterializedRelease(paths).status,0);
+  writeFileSync(screenshot,indexedPNG(Buffer.from([0,0,0])));const indexedResult=verifyMaterializedRelease(paths);assert.equal(indexedResult.status,0,indexedResult.stderr);writeFileSync(screenshot,valid);
+  const badCRC=Buffer.from(valid);badCRC[badCRC.length-1]^=1;
+  const badFilter=Buffer.alloc((640*3+1)*480);badFilter[0]=5;
+  const malformed:[string,Buffer][]=[
+   ['CRC',badCRC],
+   ['header',Buffer.concat([valid.subarray(0,33),Buffer.alloc(2048)])],
+   ['IEND',valid.subarray(0,valid.length-12)],
+   ['length',evidencePNG(0,Buffer.alloc(10))],
+   ['filter',evidencePNG(0,badFilter)],
+   ['palette',indexedPNG(null)],
+   ['palette-length',indexedPNG(Buffer.from([0,0]))],
+   ['critical',indexedPNG(Buffer.from([0,0,0]),'ABCD')]
+  ];
+  for(const [name,bytes] of malformed){writeFileSync(screenshot,bytes);const result=verifyMaterializedRelease(paths);assert.notEqual(result.status,0,name);assert.match(result.stderr,/PNG/,name);}
+  writeFileSync(screenshot,valid);rmSync(screenshot);const made=spawnSync('/usr/bin/mkfifo',[screenshot],{encoding:'utf8'});assert.equal(made.status,0,made.stderr);
+  const fifo=verifyMaterializedRelease(paths);assert.notEqual(fifo.status,0);assert.match(fifo.stderr,/not a regular file/i);rmSync(screenshot);writeFileSync(screenshot,valid);
+ }finally{rmSync(temp,{recursive:true,force:true});}
+});
+
+test('release verification reads plain bound screenshots and rejects missing or symlink-substituted evidence',()=>{
+ const temp=mkdtempSync(join(tmpdir(),'maviso-release-evidence-'));try{
+  const paths=materializeReleaseArtifact(temp);let result=verifyMaterializedRelease(paths);
+  assert.equal(result.status,0,result.stderr);const verified=JSON.parse(result.stdout);assert.ok(Object.keys(verified.evidenceSHA256).length>=8);
+  const screenshot=join(paths.artifact,'artifacts/native-integration/1.png');rmSync(screenshot);result=verifyMaterializedRelease(paths);assert.notEqual(result.status,0);assert.match(result.stderr,/ENOENT|no such file/i);
+  writeEvidenceFile(paths.artifact,'artifacts/native-integration/1.png',evidencePNG(0));const external=join(temp,'external.png'),externalBytes=evidencePNG(99);writeFileSync(external,externalBytes);rmSync(screenshot);symlinkSync(external,screenshot);
+  result=verifyMaterializedRelease(paths);assert.notEqual(result.status,0);assert.match(result.stderr,/symbolic link/i);assert.deepEqual(readFileSync(external),externalBytes);
+  rmSync(screenshot);writeEvidenceFile(paths.artifact,'artifacts/native-integration/1.png',evidencePNG(0));
+  const gateResult=join(paths.artifact,'artifacts/native-final-gates/gates/workspace/results.json'),externalResult=join(temp,'external-result.json'),resultBytes=readFileSync(gateResult);writeFileSync(externalResult,resultBytes);rmSync(gateResult);symlinkSync(externalResult,gateResult);
+  result=verifyMaterializedRelease(paths);assert.notEqual(result.status,0);assert.match(result.stderr,/symbolic link/i);assert.deepEqual(readFileSync(externalResult),resultBytes);
+ }finally{rmSync(temp,{recursive:true,force:true});}
+});
+
+test('release verification accepts byte-identical screenshots within one list but still rejects duplicate paths',()=>{
+ const temp=mkdtempSync(join(tmpdir(),'maviso-release-identical-'));try{
+  const paths=materializeReleaseArtifact(temp),integration='artifacts/native-integration';
+  writeEvidenceFile(paths.artifact,join(integration,'2.png'),readFileSync(join(paths.artifact,integration,'1.png')));
+  let result=verifyMaterializedRelease(paths);assert.equal(result.status,0,result.stderr);
+  const gaps='artifacts/native-final-gates/gates/acceptance-gaps';
+  writeEvidenceFile(paths.artifact,join(gaps,'2.png'),readFileSync(join(paths.artifact,gaps,'1.png')));
+  result=verifyMaterializedRelease(paths);assert.equal(result.status,0,result.stderr);
+  const results=JSON.parse(readFileSync(join(paths.artifact,integration,'results.json'),'utf8'));
+  results.screenshots=['1.png','1.png','3.png','4.png','5.png'];writeEvidenceJSON(paths.artifact,join(integration,'results.json'),results);
+  result=verifyMaterializedRelease(paths);assert.notEqual(result.status,0);assert.match(result.stderr,/duplicate screenshot evidence/);
+ }finally{rmSync(temp,{recursive:true,force:true});}
 });

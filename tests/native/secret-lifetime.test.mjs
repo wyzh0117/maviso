@@ -56,7 +56,7 @@ test('Keychain recovery fails closed when ownership metadata is missing, unsafe 
 test('native final gates remove document-review scratch on failure and signals',()=>{
  const temp=mkdtempSync(join(tmpdir(),'maviso-final-gate-cleanup-'));try{
   const binDir=join(temp,'bin'),resources=join(temp,'resources'),app=join(temp,'Maviso.app');mkdirSync(binDir);mkdirSync(resources);mkdirSync(app);
-  writeFileSync(join(binDir,'python3'),'#!/bin/sh\nif [ "$1" = -u ] && [ "$2" = -m ] && [ "$3" = http.server ];then exec /bin/sleep 60;fi\nexec /usr/bin/python3 "$@"\n');writeFileSync(join(binDir,'curl'),'#!/bin/sh\nexit 0\n');
+  writeFileSync(join(binDir,'python3'),'#!/bin/sh\nif [ "$1" = -u ] && [ "$2" = -m ] && [ "$3" = http.server ];then exec /bin/sleep 60;fi\nexec /usr/bin/python3 "$@"\n');writeFileSync(join(binDir,'curl'),'#!/bin/sh\nexit 0\n');chmodSync(join(binDir,'python3'),0o755);chmodSync(join(binDir,'curl'),0o755);
   const harness=join(temp,'fake-harness');writeFileSync(harness,`#!/bin/sh
 out=""
 previous=""
@@ -87,6 +87,42 @@ printf '%s\\n' '{"status":"passed","checks":[{"passed":true}]}' > "$out/results.
   const stale=spawnSync('bash',['scripts/native-final-gates.sh',harness,resources,staleOut,app],{encoding:'utf8',timeout:15000,env:{...process.env,HOME:join(temp,'home-stale'),PATH:binDir+':'+process.env.PATH,REVIEW_SCENARIO:'fail'}});
   assert.notEqual(stale.status,0);assert.equal(readFileSync(staleResult,'utf8'),'{"status":"passed","checks":[{"passed":true}]}\n');
  }finally{rmSync(temp,{recursive:true,force:true})}
+});
+test('native final gates reject pre-existing log and summary symlinks without touching their targets',()=>{
+ const temp=mkdtempSync(join(tmpdir(),'maviso-final-gate-links-'));try{
+  const binDir=join(temp,'bin'),resources=join(temp,'resources'),app=join(temp,'Maviso.app'),home=join(temp,'home');mkdirSync(binDir);mkdirSync(resources);mkdirSync(app);mkdirSync(join(home,'Downloads'),{recursive:true});
+  writeFileSync(join(binDir,'python3'),'#!/bin/sh\nif [ "$1" = -u ] && [ "$2" = -m ] && [ "$3" = http.server ];then exec /bin/sleep 60;fi\nexec /usr/bin/python3 "$@"\n');writeFileSync(join(binDir,'curl'),'#!/bin/sh\nexit 0\n');chmodSync(join(binDir,'python3'),0o755);chmodSync(join(binDir,'curl'),0o755);
+  const harness=join(temp,'harness');writeFileSync(harness,`#!/bin/sh
+out=""
+previous=""
+for argument in "$@";do
+ if [ "$previous" = --output ];then out="$argument";fi
+ previous="$argument"
+done
+[ -n "$out" ] || exit 90
+mkdir -p "$out"
+case " $* " in
+ *" --acceptance-gaps-preflight "*) printf '%s\\n' '{"status":"partial_ui_passed","checks":[{"passed":true}]}' > "$out/results.json";printf '%s\\n' '{}' > "$out/c08-cold-reopen-input.json";exit 0;;
+ *" --document-review-preflight "*) printf '%s\\n' '{"status":"document_review_preflight_passed","checks":[{"passed":true}]}' > "$out/results.json";exit 0;;
+ *" --shipped-lifecycle-preflight "*) printf '%s\\n' '{"status":"passed","checks":[{"passed":true}]}' > "$out/shipped-lifecycle-results.json";exit 0;;
+esac
+printf '%s\\n' '{"status":"passed","checks":[{"passed":true}]}' > "$out/results.json"
+`);chmodSync(harness,0o755);
+  const env={...process.env,HOME:home,PATH:binDir+':'+process.env.PATH},control=join(temp,'out-control');
+  const baseline=spawnSync('bash',['scripts/native-final-gates.sh',harness,resources,control,app],{encoding:'utf8',timeout:15000,env});
+  assert.equal(baseline.status,0,baseline.stderr);assert.equal(readFileSync(join(control,'gate-summary.json'),'utf8').includes('"status": "passed"'),true);
+  const external=join(temp,'external.txt');writeFileSync(external,'KEEP');
+  for(const kind of ['log','summary']){
+   const out=join(temp,'out-'+kind);mkdirSync(join(out,'logs'),{recursive:true});const link=kind==='log'?join(out,'logs/workspace.log'):join(out,'gate-summary.json');symlinkSync(external,link);
+   const result=spawnSync('bash',['scripts/native-final-gates.sh',harness,resources,out,app],{encoding:'utf8',timeout:15000,env});
+   assert.notEqual(result.status,0,kind);assert.match(result.stderr,kind==='log'?/Native gate log already exists: workspace/: /Native gate summary already exists\./);assert.equal(readFileSync(external,'utf8'),'KEEP');
+  }
+ }finally{rmSync(temp,{recursive:true,force:true});}
+});
+test('acceptance cleanup still scans credentials when preference restoration fails',()=>{
+ const source=readFileSync('scripts/native-integration-test.sh','utf8'),cleanup=source.slice(source.indexOf('cleanup(){'),source.indexOf('trap cleanup EXIT'));
+ assert.match(cleanup,/defaults write com\.apple\.universalaccess reduceTransparency -bool "\$ORIGINAL" 2>\/dev\/null \|\| true/);
+ assert.ok(cleanup.indexOf('session-credential-cleanup.txt')<cleanup.indexOf('secret-literal-scan.txt'));
 });
 test('acceptance literal scanner detects credentials inside OOXML ZIP members by signature',()=>{
  const temp=mkdtempSync(join(tmpdir(),'maviso-ooxml-scan-')),out=join(temp,'evidence'),root=join(temp,'root');mkdirSync(out);mkdirSync(root);try{

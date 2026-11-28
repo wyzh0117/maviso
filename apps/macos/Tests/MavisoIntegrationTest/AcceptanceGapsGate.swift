@@ -148,7 +148,7 @@ extension IntegrationVerifier {
           const value=label=>field(label)?.querySelector('input,textarea,select')?.value??'';
           const copy=root.querySelector('.request-copy')?.value??'';
           let brief={};try{brief=JSON.parse(copy).生成要求??{}}catch{}
-          return {ready:true,format:value('输出格式'),audience:value('听众／受众'),takeaway:value('希望记住的一句话 · 必填'),targetPages:Number(value('目标页数')),tone:value('语气'),mustKeep:value('必须保留'),exclude:value('不要出现'),visualDescription:value('视觉描述'),durationVisible:!!field('讲述时长（分钟）'),paperVisible:!!field('纸张规格'),aspectVisible:!!field('页面比例'),referenceDisabled:root.querySelector('.reference-picker select')?.disabled??true,referenceCount:root.querySelector('.reference-picker select')?.options.length??0,generateDisabled:root.querySelector('.brief-footer .button.primary')?.disabled??true,brief};
+          return {ready:true,format:value('输出格式'),audience:value('听众／受众'),takeaway:value('希望记住的一句话 · 必填'),targetPages:Number(value('目标页数')),tone:value('语气'),mustKeep:value('必须保留'),exclude:value('不要出现'),visualDescription:value('视觉描述'),durationVisible:!!field('讲述时长（分钟）'),paperVisible:!!field('纸张规格'),aspectVisible:!!field('页面比例'),referenceDisabled:root.querySelector('.reference-picker select')?.disabled??true,referenceOptionCount:root.querySelector('.reference-picker select')?.options.length??0,referenceSelectedCount:Array.from(root.querySelector('.reference-picker select')?.options??[]).filter(option=>option.selected).length,generateDisabled:root.querySelector('.brief-footer .button.primary')?.disabled??true,brief};
         })())
         """
         let raw = try await evaluate(controller.workspace, script) as? String ?? "{}"
@@ -1111,8 +1111,8 @@ extension IntegrationVerifier {
                         && brief["exclude"] as? String == state["exclude"] as? String && brief["visualDescription"] as? String == state["visualDescription"] as? String
                         && (brief["referenceImageIds"] as? [String] ?? []).count == 1
                     let applicable = state["durationVisible"] as? Bool == pptx && state["paperVisible"] as? Bool == paper && state["aspectVisible"] as? Bool == pptx
-                    try gapAssert(uiMatches && snapshotMatches && applicable && state["referenceDisabled"] as? Bool == false && state["generateDisabled"] as? Bool == false,
-                                  "G01 \(format.uppercased()) UI parameters and actual request snapshot match", "tone=academic, pages=6, actual reference=1, formatControls=\(pptx),\(paper),\(pptx)")
+                    try gapAssert(uiMatches && snapshotMatches && applicable && state["referenceDisabled"] as? Bool == false && state["referenceOptionCount"] as? Int == 3 && state["referenceSelectedCount"] as? Int == 1 && state["generateDisabled"] as? Bool == false,
+                                  "G01 \(format.uppercased()) UI parameters and actual request snapshot match", "tone=academic, pages=6, referenceOptions=3, selected=1, formatControls=\(pptx),\(paper),\(pptx)")
                     g01Matrix.append(["format": format, "state": state])
                 }
                 try await gapTypeInto(gapBriefField("希望记住的一句话 · 必填"), "")

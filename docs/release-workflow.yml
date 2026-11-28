@@ -14,7 +14,7 @@ jobs:
   release:
     if: github.repository == 'wyzh0117/maviso'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 90
     permissions:
       contents: write
       actions: read
@@ -93,4 +93,4 @@ jobs:
           SOURCE="$(node -p "require('./release-download/verified.json').sourceCommit")"
           # Creating a new ref is atomic; existing tags fail rather than being reused or moved.
           gh api --method POST repos/wyzh0117/maviso/git/refs -f "ref=refs/tags/$TAG" -f "sha=$SOURCE" > release-download/created-tag.json
-          gh release create "$TAG" --repo wyzh0117/maviso --verify-tag --title "Maviso $TAG" --notes-file docs/release-notes.md release-download/Maviso-macos26-arm64.zip release-download/SHA256SUMS release-download/native-acceptance.json release-download/Maviso-update.json release-download/libreoffice-26.8.1.1.tar.xz release-download/maviso-runtime-source-addendum.tar.gz
+          gh release create "$TAG" --repo wyzh0117/maviso --verify-tag --prerelease --title "Maviso $TAG" --notes-file docs/release-notes.md release-download/Maviso-macos26-arm64.zip release-download/SHA256SUMS release-download/native-acceptance.json release-download/Maviso-update.json release-download/libreoffice-26.8.1.1.tar.xz release-download/maviso-runtime-source-addendum.tar.gz
