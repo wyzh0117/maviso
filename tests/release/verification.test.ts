@@ -51,7 +51,7 @@ function materializeReleaseArtifact(temp:string){
  return {artifact,manifestPath,runPath};
 }
 function verifyMaterializedRelease(paths:ReturnType<typeof materializeReleaseArtifact>){return spawnSync(process.execPath,['scripts/release-verify.mjs',paths.manifestPath,paths.runPath,paths.artifact],{encoding:'utf8',timeout:30000});}
-test('shipped lifecycle forces activation during the bounded exact-PID foreground wait before HID',async()=>{
+test('shipped lifecycle binds LaunchServices activation to the owned PID before the bounded foreground wait and HID',async()=>{
  const {readFile}=await import('node:fs/promises');
  const source=await readFile(new URL('../../apps/macos/Tests/MavisoIntegrationTest/ShippedLifecycleGate.swift',import.meta.url),'utf8');
  const compact=source.replace(/\s+/g,'');
@@ -62,18 +62,32 @@ test('shipped lifecycle forces activation during the bounded exact-PID foregroun
  const guard=compact.slice(guardStart,activationStart),activation=compact.slice(activationStart,activationEnd);
  assert.match(guard,/guardletpid=activePID,activeProcess\?\.isRunning==true,/);
  assert.match(guard,/Int\(NSWorkspace\.shared\.frontmostApplication\?\.processIdentifier\?\?-1\)==pid,/,'HID requires the exact owned child PID');
+ assert.match(guard,/\(\$0\.role\.lowercased\(\)\.contains\("secure"\)\|\|\$0\.roleDescription\.lowercased\(\)\.contains\("secure"\)\)&&!\$0\.value\.isEmpty/,'HID retains the nonempty secure-field guard');
  assert.match(guard,/throwHostError\.denied\("HIDinputrequirestheexactforegroundshippedchildprocessandnosecurefield"\)/);
  assert.doesNotMatch(guard,/try[?!]|returnfalse|returntrue/,'foreground failures must throw');
- assert.match(activation,/tryawaitwaitFor\("shippedchildisforeground",seconds:10\)\{/,'activation must remain inside the existing bounded wait');
- assert.match(activation,/_=running\.activate\(options:\[(?=[^\]]*\.activateAllWindows)(?=[^\]]*\.activateIgnoringOtherApps)[^\]]+\]\)/,'activation must force all windows and ignore other apps');
- assert.match(activation,/==pid\}/,'the poll must succeed only for the exact owned child PID');
- assert.match(activation,/letapplication=AXUIElementCreateApplication\(process\.processIdentifier\)[\s\S]*AXUIElementSetAttributeValue\(application,kAXFrontmostAttributeasCFString,kCFBooleanTrue\)/,'AX frontmost remains after the strict foreground wait');
+ assert.match(activation,/guardletinput,letpid=activePID,letprocess=activeProcess,process\.isRunningelse\{throwHostError\.unavailable/,'activation retains the owned running child');
+ assert.match(activation,/letconfiguration=NSWorkspace\.OpenConfiguration\(\)/);
+ assert.match(activation,/configuration\.activates=true/,'LaunchServices must activate the existing app');
+ assert.match(activation,/configuration\.createsNewApplicationInstance=false/,'LaunchServices must not create another instance');
+ assert.doesNotMatch(activation,/configuration\.(arguments|environment)=|NSRunningApplication|\.activate\(options:/,'activation must not pass arguments, environment, or use NSRunningApplication.activate');
+ const openStart=activation.indexOf('tryawaitNSWorkspace.shared.openApplication(at:input.app,configuration:configuration)');
+ const binding=activation.indexOf('guardactivated.processIdentifier==pidelse{throwHostError.denied(',openStart);
+ assert(openStart>=0&&binding>openStart,'LaunchServices must open the already-launched input.app and bind its PID');
+ assert.ok(activation.slice(binding).includes('ownedPID=')&&activation.slice(binding).includes('activatedPID='),'a different LaunchServices PID must fail closed');
+ const waitStart=activation.indexOf('tryawaitwaitFor("shippedchildisforeground",seconds:10)');
+ const exactPID=activation.indexOf('==pid}',waitStart);
+ assert(waitStart>binding&&exactPID>waitStart,'the bounded wait must follow activation and require the exact owned PID');
+ assert.match(activation,/==pid\}\}catch\{/,'foreground timeout must add diagnostics without weakening the failed wait');
+ assert.ok(activation.includes('ownedPID=')&&activation.includes('frontmostPID=')&&activation.includes('frontmostBundleIdentifier='),'diagnostics include only owned/frontmost PIDs and bundle identifier');
+ const axStart=activation.indexOf('letapplication=AXUIElementCreateApplication(process.processIdentifier)');
+ assert(axStart>exactPID,'AX frontmost assignment must follow the exact-PID wait');
+ assert.match(activation.slice(axStart),/AXUIElementSetAttributeValue\(application,kAXFrontmostAttributeasCFString,kCFBooleanTrue\)/);
  for(const name of ['click','postKey','typeText']){
   const start=compact.indexOf(`privatefunc${name}(`),end=compact.indexOf('privatefunc',start+1);
   assert(start>=0&&end>start,name+' must exist');
   const input=compact.slice(start,end);
-  assert.match(input,/try(awaitactivateActiveProcess\(\)|requireForegroundOwnedProcess\(\))/,name+' must enforce foreground ownership before input');
-  const ownership=input.search(/try(awaitactivateActiveProcess\(\)|requireForegroundOwnedProcess\(\))/),posting=input.indexOf('.post(tap:.cghidEventTap)');
+  const ownership=name==='click'?input.indexOf('tryawaitactivateActiveProcess()'):input.indexOf('tryrequireForegroundOwnedProcess()');
+  const posting=input.indexOf('.post(tap:.cghidEventTap)');
   assert(ownership>=0&&posting>ownership,name+' must enforce foreground ownership before posting HID');
  }
 });

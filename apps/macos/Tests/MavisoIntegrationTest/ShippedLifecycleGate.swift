@@ -1058,11 +1058,21 @@ private final class ShippedLifecycleHarness {
     }
 
     private func activateActiveProcess() async throws {
-        guard let pid = activePID, let process = activeProcess, process.isRunning,
-              let running = NSRunningApplication(processIdentifier: process.processIdentifier) else { throw HostError.unavailable("Shipped child is not running") }
-        _ = try await waitFor("shipped child is foreground", seconds: 10) {
-            _ = running.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
-            return Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1) == pid
+        guard let input, let pid = activePID, let process = activeProcess, process.isRunning else { throw HostError.unavailable("Shipped child is not running") }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        configuration.createsNewApplicationInstance = false
+        let activated = try await NSWorkspace.shared.openApplication(at: input.app, configuration: configuration)
+        guard activated.processIdentifier == pid else {
+            throw HostError.denied("LaunchServices activation returned a different shipped instance: ownedPID=\(pid), activatedPID=\(activated.processIdentifier)")
+        }
+        do {
+            _ = try await waitFor("shipped child is foreground", seconds: 10) {
+                return Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1) == pid
+            }
+        } catch {
+            let frontmost = NSWorkspace.shared.frontmostApplication
+            throw HostError.unavailable(error.localizedDescription + "; ownedPID=\(pid), frontmostPID=\(frontmost?.processIdentifier ?? -1), frontmostBundleIdentifier=\(frontmost?.bundleIdentifier ?? "none")")
         }
         let application = AXUIElementCreateApplication(process.processIdentifier)
         _ = AXUIElementSetMessagingTimeout(application, 0.5)
