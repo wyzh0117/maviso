@@ -1,0 +1,543 @@
+MAVISO_EXECUTION_ENVELOPE {"schemaVersion":1,"runId":46194584159,"runAttempt":1,"headSha":"50084e7f16d3568c7533c71ab9468f84b7c48eb1","command":"swift test --package-path apps/macos --configuration release"}
+[0/1] Planning build
+Building for production...
+[0/13] Write sources
+[0/16] /Users/runner/work/maviso/maviso/apps/macos/.build/arm64-apple-macosx/release/MavisoNativePackageTests.derived/runner.swift
+[1/16] Write sources
+[6/19] Write swift-version-7974D3F7F03D5E95.txt
+[8/20] Compiling MavisoNative BoundedPDFCopy.swift
+[9/25] Compiling MavisoRenderPDF main.swift
+[9/25] Write Objects.LinkFileList
+[11/25] Compiling Maviso main.swift
+[11/25] Write Objects.LinkFileList
+[12/25] Linking MavisoRenderPDF
+[14/25] Compiling MavisoAcceptanceSupport AcceptanceEvidence.swift
+[14/27] Linking Maviso
+[16/27] Compiling MavisoUpdateHelper main.swift
+[16/27] Write Objects.LinkFileList
+[17/27] Linking MavisoUpdateHelper
+[19/27] Compiling MavisoSelfTest main.swift
+/Users/runner/work/maviso/maviso/apps/macos/Tests/MavisoSelfTest/main.swift:90:83: warning: 'activateIgnoringOtherApps' was deprecated in macOS 14.0: ignoringOtherApps is deprecated in macOS 14 and will have no effect. [#DeprecatedDeclaration]
+ 88 |             NSApp.activate(ignoringOtherApps:true)
+ 89 |             controller.window?.makeKeyAndOrderFront(nil)
+ 90 |             _=NSRunningApplication.current.activate(options:[.activateAllWindows,.activateIgnoringOtherApps])
+    |                                                                                   `- warning: 'activateIgnoringOtherApps' was deprecated in macOS 14.0: ignoringOtherApps is deprecated in macOS 14 and will have no effect. [#DeprecatedDeclaration]
+ 91 |             print("MAVISO_SELF_TEST_WINDOW_READY");fflush(stdout)
+ 92 |             controller.window?.setContentSize(NSSize(width:1440,height:900))
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+[19/27] Write Objects.LinkFileList
+[20/27] Linking MavisoSelfTest
+[22/27] Compiling MavisoNativeTests AcceptanceEvidenceTests.swift
+[23/28] Compiling MavisoNativePackageTests runner.swift
+[23/28] Write Objects.LinkFileList
+[24/28] Linking MavisoNativePackageTests
+[26/28] Compiling MavisoIntegrationTest AcceptanceGapsGate.swift
+/Users/runner/work/maviso/maviso/apps/macos/Tests/MavisoIntegrationTest/main.swift:279:30: warning: no calls to throwing functions occur within 'try' expression
+277 |             let block=((target?["blocks"] as? [[String:Any]]) ?? []).first{$0["kind"] as? String=="quote" && $0["sourceId"] as? String==sourceId}
+278 |             let capturedAt=source?["capturedAt"] as? String ?? ""
+279 |             let dateIsValid=(try? ISO8601DateFormatter().date(from:capturedAt)) != nil
+    |                              `- warning: no calls to throwing functions occur within 'try' expression
+280 |             record("real public webpage \(name) quote preserves title/date/URL/excerpt/target",source?["title"] as? String==pageTitle && source?["url"] as? String==addressValue && dateIsValid && block?["html"] as? String != nil)
+281 |             if let quoteBlockID=block?["id"] as? String{
+
+/Users/runner/work/maviso/maviso/apps/macos/Tests/MavisoIntegrationTest/main.swift:320:167: warning: 'activateIgnoringOtherApps' was deprecated in macOS 14.0: ignoringOtherApps is deprecated in macOS 14 and will have no effect. [#DeprecatedDeclaration]
+318 |             var service=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialStore:sessionCredentialStore,credentialStorageDescription:"本次测试进程内存（不写入钥匙串或磁盘凭据）",credentialSaveAction:"保存到测试内存",acceptancePolicy:acceptancePolicy)
+319 |             controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:service);controller.present();controller.window?.acceptsMouseMovedEvents=true
+320 |             NSApp.activate(ignoringOtherApps:true);controller.window?.makeKeyAndOrderFront(nil);_=NSRunningApplication.current.activate(options:[.activateAllWindows,.activateIgnoringOtherApps]);await pause(300)
+    |                                                                                                                                                                       `- warning: 'activateIgnoringOtherApps' was deprecated in macOS 14.0: ignoringOtherApps is deprecated in macOS 14 and will have no effect. [#DeprecatedDeclaration]
+321 |             try await wait("full React workspace"){(try? await self.evaluate(self.controller.workspace,"document.body.innerText.includes('发现资料')")) as? Bool==true}
+322 |             if modelCancelPreflight{try await runModelCancelPreflight()}
+
+/Users/runner/work/maviso/maviso/apps/macos/Tests/MavisoIntegrationTest/main.swift:387:173: warning: no calls to throwing functions occur within 'try' expression
+385 |             let sourceId=source?["id"] as? String ?? ""
+386 |             let quoteBlock=((sections[1]["blocks"] as? [[String:Any]]) ?? []).first{$0["kind"] as? String=="quote" && $0["sourceId"] as? String==sourceId}
+387 |             record("quote provenance and current section are preserved",source?["url"] as? String==sourceURL && source?["title"] as? String==firstBrowser.webView.title && (try? ISO8601DateFormatter().date(from:source?["capturedAt"] as? String ?? "")) != nil && quoteBlock != nil && !(sections[0]["blocks"] as? [[String:Any]] ?? []).contains{$0["kind"] as? String=="quote"})
+    |                                                                                                                                                                             `- warning: no calls to throwing functions occur within 'try' expression
+388 |             try await capture("full-workspace-light")
+389 |             let themeControl=controller.glassHeader.themeControl
+
+/Users/runner/work/maviso/maviso/apps/macos/Tests/MavisoIntegrationTest/EditorGate.swift:13:157: warning: 'activateIgnoringOtherApps' was deprecated in macOS 14.0: ignoringOtherApps is deprecated in macOS 14 and will have no effect. [#DeprecatedDeclaration]
+ 11 |  }
+ 12 |  func editorHIDDrag(_ from:NSPoint,_ to:NSPoint)async throws{
+ 13 |   NSApp.activate(ignoringOtherApps:true);controller.window?.makeKeyAndOrderFront(nil);_=NSRunningApplication.current.activate(options:[.activateAllWindows,.activateIgnoringOtherApps]);await pause(150)
+    |                                                                                                                                                             `- warning: 'activateIgnoringOtherApps' was deprecated in macOS 14.0: ignoringOtherApps is deprecated in macOS 14 and will have no effect. [#DeprecatedDeclaration]
+ 14 |   guard let source=CGEventSource(stateID:.hidSystemState),let start=editorHIDPoint(from),let end=editorHIDPoint(to)else{throw HostError.unavailable("Missing native selection HID geometry")}
+ 15 |   if let move=CGEvent(mouseEventSource:source,mouseType:.mouseMoved,mouseCursorPosition:start,mouseButton:.left){move.post(tap:.cghidEventTap)}
+
+/Users/runner/work/maviso/maviso/apps/macos/Tests/MavisoIntegrationTest/EditorGate.swift:108:31: warning: expression implicitly coerced from 'Any?' to 'Any'
+106 |    return event
+107 |   }
+108 |   defer{NSEvent.removeMonitor(monitor)}
+    |                               |- warning: expression implicitly coerced from 'Any?' to 'Any'
+    |                               |- note: provide a default value to avoid this warning
+    |                               |- note: force-unwrap the value to avoid this warning
+    |                               `- note: explicitly cast to 'Any' with 'as Any' to silence this warning
+109 |   mark("native select trusted pointer")
+110 |   do{
+
+/Users/runner/work/maviso/maviso/apps/macos/Tests/MavisoIntegrationTest/FormalKeychainScope.swift:125:14: warning: value 'account' was defined but never used; consider replacing with boolean test [#no-usage]
+123 |    let id=UUID().uuidString.lowercased(),origin="https://api.deepseek.com",fake="MAVISO_INVALID_OFFLINE_ONLY_"+UUID().uuidString
+124 |    try await active.vault.set(fake,connectionID:id,origin:origin)
+125 |    guard let account=active.account else{throw HostError.invalid("Missing scoped Keychain account")}
+    |              `- warning: value 'account' was defined but never used; consider replacing with boolean test [#no-usage]
+126 |    let file=directory.appendingPathComponent("keychain-owner.json")
+127 |    var claim=try JSONSerialization.jsonObject(with:Data(contentsOf:file)) as! [String:String]
+
+/Users/runner/work/maviso/maviso/apps/macos/Tests/MavisoIntegrationTest/FormalLiveGate.swift:80:158: warning: 'activateIgnoringOtherApps' was deprecated in macOS 14.0: ignoringOtherApps is deprecated in macOS 14 and will have no effect. [#DeprecatedDeclaration]
+ 78 |    let host=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialStore:owned.vault,credentialStorageDescription:"系统钥匙串（无效密钥专用临时条目）",credentialSaveAction:"保存到测试钥匙串",acceptancePolicy:["maximumModelRequests":1,"allowedModelOrigin":modelTarget.origin,"allowedModelPathPrefix":modelTarget.pathPrefix,"scope":"invalid-key-v1"],workerEnvironment:["HOME":workerHome.path,"CFFIXED_USER_HOME":workerHome.path,"TMPDIR":workerTemp.path]);service=host
+ 79 |    controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:host,themePreferences:FormalTheme());controller.present()
+ 80 |    NSApp.activate(ignoringOtherApps:true);controller.window?.makeKeyAndOrderFront(nil);_=NSRunningApplication.current.activate(options:[.activateAllWindows,.activateIgnoringOtherApps])
+    |                                                                                                                                                              `- warning: 'activateIgnoringOtherApps' was deprecated in macOS 14.0: ignoringOtherApps is deprecated in macOS 14 and will have no effect. [#DeprecatedDeclaration]
+ 81 |    try await wait("invalid-key actual React workspace"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('.workspace-grid')")) as? Bool==true}
+ 82 |    _=try await evaluate(controller.workspace,"window.__nativeSmokeJobs={};window.__nativeSmokeHTTP=[];window.__nativeSmokeHTTPOutcomes=[];window.maviso.on('job.updated',x=>window.__nativeSmokeJobs[x.jobId]=x);window.maviso.on('acceptance.http',x=>window.__nativeSmokeHTTP.push(x));window.maviso.on('acceptance.httpOutcome',x=>window.__nativeSmokeHTTPOutcomes.push(x));void 0")
+
+/Users/runner/work/maviso/maviso/apps/macos/Tests/MavisoIntegrationTest/GenerationRaceGate.swift:258:87: warning: 'activateIgnoringOtherApps' was deprecated in macOS 14.0: ignoringOtherApps is deprecated in macOS 14 and will have no effect. [#DeprecatedDeclaration]
+256 |             NSApp.activate(ignoringOtherApps: true)
+257 |             controller.window?.makeKeyAndOrderFront(nil)
+258 |             _ = NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+    |                                                                                       `- warning: 'activateIgnoringOtherApps' was deprecated in macOS 14.0: ignoringOtherApps is deprecated in macOS 14 and will have no effect. [#DeprecatedDeclaration]
+259 |             try await wait("G04 actual Qwen workspace") {
+260 |                 (try? await self.evaluate(self.controller.workspace, "!!document.querySelector('.workspace-grid')")) as? Bool == true
+
+/Users/runner/work/maviso/maviso/apps/macos/Tests/MavisoIntegrationTest/GenerationRaceGate.swift:326:78: warning: treating a forced downcast to 'String' as optional will never produce 'nil'
+324 |             let priorStart = try await startRecord(priorMarker)
+325 |             let priorTask = try await waitJob(priorStart["jobId"] as! String, "succeeded")
+326 |             let priorPreview = try await waitPreview(priorStart["requestId"] as! String)
+    |                                                      |                       | `- note: use 'as?' to perform a conditional downcast to 'String'
+    |                                                      |                       `- warning: treating a forced downcast to 'String' as optional will never produce 'nil'
+    |                                                      `- note: add parentheses around the cast to silence this warning
+327 |             let priorScenario = try await artifact("prior", priorStart, priorTask)
+328 |             try await check("G04 prior generation publishes an actual rendered preview", priorTask["result"] as? [String: Any] != nil && priorPreview["imageReady"] as? Bool == true, "request=\(priorStart["requestId"] as? String ?? "") task=\(priorStart["jobId"] as? String ?? "")")
+
+/Users/runner/work/maviso/maviso/apps/macos/Tests/MavisoIntegrationTest/GenerationRaceGate.swift:388:86: warning: treating a forced downcast to 'String' as optional will never produce 'nil'
+386 |             try await releaseStart()
+387 |             let duplicateTask = try await waitJob(duplicateStart["jobId"] as! String, "succeeded")
+388 |             let duplicatePreview = try await waitPreview(duplicateStart["requestId"] as! String)
+    |                                                          |                           | `- note: use 'as?' to perform a conditional downcast to 'String'
+    |                                                          |                           `- warning: treating a forced downcast to 'String' as optional will never produce 'nil'
+    |                                                          `- note: add parentheses around the cast to silence this warning
+389 |             let duplicateScenario = try await artifact("duplicate", duplicateStart, duplicateTask)
+390 |             await pause(500)
+
+/Users/runner/work/maviso/maviso/apps/macos/Tests/MavisoIntegrationTest/GenerationRaceGate.swift:435:78: warning: treating a forced downcast to 'String' as optional will never produce 'nil'
+433 |             let freshStart = try await startRecord(newerMarker)
+434 |             let freshTask = try await waitJob(freshStart["jobId"] as! String, "succeeded")
+435 |             let freshPreview = try await waitPreview(freshStart["requestId"] as! String)
+    |                                                      |                       | `- note: use 'as?' to perform a conditional downcast to 'String'
+    |                                                      |                       `- warning: treating a forced downcast to 'String' as optional will never produce 'nil'
+    |                                                      `- note: add parentheses around the cast to silence this warning
+436 |             let freshScenario = try await artifact("fresh", freshStart, freshTask)
+437 |             try await check("G04 fresh generation publishes only the current organizer snapshot", freshPreview["requestId"] as? String == freshScenario["requestId"] as? String && freshPreview["requestId"] as? String != duplicateScenario["requestId"] as? String && freshPreview["stale"] as? Bool == false, "request=\(freshScenario["requestId"] as? String ?? "")")
+
+/Users/runner/work/maviso/maviso/apps/macos/Tests/MavisoIntegrationTest/GenerationRaceGate.swift:456:76: warning: treating a forced downcast to 'String' as optional will never produce 'nil'
+454 |             let planStart = try await startRecord(planMarker)
+455 |             let planTask = try await waitJob(planStart["jobId"] as! String, "succeeded")
+456 |             let planPreview = try await waitPreview(planStart["requestId"] as! String)
+    |                                                     |                      | `- note: use 'as?' to perform a conditional downcast to 'String'
+    |                                                     |                      `- warning: treating a forced downcast to 'String' as optional will never produce 'nil'
+    |                                                     `- note: add parentheses around the cast to silence this warning
+457 |             let planScenario = try await artifact("regenerated", planStart, planTask)
+458 |             let startsAfterPlan = starts.count
+
+/Users/runner/work/maviso/maviso/apps/macos/Tests/MavisoIntegrationTest/ShippedLifecycleGate.swift:1064:66: warning: 'activateIgnoringOtherApps' was deprecated in macOS 14.0: ignoringOtherApps is deprecated in macOS 14 and will have no effect. [#DeprecatedDeclaration]
+1062 |               let running = NSRunningApplication(processIdentifier: process.processIdentifier) else { throw HostError.unavailable("Shipped child is not running") }
+1063 |         _ = try await waitFor("shipped child is foreground", seconds: 10) {
+1064 |             _ = running.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+     |                                                                  `- warning: 'activateIgnoringOtherApps' was deprecated in macOS 14.0: ignoringOtherApps is deprecated in macOS 14 and will have no effect. [#DeprecatedDeclaration]
+1065 |             return Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1) == pid
+1066 |         }
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+[26/28] Write Objects.LinkFileList
+[27/28] Linking MavisoIntegrationTest
+Build complete! (68.69s)
+Test Suite 'All tests' started at 2026-11-28 22:08:06.076.
+Test Suite 'MavisoNativePackageTests.xctest' started at 2026-11-28 22:08:06.080.
+Test Suite 'AcceptanceEvidenceTests' started at 2026-11-28 22:08:06.080.
+Test Case '-[MavisoNativeTests.AcceptanceEvidenceTests testHTTPBudgetEvidenceRejectsResetCountersGapsAndMissingLedger]' started.
+Test Case '-[MavisoNativeTests.AcceptanceEvidenceTests testHTTPBudgetEvidenceRejectsResetCountersGapsAndMissingLedger]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.AcceptanceEvidenceTests testOfficePreviewFailureDiagnosticKeepsOnlyTheValidatedSafeEnvelope]' started.
+Test Case '-[MavisoNativeTests.AcceptanceEvidenceTests testOfficePreviewFailureDiagnosticKeepsOnlyTheValidatedSafeEnvelope]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.AcceptanceEvidenceTests testProviderRejectionRequiresNewActualHTTPAndMatching400Or404]' started.
+Test Case '-[MavisoNativeTests.AcceptanceEvidenceTests testProviderRejectionRequiresNewActualHTTPAndMatching400Or404]' passed (0.000 seconds).
+Test Suite 'AcceptanceEvidenceTests' passed at 2026-11-28 22:08:06.084.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.003 (0.004) seconds
+Test Suite 'AcceptanceInputTests' started at 2026-11-28 22:08:06.084.
+Test Case '-[MavisoNativeTests.AcceptanceInputTests testDockFullDisplayContainerDoesNotBlockHIDInput]' started.
+Test Case '-[MavisoNativeTests.AcceptanceInputTests testDockFullDisplayContainerDoesNotBlockHIDInput]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.AcceptanceInputTests testHIDWindowInputRequiresForegroundKeyUnobstructedWindow]' started.
+Test Case '-[MavisoNativeTests.AcceptanceInputTests testHIDWindowInputRequiresForegroundKeyUnobstructedWindow]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.AcceptanceInputTests testLongUnicodeKeyboardTextRoundTripsWithoutSplittingSurrogatePairs]' started.
+Test Case '-[MavisoNativeTests.AcceptanceInputTests testLongUnicodeKeyboardTextRoundTripsWithoutSplittingSurrogatePairs]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.AcceptanceInputTests testOrdinaryAppWindowBlocksUnlessItIsExpectedWindow]' started.
+Test Case '-[MavisoNativeTests.AcceptanceInputTests testOrdinaryAppWindowBlocksUnlessItIsExpectedWindow]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.AcceptanceInputTests testScreenWindowHitSelectionAcceptsExpectedWithoutTreatingItAsABlocker]' started.
+Test Case '-[MavisoNativeTests.AcceptanceInputTests testScreenWindowHitSelectionAcceptsExpectedWithoutTreatingItAsABlocker]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.AcceptanceInputTests testTransparentAndCursorWindowsDoNotBlockHIDInput]' started.
+Test Case '-[MavisoNativeTests.AcceptanceInputTests testTransparentAndCursorWindowsDoNotBlockHIDInput]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.AcceptanceInputTests testVisibleNotificationContainingHIDPointBlocksInput]' started.
+Test Case '-[MavisoNativeTests.AcceptanceInputTests testVisibleNotificationContainingHIDPointBlocksInput]' passed (0.000 seconds).
+Test Suite 'AcceptanceInputTests' passed at 2026-11-28 22:08:06.086.
+	 Executed 7 tests, with 0 failures (0 unexpected) in 0.001 (0.002) seconds
+Test Suite 'AcceptancePathTests' started at 2026-11-28 22:08:06.086.
+Test Case '-[MavisoNativeTests.AcceptancePathTests testDirectoryURLSpellingDoesNotChangeNativeDestinationIdentity]' started.
+Test Case '-[MavisoNativeTests.AcceptancePathTests testDirectoryURLSpellingDoesNotChangeNativeDestinationIdentity]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.AcceptancePathTests testPickerNavigationAllowsOnlyOwnedOutputPublicFixturesAndExactExtraFixture]' started.
+Test Case '-[MavisoNativeTests.AcceptancePathTests testPickerNavigationAllowsOnlyOwnedOutputPublicFixturesAndExactExtraFixture]' passed (0.003 seconds).
+Test Suite 'AcceptancePathTests' passed at 2026-11-28 22:08:06.090.
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.004 (0.004) seconds
+Test Suite 'AcceptanceWaitTests' started at 2026-11-28 22:08:06.090.
+Test Case '-[MavisoNativeTests.AcceptanceWaitTests testMissingCallbackTimesOutAndLateCompletionIsIgnored]' started.
+Test Case '-[MavisoNativeTests.AcceptanceWaitTests testMissingCallbackTimesOutAndLateCompletionIsIgnored]' passed (0.073 seconds).
+Test Case '-[MavisoNativeTests.AcceptanceWaitTests testOriginalFailureIsPreserved]' started.
+Test Case '-[MavisoNativeTests.AcceptanceWaitTests testOriginalFailureIsPreserved]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.AcceptanceWaitTests testSuccessfulCallbackCompletesExactlyOnce]' started.
+Test Case '-[MavisoNativeTests.AcceptanceWaitTests testSuccessfulCallbackCompletesExactlyOnce]' passed (0.000 seconds).
+Test Suite 'AcceptanceWaitTests' passed at 2026-11-28 22:08:06.165.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.074 (0.074) seconds
+Test Suite 'BoundaryTests' started at 2026-11-28 22:08:06.165.
+Test Case '-[MavisoNativeTests.BoundaryTests testAssetPathsCannotEscapeBundleOrReadUnknownFiles]' started.
+Test Case '-[MavisoNativeTests.BoundaryTests testAssetPathsCannotEscapeBundleOrReadUnknownFiles]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.BoundaryTests testBrowserDisallowsLocalOrActiveSchemesAndCredentials]' started.
+Test Case '-[MavisoNativeTests.BoundaryTests testBrowserDisallowsLocalOrActiveSchemesAndCredentials]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.BoundaryTests testOnlyBundledMainFrameMayUseHostBridge]' started.
+Test Case '-[MavisoNativeTests.BoundaryTests testOnlyBundledMainFrameMayUseHostBridge]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.BoundaryTests testOverlayClipsToWorkspaceAndRejectsNonfiniteOrNegativeDimensions]' started.
+Test Case '-[MavisoNativeTests.BoundaryTests testOverlayClipsToWorkspaceAndRejectsNonfiniteOrNegativeDimensions]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.BoundaryTests testSelectionCannotCrossNavigationOrHistoryURLChanges]' started.
+Test Case '-[MavisoNativeTests.BoundaryTests testSelectionCannotCrossNavigationOrHistoryURLChanges]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.BoundaryTests testUnknownMethodsAndMalformedRequestsAreRejected]' started.
+Test Case '-[MavisoNativeTests.BoundaryTests testUnknownMethodsAndMalformedRequestsAreRejected]' passed (0.001 seconds).
+Test Suite 'BoundaryTests' passed at 2026-11-28 22:08:06.169.
+	 Executed 6 tests, with 0 failures (0 unexpected) in 0.004 (0.004) seconds
+Test Suite 'BoundedPDFCopyTests' started at 2026-11-28 22:08:06.169.
+Test Case '-[MavisoNativeTests.BoundedPDFCopyTests testCopiesSmallSourceWithoutChangingIt]' started.
+Test Case '-[MavisoNativeTests.BoundedPDFCopyTests testCopiesSmallSourceWithoutChangingIt]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.BoundedPDFCopyTests testExistingDestinationIsNeverTruncatedOrRemovedOnFailure]' started.
+Test Case '-[MavisoNativeTests.BoundedPDFCopyTests testExistingDestinationIsNeverTruncatedOrRemovedOnFailure]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.BoundedPDFCopyTests testFIFOIsRejectedWithoutWaitingForAWriter]' started.
+Test Case '-[MavisoNativeTests.BoundedPDFCopyTests testFIFOIsRejectedWithoutWaitingForAWriter]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.BoundedPDFCopyTests testRefusesSymlinkSourceAndDoesNotCreateDestination]' started.
+Test Case '-[MavisoNativeTests.BoundedPDFCopyTests testRefusesSymlinkSourceAndDoesNotCreateDestination]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.BoundedPDFCopyTests testRejectsOversizedPDFBeforeCreatingDestination]' started.
+Test Case '-[MavisoNativeTests.BoundedPDFCopyTests testRejectsOversizedPDFBeforeCreatingDestination]' passed (0.001 seconds).
+Test Suite 'BoundedPDFCopyTests' passed at 2026-11-28 22:08:06.174.
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.005 (0.005) seconds
+Test Suite 'BrowserNavigationTests' started at 2026-11-28 22:08:06.174.
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testCancelledPriorNavigationDoesNotOverwriteCurrentAttempt]' started.
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testCancelledPriorNavigationDoesNotOverwriteCurrentAttempt]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testDocumentAcceptanceBlocksNetworkBrowserActions]' started.
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testDocumentAcceptanceBlocksNetworkBrowserActions]' passed (0.156 seconds).
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testDocumentReplacementAdvancesNavigationGeneration]' started.
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testDocumentReplacementAdvancesNavigationGeneration]' passed (1.285 seconds).
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testFailedAddressAndRetryRemainAttemptedNotCommitted]' started.
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testFailedAddressAndRetryRemainAttemptedNotCommitted]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testReaderFallsBackToTextContentWhenInnerTextIsEmpty]' started.
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testReaderFallsBackToTextContentWhenInnerTextIsEmpty]' passed (0.087 seconds).
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testReaderWaitsForDocumentReplacementToSettle]' started.
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testReaderWaitsForDocumentReplacementToSettle]' passed (0.394 seconds).
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testRedirectFailureUsesOnlyValidatedNativeErrorURL]' started.
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testRedirectFailureUsesOnlyValidatedNativeErrorURL]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testSelectionClearsDoNotInvalidatePageMedia]' started.
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testSelectionClearsDoNotInvalidatePageMedia]' passed (0.137 seconds).
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testTabReactivationRepublishesFailedDisplayURLNotCommittedURL]' started.
+Test Case '-[MavisoNativeTests.BrowserNavigationTests testTabReactivationRepublishesFailedDisplayURLNotCommittedURL]' passed (0.005 seconds).
+Test Suite 'BrowserNavigationTests' passed at 2026-11-28 22:08:08.242.
+	 Executed 9 tests, with 0 failures (0 unexpected) in 2.066 (2.068) seconds
+Test Suite 'CloseCoordinatorTests' started at 2026-11-28 22:08:08.242.
+Test Case '-[MavisoNativeTests.CloseCoordinatorTests testOnlyMatchingExplicitCheckpointAcknowledgementCanClose]' started.
+Test Case '-[MavisoNativeTests.CloseCoordinatorTests testOnlyMatchingExplicitCheckpointAcknowledgementCanClose]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.CloseCoordinatorTests testUnresponsivePageNeverGetsAutomaticClosePermission]' started.
+Test Case '-[MavisoNativeTests.CloseCoordinatorTests testUnresponsivePageNeverGetsAutomaticClosePermission]' passed (0.101 seconds).
+Test Suite 'CloseCoordinatorTests' passed at 2026-11-28 22:08:08.344.
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.101 (0.101) seconds
+Test Suite 'FileGrantCanonicalPathTests' started at 2026-11-28 22:08:08.344.
+Test Case '-[MavisoNativeTests.FileGrantCanonicalPathTests testCanonicalFileGrantStillRejectsReplacementSymlinkOutsideItsScope]' started.
+Test Case '-[MavisoNativeTests.FileGrantCanonicalPathTests testCanonicalFileGrantStillRejectsReplacementSymlinkOutsideItsScope]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.FileGrantCanonicalPathTests testNativeGrantsReturnTheActualPOSIXPathForSystemTempAliases]' started.
+Test Case '-[MavisoNativeTests.FileGrantCanonicalPathTests testNativeGrantsReturnTheActualPOSIXPathForSystemTempAliases]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.FileGrantCanonicalPathTests testWorkspaceDropDistinguishesLocalDocumentsFoldersAndReadOnlyFiles]' started.
+Test Case '-[MavisoNativeTests.FileGrantCanonicalPathTests testWorkspaceDropDistinguishesLocalDocumentsFoldersAndReadOnlyFiles]' passed (0.003 seconds).
+Test Suite 'FileGrantCanonicalPathTests' passed at 2026-11-28 22:08:08.350.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.006 (0.006) seconds
+Test Suite 'HostServicesTests' started at 2026-11-28 22:08:08.350.
+Test Case '-[MavisoNativeTests.HostServicesTests testBundledOfficePreviewHandlerRendersOnlyFixedSyntheticDOCX]' started.
+Test Case '-[MavisoNativeTests.HostServicesTests testBundledOfficePreviewHandlerRendersOnlyFixedSyntheticDOCX]' passed (5.757 seconds).
+Test Case '-[MavisoNativeTests.HostServicesTests testBundledPDFPreviewUnderSystemVarAliasRendersAndDiscardsOwnedFiles]' started.
+Test Case '-[MavisoNativeTests.HostServicesTests testBundledPDFPreviewUnderSystemVarAliasRendersAndDiscardsOwnedFiles]' passed (0.342 seconds).
+Test Case '-[MavisoNativeTests.HostServicesTests testDocumentAcceptanceKeepsTaskModelAndOtherFileOperationsClosed]' started.
+Test Case '-[MavisoNativeTests.HostServicesTests testDocumentAcceptanceKeepsTaskModelAndOtherFileOperationsClosed]' passed (0.004 seconds).
+Test Case '-[MavisoNativeTests.HostServicesTests testIsolatedAcceptanceRejectsEveryModelAndTaskBeforeLaunchingWorker]' started.
+Test Case '-[MavisoNativeTests.HostServicesTests testIsolatedAcceptanceRejectsEveryModelAndTaskBeforeLaunchingWorker]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.HostServicesTests testMissingRuntimeFailsClosedAndUnapprovedPathsCannotBecomeGrants]' started.
+Test Case '-[MavisoNativeTests.HostServicesTests testMissingRuntimeFailsClosedAndUnapprovedPathsCannotBecomeGrants]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.HostServicesTests testNonemptyPreviewCleanupJournalRoundTripsFromSystemVarAlias]' started.
+Test Case '-[MavisoNativeTests.HostServicesTests testNonemptyPreviewCleanupJournalRoundTripsFromSystemVarAlias]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.HostServicesTests testPreviewCleanupJournalCanonicalizesAfterCreatingMissingApplicationRoot]' started.
+Test Case '-[MavisoNativeTests.HostServicesTests testPreviewCleanupJournalCanonicalizesAfterCreatingMissingApplicationRoot]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.HostServicesTests testPreviewCleanupJournalRejectsAnArbitrarySymlinkedApplicationRoot]' started.
+Test Case '-[MavisoNativeTests.HostServicesTests testPreviewCleanupJournalRejectsAnArbitrarySymlinkedApplicationRoot]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.HostServicesTests testRejectedPDFCopyDoesNotAccumulateUndeliveredPreviewLeases]' started.
+Test Case '-[MavisoNativeTests.HostServicesTests testRejectedPDFCopyDoesNotAccumulateUndeliveredPreviewLeases]' passed (0.005 seconds).
+Test Case '-[MavisoNativeTests.HostServicesTests testUnavailablePDFRendererReleasesUndeliveredPreviewAndPreservesSource]' started.
+Test Case '-[MavisoNativeTests.HostServicesTests testUnavailablePDFRendererReleasesUndeliveredPreviewAndPreservesSource]' passed (0.003 seconds).
+Test Suite 'HostServicesTests' passed at 2026-11-28 22:08:14.472.
+	 Executed 10 tests, with 0 failures (0 unexpected) in 6.121 (6.122) seconds
+Test Suite 'IntegrationBoundaryTests' started at 2026-11-28 22:08:14.472.
+Test Case '-[MavisoNativeTests.IntegrationBoundaryTests testDirectImportMediaExtensionsResolveWithMediaMIME]' started.
+Test Case '-[MavisoNativeTests.IntegrationBoundaryTests testDirectImportMediaExtensionsResolveWithMediaMIME]' passed (0.007 seconds).
+Test Case '-[MavisoNativeTests.IntegrationBoundaryTests testDirectoryListsUnsupportedFilesButRejectsEscapingSymlinks]' started.
+Test Case '-[MavisoNativeTests.IntegrationBoundaryTests testDirectoryListsUnsupportedFilesButRejectsEscapingSymlinks]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.IntegrationBoundaryTests testExternalResourceOpenIsScopedAndCannotRunPrograms]' started.
+Test Case '-[MavisoNativeTests.IntegrationBoundaryTests testExternalResourceOpenIsScopedAndCannotRunPrograms]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.IntegrationBoundaryTests testFileGrantDoesNotGrantParentOrUnknownRefs]' started.
+Test Case '-[MavisoNativeTests.IntegrationBoundaryTests testFileGrantDoesNotGrantParentOrUnknownRefs]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.IntegrationBoundaryTests testJSONLinesAcceptsSplitUTF8AndRejectsOversizedFrames]' started.
+Test Case '-[MavisoNativeTests.IntegrationBoundaryTests testJSONLinesAcceptsSplitUTF8AndRejectsOversizedFrames]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.IntegrationBoundaryTests testMediaSchemeCannotReadScriptsCrossRootOrEncodedTraversal]' started.
+Test Case '-[MavisoNativeTests.IntegrationBoundaryTests testMediaSchemeCannotReadScriptsCrossRootOrEncodedTraversal]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.IntegrationBoundaryTests testModelPublicConfigurationBindsCredentialOriginAndRejectsSecrets]' started.
+Test Case '-[MavisoNativeTests.IntegrationBoundaryTests testModelPublicConfigurationBindsCredentialOriginAndRejectsSecrets]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.IntegrationBoundaryTests testOnlyUUIDPreviewRefsMayRegisterTheirExactPrivatePagesRoot]' started.
+Test Case '-[MavisoNativeTests.IntegrationBoundaryTests testOnlyUUIDPreviewRefsMayRegisterTheirExactPrivatePagesRoot]' passed (0.001 seconds).
+Test Suite 'IntegrationBoundaryTests' passed at 2026-11-28 22:08:14.490.
+	 Executed 8 tests, with 0 failures (0 unexpected) in 0.017 (0.018) seconds
+Test Suite 'IsolatedAcceptanceLaunchTests' started at 2026-11-28 22:08:14.490.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testDocumentAcceptanceAllowsOnlyHashPinnedSyntheticDOCXInItsOwnedInputDirectory]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testDocumentAcceptanceAllowsOnlyHashPinnedSyntheticDOCXInItsOwnedInputDirectory]' passed (0.008 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testDocumentAcceptanceLaunchIsExplicitAndCannotMixWithOtherAcceptanceModes]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testDocumentAcceptanceLaunchIsExplicitAndCannotMixWithOtherAcceptanceModes]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testDocumentAcceptanceSeedsPrivateHTMLAndPNGAndRejectsEscapingPaths]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testDocumentAcceptanceSeedsPrivateHTMLAndPNGAndRejectsEscapingPaths]' passed (0.030 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testDocumentAcceptanceSessionPassesCanonicalRootToUpdater]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testDocumentAcceptanceSessionPassesCanonicalRootToUpdater]' passed (0.009 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testFailedWorkerStopAllowsBoundedAppExitButRetainsOwnedSession]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testFailedWorkerStopAllowsBoundedAppExitButRetainsOwnedSession]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testIsolatedLaunchRequiresOneFreshDirectTemporaryChild]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testIsolatedLaunchRequiresOneFreshDirectTemporaryChild]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testIsolatedPreferencesAndCredentialsAreVolatile]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testIsolatedPreferencesAndCredentialsAreVolatile]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testIsolatedRecoveryDismissalPreferencesRemainVolatile]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testIsolatedRecoveryDismissalPreferencesRemainVolatile]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testLastWindowCloseModeRequiresAnIsolatedSession]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testLastWindowCloseModeRequiresAnIsolatedSession]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testNoFlagsKeepsProductionModeAndAutocloseRequiresIsolation]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testNoFlagsKeepsProductionModeAndAutocloseRequiresIsolation]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testRecoveryDismissalBridgeMethodsAreExplicitlyAllowed]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testRecoveryDismissalBridgeMethodsAreExplicitlyAllowed]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testRecoveryDismissedRefsRejectInvalidOrUnboundedInput]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testRecoveryDismissedRefsRejectInvalidOrUnboundedInput]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testRecoveryDismissedRefsSurviveRecreatedPreferenceStore]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testRecoveryDismissedRefsSurviveRecreatedPreferenceStore]' passed (0.005 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testSessionRefusesNestedRootAndOwnerMarkerSymlinkWithoutDeletingTarget]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testSessionRefusesNestedRootAndOwnerMarkerSymlinkWithoutDeletingTarget]' passed (0.003 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testSessionRejectsExistingOrSymlinkedRootAndDoesNotDeleteExternalTarget]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testSessionRejectsExistingOrSymlinkedRootAndDoesNotDeleteExternalTarget]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testSessionRoutesEveryMutableDependencyToOwnedRootAndCleansOnlyWhenWorkerStopped]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testSessionRoutesEveryMutableDependencyToOwnedRootAndCleansOnlyWhenWorkerStopped]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testSlowWorkerEnvironmentIsAddedOnlyToExplicitIsolatedSession]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testSlowWorkerEnvironmentIsAddedOnlyToExplicitIsolatedSession]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testSlowWorkerShutdownFlagRequiresIsolatedLastWindowClose]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testSlowWorkerShutdownFlagRequiresIsolatedLastWindowClose]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testTerminationMayProceedOnlyAfterBoundedWorkerStopResultAndCleanupRequiresSuccess]' started.
+Test Case '-[MavisoNativeTests.IsolatedAcceptanceLaunchTests testTerminationMayProceedOnlyAfterBoundedWorkerStopResultAndCleanupRequiresSuccess]' passed (0.000 seconds).
+Test Suite 'IsolatedAcceptanceLaunchTests' passed at 2026-11-28 22:08:14.561.
+	 Executed 19 tests, with 0 failures (0 unexpected) in 0.067 (0.071) seconds
+Test Suite 'MediaRangeTests' started at 2026-11-28 22:08:14.561.
+Test Case '-[MavisoNativeTests.MediaRangeTests testSingleRangesSupportSeekAndRejectMalformedOrOutsideBytes]' started.
+Test Case '-[MavisoNativeTests.MediaRangeTests testSingleRangesSupportSeekAndRejectMalformedOrOutsideBytes]' passed (0.000 seconds).
+Test Suite 'MediaRangeTests' passed at 2026-11-28 22:08:14.561.
+	 Executed 1 test, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+Test Suite 'ModelConfigurationDraftTests' started at 2026-11-28 22:08:14.561.
+Test Case '-[MavisoNativeTests.ModelConfigurationDraftTests testCatalogDraftCanBeUsedBeforeChoosingOrSavingAnyModel]' started.
+Test Case '-[MavisoNativeTests.ModelConfigurationDraftTests testCatalogDraftCanBeUsedBeforeChoosingOrSavingAnyModel]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.ModelConfigurationDraftTests testCatalogDraftStillValidatesSupportedProtocolHTTPSAndNoCredentialFields]' started.
+Test Case '-[MavisoNativeTests.ModelConfigurationDraftTests testCatalogDraftStillValidatesSupportedProtocolHTTPSAndNoCredentialFields]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.ModelConfigurationDraftTests testDraftDiscoveryBridgeIsAllowedButCredentialedWorkerRPCIsNot]' started.
+Test Case '-[MavisoNativeTests.ModelConfigurationDraftTests testDraftDiscoveryBridgeIsAllowedButCredentialedWorkerRPCIsNot]' passed (0.001 seconds).
+Test Suite 'ModelConfigurationDraftTests' passed at 2026-11-28 22:08:14.564.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.002 (0.003) seconds
+Test Suite 'NativeHeaderTests' started at 2026-11-28 22:08:14.564.
+Test Case '-[MavisoNativeTests.NativeHeaderTests testNativeHeaderOwnsActionsAndFitsMinimumWindow]' started.
+Test Case '-[MavisoNativeTests.NativeHeaderTests testNativeHeaderOwnsActionsAndFitsMinimumWindow]' passed (0.069 seconds).
+Test Suite 'NativeHeaderTests' passed at 2026-11-28 22:08:14.633.
+	 Executed 1 test, with 0 failures (0 unexpected) in 0.069 (0.069) seconds
+Test Suite 'NativeSaveTargetPolicyTests' started at 2026-11-28 22:08:14.634.
+Test Case '-[MavisoNativeTests.NativeSaveTargetPolicyTests testOnlyMatchingSafeExtensionsAreAccepted]' started.
+Test Case '-[MavisoNativeTests.NativeSaveTargetPolicyTests testOnlyMatchingSafeExtensionsAreAccepted]' passed (0.000 seconds).
+Test Suite 'NativeSaveTargetPolicyTests' passed at 2026-11-28 22:08:14.634.
+	 Executed 1 test, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+Test Suite 'NativeThemeStartupTests' started at 2026-11-28 22:08:14.634.
+Test Case '-[MavisoNativeTests.NativeThemeStartupTests testDarkPreferenceBootstrapsBeforePageScriptsAndAppliesToExistingRoot]' started.
+Test Case '-[MavisoNativeTests.NativeThemeStartupTests testDarkPreferenceBootstrapsBeforePageScriptsAndAppliesToExistingRoot]' passed (0.003 seconds).
+Test Case '-[MavisoNativeTests.NativeThemeStartupTests testDarkPreferenceWaitsForMissingDocumentRoot]' started.
+Test Case '-[MavisoNativeTests.NativeThemeStartupTests testDarkPreferenceWaitsForMissingDocumentRoot]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.NativeThemeStartupTests testLiveTransparencyChangesUseCurrentRootAndPreserveTheme]' started.
+Test Case '-[MavisoNativeTests.NativeThemeStartupTests testLiveTransparencyChangesUseCurrentRootAndPreserveTheme]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.NativeThemeStartupTests testUnknownPreferenceBootstrapsLight]' started.
+Test Case '-[MavisoNativeTests.NativeThemeStartupTests testUnknownPreferenceBootstrapsLight]' passed (0.001 seconds).
+Test Suite 'NativeThemeStartupTests' passed at 2026-11-28 22:08:14.640.
+	 Executed 4 tests, with 0 failures (0 unexpected) in 0.005 (0.006) seconds
+Test Suite 'PDFPreviewBudgetTests' started at 2026-11-28 22:08:14.640.
+Test Case '-[MavisoNativeTests.PDFPreviewBudgetTests testAcceptsOrdinaryLetterPageAtExistingPreviewScale]' started.
+Test Case '-[MavisoNativeTests.PDFPreviewBudgetTests testAcceptsOrdinaryLetterPageAtExistingPreviewScale]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.PDFPreviewBudgetTests testCapsPerPagePNGAndAggregateBytesBeforeWrite]' started.
+Test Case '-[MavisoNativeTests.PDFPreviewBudgetTests testCapsPerPagePNGAndAggregateBytesBeforeWrite]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.PDFPreviewBudgetTests testRejectsLargeOrNonFinitePageBeforeBitmapAllocation]' started.
+Test Case '-[MavisoNativeTests.PDFPreviewBudgetTests testRejectsLargeOrNonFinitePageBeforeBitmapAllocation]' passed (0.000 seconds).
+Test Suite 'PDFPreviewBudgetTests' passed at 2026-11-28 22:08:14.641.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.001 (0.001) seconds
+Test Suite 'PDFRendererTests' started at 2026-11-28 22:08:14.641.
+Test Case '-[MavisoNativeTests.PDFRendererTests testAllActualPagesRenderAndExistingOutputIsNotOverwritten]' started.
+Test Case '-[MavisoNativeTests.PDFRendererTests testAllActualPagesRenderAndExistingOutputIsNotOverwritten]' passed (0.033 seconds).
+Test Case '-[MavisoNativeTests.PDFRendererTests testOversizedRasterPageFailsBeforeBitmapAndLeavesNoPartialOutput]' started.
+Test Case '-[MavisoNativeTests.PDFRendererTests testOversizedRasterPageFailsBeforeBitmapAndLeavesNoPartialOutput]' passed (0.002 seconds).
+Test Suite 'PDFRendererTests' passed at 2026-11-28 22:08:14.676.
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.035 (0.035) seconds
+Test Suite 'PreviewLeaseLifecycleTests' started at 2026-11-28 22:08:14.676.
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testCleanupJournalStoresOnlyCanonicalPreviewReferences]' started.
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testCleanupJournalStoresOnlyCanonicalPreviewReferences]' passed (0.003 seconds).
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testCleanupRecoversRendererStagingLeftByInterruptedRender]' started.
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testCleanupRecoversRendererStagingLeftByInterruptedRender]' passed (0.003 seconds).
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testCleanupRejectsUnregisteredHiddenDirectory]' started.
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testCleanupRejectsUnregisteredHiddenDirectory]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testCloseCleanupFailureLeavesBoundedRetryStateAndRepeatedCloseCanComplete]' started.
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testCloseCleanupFailureLeavesBoundedRetryStateAndRepeatedCloseCanComplete]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testInterruptedRendererStagingRejectsSymlinkEscape]' started.
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testInterruptedRendererStagingRejectsSymlinkEscape]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testInterruptedRendererStagingRejectsUnknownChildWithoutDeletingAnything]' started.
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testInterruptedRendererStagingRejectsUnknownChildWithoutDeletingAnything]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testOwnedPreviewCleanupDeletesOnlyExactGeneratedTreeAndIsIdempotent]' started.
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testOwnedPreviewCleanupDeletesOnlyExactGeneratedTreeAndIsIdempotent]' passed (0.003 seconds).
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testOwnedPreviewCleanupRejectsSymlinkEscapeAndPreservesSiblingDraft]' started.
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testOwnedPreviewCleanupRejectsSymlinkEscapeAndPreservesSiblingDraft]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testPendingJournalRetryReclaimsOnlyRendererStagingAfterOwnedChildTimeout]' started.
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testPendingJournalRetryReclaimsOnlyRendererStagingAfterOwnedChildTimeout]' passed (1.229 seconds).
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testRestartedWorkerCannotDiscardOldGenerationLease]' started.
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testRestartedWorkerCannotDiscardOldGenerationLease]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testUnregisteredWorkerPreviewFailureRetainsForRetryWithoutDeletingFiles]' started.
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testUnregisteredWorkerPreviewFailureRetainsForRetryWithoutDeletingFiles]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testUnregisteredWorkerPreviewWaitsForReleaseAndReconcilesOnlyAfterRestart]' started.
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testUnregisteredWorkerPreviewWaitsForReleaseAndReconcilesOnlyAfterRestart]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testWorkerDiscardMustSucceedBeforeNativeAssetsAreRemovedAndFailureCanRetry]' started.
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testWorkerDiscardMustSucceedBeforeNativeAssetsAreRemovedAndFailureCanRetry]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testWorkerStopDuringCloseReconcilesNextLeaseWithNativeGeneration]' started.
+Test Case '-[MavisoNativeTests.PreviewLeaseLifecycleTests testWorkerStopDuringCloseReconcilesNextLeaseWithNativeGeneration]' passed (0.000 seconds).
+Test Suite 'PreviewLeaseLifecycleTests' passed at 2026-11-28 22:08:15.924.
+	 Executed 14 tests, with 0 failures (0 unexpected) in 1.246 (1.248) seconds
+Test Suite 'ServiceSecurityTests' started at 2026-11-28 22:08:15.924.
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testBlockingKeychainWorkRunsOffMainSeriallyAndLeavesMainActorResponsive]' started.
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testBlockingKeychainWorkRunsOffMainSeriallyAndLeavesMainActorResponsive]' passed (0.035 seconds).
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testBoundCapabilityResultIsDurableAndCannotReturnAfterConnectionChanges]' started.
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testBoundCapabilityResultIsDurableAndCannotReturnAfterConnectionChanges]' passed (0.073 seconds).
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testCredentialSaveReportsKeychainRollbackFailureWithoutExposingValues]' started.
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testCredentialSaveReportsKeychainRollbackFailureWithoutExposingValues]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testCredentialStoreScopesSecretsByServiceAccountAndOrigin]' started.
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testCredentialStoreScopesSecretsByServiceAccountAndOrigin]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testDeletingConnectionReportsFailedCredentialRollbackAndCanBeRetried]' started.
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testDeletingConnectionReportsFailedCredentialRollbackAndCanBeRetried]' passed (0.004 seconds).
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testDeletingConnectionRollsBackCredentialWhenConfigWriteFails]' started.
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testDeletingConnectionRollsBackCredentialWhenConfigWriteFails]' passed (0.018 seconds).
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testFailedModelConfigPersistenceRollsBackBeforeQueuedReaderAndClose]' started.
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testFailedModelConfigPersistenceRollsBackBeforeQueuedReaderAndClose]' passed (0.045 seconds).
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testKeychainTimeoutReturnsControlWithoutResumingTwice]' started.
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testKeychainTimeoutReturnsControlWithoutResumingTwice]' passed (0.173 seconds).
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testModelListChecksOnlyScopedCredentialPresence]' started.
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testModelListChecksOnlyScopedCredentialPresence]' passed (0.003 seconds).
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testPublicModelStoreNeverWritesCredentialFields]' started.
+Test Case '-[MavisoNativeTests.ServiceSecurityTests testPublicModelStoreNeverWritesCredentialFields]' passed (0.001 seconds).
+Test Suite 'ServiceSecurityTests' passed at 2026-11-28 22:08:16.279.
+	 Executed 10 tests, with 0 failures (0 unexpected) in 0.354 (0.355) seconds
+Test Suite 'SessionMemoryCredentialStoreTests' started at 2026-11-28 22:08:16.280.
+Test Case '-[MavisoNativeTests.SessionMemoryCredentialStoreTests testCredentialExistsOnlyInSessionStoreAndCanBeCleared]' started.
+Test Case '-[MavisoNativeTests.SessionMemoryCredentialStoreTests testCredentialExistsOnlyInSessionStoreAndCanBeCleared]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.SessionMemoryCredentialStoreTests testSessionStoreAppliesKeychainCompatibleInputBounds]' started.
+Test Case '-[MavisoNativeTests.SessionMemoryCredentialStoreTests testSessionStoreAppliesKeychainCompatibleInputBounds]' passed (0.000 seconds).
+Test Suite 'SessionMemoryCredentialStoreTests' passed at 2026-11-28 22:08:16.281.
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.001 (0.001) seconds
+Test Suite 'SubprocessEnvironmentTests' started at 2026-11-28 22:08:16.281.
+Test Case '-[MavisoNativeTests.SubprocessEnvironmentTests testIsolatedOverrideIsLimitedToHomeAndTempPaths]' started.
+Test Case '-[MavisoNativeTests.SubprocessEnvironmentTests testIsolatedOverrideIsLimitedToHomeAndTempPaths]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.SubprocessEnvironmentTests testUtilityChildDoesNotInheritParentSecretEnvironment]' started.
+Test Case '-[MavisoNativeTests.SubprocessEnvironmentTests testUtilityChildDoesNotInheritParentSecretEnvironment]' passed (0.002 seconds).
+Test Suite 'SubprocessEnvironmentTests' passed at 2026-11-28 22:08:16.283.
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.002 (0.003) seconds
+Test Suite 'UpdatePackageTests' started at 2026-11-28 22:08:16.283.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testAutomaticInstallRecoveryAfterReverseSwapAndLaunchFailureReportsActualBundleRoles]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testAutomaticInstallRecoveryAfterReverseSwapAndLaunchFailureReportsActualBundleRoles]' passed (0.003 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testAutomaticInstallRecoveryAfterReverseSwapFailureReportsOldBundleAtStage]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testAutomaticInstallRecoveryAfterReverseSwapFailureReportsOldBundleAtStage]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testAutomaticRollbackOutcomeReachesOnlyTheInteractiveInstallHelper]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testAutomaticRollbackOutcomeReachesOnlyTheInteractiveInstallHelper]' passed (0.007 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testConcurrentInstallAndCancelHaveOneAtomicWinner]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testConcurrentInstallAndCancelHaveOneAtomicWinner]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testDecisionReaderRejectsUnsafeOrMalformedRecords]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testDecisionReaderRejectsUnsafeOrMalformedRecords]' passed (0.005 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testEveryInstallHelperEntryPointEscalatesReturnedRecovery]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testEveryInstallHelperEntryPointEscalatesReturnedRecovery]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testInstallRecoveryMapsToNonzeroWithoutPrintingPrivatePaths]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testInstallRecoveryMapsToNonzeroWithoutPrintingPrivatePaths]' passed (0.000 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testIsolatedLaunchRootIsAbsentBeforeLaunchAndAfterParentCleanup]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testIsolatedLaunchRootIsAbsentBeforeLaunchAndAfterParentCleanup]' passed (0.001 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testMissingOrCancelDecisionCannotProceedAfterDirectParentExit]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testMissingOrCancelDecisionCannotProceedAfterDirectParentExit]' passed (0.005 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testReadyModalRechecksAndNeverWritesStatus]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testReadyModalRechecksAndNeverWritesStatus]' passed (0.005 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testReadyWaitHasNoParentExitTimeoutAndInstallMayBeReadAfterParentExit]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testReadyWaitHasNoParentExitTimeoutAndInstallMayBeReadAfterParentExit]' passed (0.120 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testRejectsTamperedArchiveSignatureAndNonMonotonicBuild]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testRejectsTamperedArchiveSignatureAndNonMonotonicBuild]' passed (0.434 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testRollbackRecoveryStatusIsReturnedWhenControlWriteFails]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testRollbackRecoveryStatusIsReturnedWhenControlWriteFails]' passed (0.003 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testRollbackReverseSwapFailurePreservesBundlesAndReportsRecoveryPaths]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testRollbackReverseSwapFailurePreservesBundlesAndReportsRecoveryPaths]' passed (0.002 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testSignedSnapshotInstallsAndRollsBackWithoutTouchingUserData]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testSignedSnapshotInstallsAndRollsBackWithoutTouchingUserData]' passed (0.698 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testTerminalHandoffWaitsForConsumptionAndCleansOnlyOwnSession]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testTerminalHandoffWaitsForConsumptionAndCleansOnlyOwnSession]' passed (0.106 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testUpdateDecisionPublishesOnePrivateImmutableRecord]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testUpdateDecisionPublishesOnePrivateImmutableRecord]' passed (0.004 seconds).
+Test Case '-[MavisoNativeTests.UpdatePackageTests testUpdateLockSerializesAndHealthReceiptUsesFixedOwnerOnlyPath]' started.
+Test Case '-[MavisoNativeTests.UpdatePackageTests testUpdateLockSerializesAndHealthReceiptUsesFixedOwnerOnlyPath]' passed (0.033 seconds).
+Test Suite 'UpdatePackageTests' passed at 2026-11-28 22:08:17.718.
+	 Executed 18 tests, with 0 failures (0 unexpected) in 1.432 (1.435) seconds
+Test Suite 'WorkerConnectionTests' started at 2026-11-28 22:08:17.718.
+Test Case '-[MavisoNativeTests.WorkerConnectionTests testGracefulShutdownWaitsForOwnedWorkerExit]' started.
+Test Case '-[MavisoNativeTests.WorkerConnectionTests testGracefulShutdownWaitsForOwnedWorkerExit]' passed (0.102 seconds).
+Test Case '-[MavisoNativeTests.WorkerConnectionTests testLastWindowCloseThenTerminationWaitsForSlowWorkerExit]' started.
+Test Case '-[MavisoNativeTests.WorkerConnectionTests testLastWindowCloseThenTerminationWaitsForSlowWorkerExit]' passed (0.522 seconds).
+Test Case '-[MavisoNativeTests.WorkerConnectionTests testPrivateStdioRoundTripTypedFailureAndRestart]' started.
+Test Case '-[MavisoNativeTests.WorkerConnectionTests testPrivateStdioRoundTripTypedFailureAndRestart]' passed (0.123 seconds).
+Test Case '-[MavisoNativeTests.WorkerConnectionTests testWorkerReceivesExplicitIsolatedHomeAndTemporaryDirectory]' started.
+Test Case '-[MavisoNativeTests.WorkerConnectionTests testWorkerReceivesExplicitIsolatedHomeAndTemporaryDirectory]' passed (0.263 seconds).
+Test Suite 'WorkerConnectionTests' passed at 2026-11-28 22:08:18.729.
+	 Executed 4 tests, with 0 failures (0 unexpected) in 1.010 (1.010) seconds
+Test Suite 'WorkerRecoveryTests' started at 2026-11-28 22:08:18.729.
+Test Case '-[MavisoNativeTests.WorkerRecoveryTests testCorruptRetainedRecoveryDoesNotBrickOtherDocumentsButItsCheckpointFails]' started.
+Test Case '-[MavisoNativeTests.WorkerRecoveryTests testCorruptRetainedRecoveryDoesNotBrickOtherDocumentsButItsCheckpointFails]' passed (0.155 seconds).
+Test Case '-[MavisoNativeTests.WorkerRecoveryTests testDiscardedDocumentIsForgottenBeforeNewDocumentWorkerRestart]' started.
+Test Case '-[MavisoNativeTests.WorkerRecoveryTests testDiscardedDocumentIsForgottenBeforeNewDocumentWorkerRestart]' passed (0.144 seconds).
+Test Case '-[MavisoNativeTests.WorkerRecoveryTests testNativeSessionRehydratesKnownDocumentBeforeRetryingLatestDraft]' started.
+Test Case '-[MavisoNativeTests.WorkerRecoveryTests testNativeSessionRehydratesKnownDocumentBeforeRetryingLatestDraft]' passed (0.236 seconds).
+Test Case '-[MavisoNativeTests.WorkerRecoveryTests testPrivateAcceptanceNeverRestartsItsRequestBudgetAfterWorkerStop]' started.
+Test Case '-[MavisoNativeTests.WorkerRecoveryTests testPrivateAcceptanceNeverRestartsItsRequestBudgetAfterWorkerStop]' passed (0.118 seconds).
+Test Suite 'WorkerRecoveryTests' passed at 2026-11-28 22:08:19.383.
+	 Executed 4 tests, with 0 failures (0 unexpected) in 0.653 (0.654) seconds
+Test Suite 'MavisoNativePackageTests.xctest' passed at 2026-11-28 22:08:19.383.
+	 Executed 146 tests, with 0 failures (0 unexpected) in 13.279 (13.304) seconds
+Test Suite 'All tests' passed at 2026-11-28 22:08:19.383.
+	 Executed 146 tests, with 0 failures (0 unexpected) in 13.279 (13.307) seconds
+ALIAS_DOCX_TRACE canonicalTemp=/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T aliasArgument=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T aliasURL=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T aliasStandardized=/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T aliasResolved=/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T
+ALIAS_DOCX_TRACE applicationRoot=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-preview-D069FF19-335D-415C-93AE-F5A871048E23/Application applicationRootStandardized=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-preview-D069FF19-335D-415C-93AE-F5A871048E23/Application applicationRootResolved=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-preview-D069FF19-335D-415C-93AE-F5A871048E23/Application dataRoot=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-preview-D069FF19-335D-415C-93AE-F5A871048E23/Application/Documents previews=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-preview-D069FF19-335D-415C-93AE-F5A871048E23/Application/Documents/previews previewsStandardized=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-preview-D069FF19-335D-415C-93AE-F5A871048E23/Application/Documents/previews previewsResolved=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-preview-D069FF19-335D-415C-93AE-F5A871048E23/Application/Documents/previews
+ALIAS_DOCX_TRACE previewRef=815452b3-21b2-4ed0-9337-d66957a7e42c workerInputDataRoot=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-preview-D069FF19-335D-415C-93AE-F5A871048E23/Application/Documents expectedWorkerPreviewRoot=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-preview-D069FF19-335D-415C-93AE-F5A871048E23/Application/Documents/previews/815452b3-21b2-4ed0-9337-d66957a7e42c hostPreviewRoot=/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-preview-D069FF19-335D-415C-93AE-F5A871048E23/Application/Documents/previews/815452b3-21b2-4ed0-9337-d66957a7e42c hostPreviewRootResolved=/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-preview-D069FF19-335D-415C-93AE-F5A871048E23/Application/Documents/previews/815452b3-21b2-4ed0-9337-d66957a7e42c pages=/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-preview-D069FF19-335D-415C-93AE-F5A871048E23/Application/Documents/previews/815452b3-21b2-4ed0-9337-d66957a7e42c/pages
+ALIAS_DOCX_TRACE afterDiscardPreviewExists=false journalRefs=[]
+ALIAS_PDF_TRACE aliasArgument=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T applicationRoot=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-pdf-preview-8FA4E2B0-9DA9-480A-8FAD-7011E6A8F3F5/Application applicationRootStandardized=/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-pdf-preview-8FA4E2B0-9DA9-480A-8FAD-7011E6A8F3F5/Application applicationRootResolved=/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-pdf-preview-8FA4E2B0-9DA9-480A-8FAD-7011E6A8F3F5/Application
+ALIAS_PDF_TRACE dataRoot=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-pdf-preview-8FA4E2B0-9DA9-480A-8FAD-7011E6A8F3F5/Application/Documents suppliedPreviews=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-pdf-preview-8FA4E2B0-9DA9-480A-8FAD-7011E6A8F3F5/Application/Documents/previews standardizedPreviews=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-pdf-preview-8FA4E2B0-9DA9-480A-8FAD-7011E6A8F3F5/Application/Documents/previews resolvedPreviews=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-pdf-preview-8FA4E2B0-9DA9-480A-8FAD-7011E6A8F3F5/Application/Documents/previews journal=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-pdf-preview-8FA4E2B0-9DA9-480A-8FAD-7011E6A8F3F5/Application/Documents/previews/.maviso-pending-preview-cleanups.json
+ALIAS_PDF_TRACE previewRef=b1beb47f-52cc-4b1d-a4e3-8f150497b8c8 rawPreviewRoot=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-pdf-preview-8FA4E2B0-9DA9-480A-8FAD-7011E6A8F3F5/Application/Documents/previews/b1beb47f-52cc-4b1d-a4e3-8f150497b8c8 standardizedPreviewRoot=/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-pdf-preview-8FA4E2B0-9DA9-480A-8FAD-7011E6A8F3F5/Application/Documents/previews/b1beb47f-52cc-4b1d-a4e3-8f150497b8c8 resolvedPreviewRoot=/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-pdf-preview-8FA4E2B0-9DA9-480A-8FAD-7011E6A8F3F5/Application/Documents/previews/b1beb47f-52cc-4b1d-a4e3-8f150497b8c8 copiedPDF=/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-pdf-preview-8FA4E2B0-9DA9-480A-8FAD-7011E6A8F3F5/Application/Documents/previews/b1beb47f-52cc-4b1d-a4e3-8f150497b8c8/preview.pdf pages=/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-pdf-preview-8FA4E2B0-9DA9-480A-8FAD-7011E6A8F3F5/Application/Documents/previews/b1beb47f-52cc-4b1d-a4e3-8f150497b8c8/pages page=/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-host-pdf-preview-8FA4E2B0-9DA9-480A-8FAD-7011E6A8F3F5/Application/Documents/previews/b1beb47f-52cc-4b1d-a4e3-8f150497b8c8/pages/page-1.png
+ALIAS_JOURNAL_TRACE canonicalTemp=/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T aliasArgument=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T aliasURL=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T aliasStandardized=/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T aliasResolved=/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T
+ALIAS_JOURNAL_TRACE suppliedPreviews=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-preview-journal-nonempty-94B9587D-7D80-4E1F-A78E-FB20246AECE2/Application/Documents/previews standardizedPreviews=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-preview-journal-nonempty-94B9587D-7D80-4E1F-A78E-FB20246AECE2/Application/Documents/previews resolvedPreviews=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-preview-journal-nonempty-94B9587D-7D80-4E1F-A78E-FB20246AECE2/Application/Documents/previews journalFile=/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/maviso-preview-journal-nonempty-94B9587D-7D80-4E1F-A78E-FB20246AECE2/Application/Documents/previews/.maviso-pending-preview-cleanups.json
+◇ Test run started.
+↳ Testing Library Version: 1902
+↳ Target Platform: arm64e-apple-macos14.0
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.

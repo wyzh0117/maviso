@@ -56,22 +56,60 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifacts/core-tests
+          python3 - <<'PY' > artifacts/core-tests/test.log
+          import json,os,subprocess
+          value={'schemaVersion':1,'runId':int(os.environ['GITHUB_RUN_ID']),'runAttempt':int(os.environ['GITHUB_RUN_ATTEMPT']),'headSha':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'command':'npm test'}
+          print('MAVISO_EXECUTION_ENVELOPE '+json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False),flush=True)
+          PY
           set +e
           PATH="$PWD/dist/runtime/node/bin:$PWD/dist/runtime/bin:$PATH" \
             MAVISO_FFMPEG_PATH="$PWD/dist/runtime/bin/ffmpeg" \
             MAVISO_FFPROBE_PATH="$PWD/dist/runtime/bin/ffprobe" \
             MAVISO_YTDLP_PATH="$PWD/dist/runtime/bin/yt-dlp" \
-            npm test > artifacts/core-tests/test.log 2>&1
+            npm test >> artifacts/core-tests/test.log 2>&1
           CODE=$?
           set -e
           python3 - "$CODE" <<'PY'
-          import json,pathlib,subprocess,sys
-          value={'status':'passed' if sys.argv[1]=='0' else 'failed','exitCode':int(sys.argv[1]),'sourceCommit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'command':'npm test','runtime':'packaged Node and media tools'}
-          pathlib.Path('artifacts/core-tests/results.json').write_text(json.dumps(value,indent=2)+'\n')
+          import json,os,pathlib,subprocess,sys
+          value={'status':'passed' if sys.argv[1]=='0' else 'failed','exitCode':int(sys.argv[1]),'sourceCommit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'command':'npm test','runtime':'packaged Node and media tools','runId':int(os.environ['GITHUB_RUN_ID']),'runAttempt':int(os.environ['GITHUB_RUN_ATTEMPT'])}
+          pathlib.Path('artifacts/core-tests/results.json').write_text(json.dumps(value,indent=2,allow_nan=False)+'\n')
           PY
           exit "$CODE"
       - name: Test native boundary, recovery, and acceptance predicates before credentials
-        run: swift test --package-path apps/macos --configuration release
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/swift-tests
+          python3 - <<'PY' > artifacts/swift-tests/test.log
+          import json,os,subprocess
+          value={'schemaVersion':1,'runId':int(os.environ['GITHUB_RUN_ID']),'runAttempt':int(os.environ['GITHUB_RUN_ATTEMPT']),'headSha':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'command':'swift test --package-path apps/macos --configuration release'}
+          print('MAVISO_EXECUTION_ENVELOPE '+json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False),flush=True)
+          PY
+          set +e
+          swift test --package-path apps/macos --configuration release 2>&1 | tee -a artifacts/swift-tests/test.log
+          STATUSES=("${PIPESTATUS[@]}")
+          SWIFT_CODE=${STATUSES[0]}
+          TEE_CODE=${STATUSES[1]}
+          set -e
+          python3 - "$SWIFT_CODE" "$TEE_CODE" <<'PY'
+          import json,os,pathlib,subprocess,sys
+          swift_code,tee_code=map(int,sys.argv[1:3])
+          value={'status':'passed' if swift_code==0 and tee_code==0 else 'failed','exitCode':swift_code or tee_code,'swiftExitCode':swift_code,'teeExitCode':tee_code,'sourceCommit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'command':'swift test --package-path apps/macos --configuration release','runId':int(os.environ['GITHUB_RUN_ID']),'runAttempt':int(os.environ['GITHUB_RUN_ATTEMPT'])}
+          pathlib.Path('artifacts/swift-tests/results.json').write_text(json.dumps(value,indent=2,allow_nan=False)+'\n')
+          PY
+          if [[ "$SWIFT_CODE" != 0 ]]; then
+            exit "$SWIFT_CODE"
+          fi
+          exit "$TEE_CODE"
+      - name: Produce canonical same-job regression evidence before credentials
+        run: |
+          python3 scripts/regression-evidence.py \
+            --core-log artifacts/core-tests/test.log \
+            --core-results artifacts/core-tests/results.json \
+            --swift-log artifacts/swift-tests/test.log \
+            --swift-results artifacts/swift-tests/results.json \
+            --archive dist/Maviso-macos26-arm64.zip \
+            --archive-sidecar dist/Maviso-macos26-arm64.zip.sha256 \
+            --output artifacts/regression-evidence
       - name: Upload secret-free build, relocation and launcher evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -190,6 +228,25 @@ jobs:
             dist/Maviso-macos26-arm64.zip
             dist/Maviso-macos26-arm64.zip.sha256
           if-no-files-found: error
+      - name: Require nonempty verified archive and canonical regression evidence
+        if: always() && steps.native_acceptance.outcome == 'success' && steps.evidence_safety.outputs.safe == 'true'
+        run: |
+          set -euo pipefail
+          required=(
+            "dist/Maviso-macos26-arm64.zip"
+            "dist/Maviso-macos26-arm64.zip.sha256"
+            "artifacts/regression-evidence/ci-regression-binding.json"
+            "artifacts/regression-evidence/postbuild-regression-summary.json"
+            "artifacts/regression-evidence/skipped-tests-review.json"
+            "artifacts/regression-evidence/core-tests/test.log"
+            "artifacts/regression-evidence/core-tests/results.json"
+            "artifacts/regression-evidence/swift-tests/test.log"
+            "artifacts/regression-evidence/swift-tests/results.json"
+            "artifacts/regression-evidence/regression-evidence.py"
+          )
+          for path in "${required[@]}"; do
+            [[ -f "$path" && -s "$path" ]] || { echo "Required verified-upload input is absent or empty: $path" >&2; exit 1; }
+          done
       - name: Upload verified runnable app archive and matching evidence
         if: always() && steps.native_acceptance.outcome == 'success' && steps.evidence_safety.outputs.safe == 'true'
         uses: actions/upload-artifact@v4
@@ -202,4 +259,6 @@ jobs:
             artifacts/native-integration/
             artifacts/native-final-gates/
             artifacts/core-tests/
+            artifacts/swift-tests/
+            artifacts/regression-evidence/
           if-no-files-found: error

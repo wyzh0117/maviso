@@ -6,7 +6,8 @@ import {dirname,join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {deflateSync} from 'node:zlib';
-import {verifyReleaseEvidence} from '../../scripts/release-verify.mjs';
+import {fileURLToPath} from 'node:url';
+import {verifyReleaseEvidence,verifyModelLedgerEvidence} from '../../scripts/release-verify.mjs';
 const sha='a'.repeat(40),digest='b'.repeat(64);
 const formalCheckNames=['official catalog selected the explicitly requested model','formal real Keychain value can be read and updated','formal actual provider capability authentication','formal actual provider capability text','formal actual provider capability structuredOutput','formal actual provider capability image','formal authenticated text through actual Chat UI','formal search result explicitly adopted via UI','formal structured plan with actual image pixels produces real preview','formal generation returns to organizer, edits content and regenerates with real model','edited plan regenerates locally without another model request','four output formats complete real generation preview and UI export','formal configured task cancellation publishes no result','formal native HTML save and reopen retains synthetic content','formal provider error remains visible without losing draft','formal corrected model retries retained draft','owned temporary Keychain cleanup','owned worker exit confirmed'];
 const nativeGateNames=['workspace','editor','ime','import','save-picker','model-cancel','real-browser','public-media','acceptance-gaps','document-review','shipped-lifecycle'];
@@ -30,6 +31,7 @@ function nativeGateEvidence(){
 }
 function fixture(){return {manifest:{tag:'v0.1.0',sourceCommit:sha,acceptanceRunId:123,archiveSHA256:digest},run:{id:123,status:'completed',conclusion:'success',head_sha:sha,head_branch:'main',path:'.github/workflows/application.yml',event:'push',repository:{id:1435368889,full_name:'wyzh0117/maviso',private:true}},results:{status:'passed',checks:formalCheckNames.map(name=>({name,passed:true})),screenshots:['1.png','2.png','3.png','4.png','5.png'],ownedWorkerStopped:true,liveModelGate:{status:'passed',maximum:16,provider:'openai-compatible',baseURL:'https://maas.qianwenaiapi.com/compatible-mode/v1',origin:'https://maas.qianwenaiapi.com',model:'qwen3.8-flash',...formalTraffic(),credentialStore:'unique temporary real Keychain item',credentialCleanup:'deleted and absent',workerStopped:true,keychainCreated:true,keychainReadCount:2,keychainSuccessfulUpdates:1}},literalScan:'passed',keychainCleanup:'true',keychainRecovery:'recovered_and_absent',keychainRecoveries:{'invalid-key':'confirmed_absent','generation-race':'recovered_and_absent'},actualArchiveSHA256:digest,coreTests:{status:'passed',exitCode:0,sourceCommit:sha,command:'npm test',runtime:'packaged Node and media tools'},nativeGates:nativeGateEvidence(),invalidKey:{status:'passed',maximumModelRequests:1,provider:'openai-compatible',baseURL:'https://maas.qianwenaiapi.com/compatible-mode/v1',origin:'https://maas.qianwenaiapi.com',model:'qwen3.8-flash',http:[{count:1,maximum:1,method:'GET',path:'/compatible-mode/v1/models'}],httpOutcomes:[{count:1,maximum:1,method:'GET',path:'/compatible-mode/v1/models',phase:'response_headers',httpStatus:401,errorCategory:'authentication',elapsedMs:1}],credentialCleanup:'deleted and absent',workerStopped:true,checks:[{name:'O01 real Qwen invalid key returns 401 and stops without retry',passed:true}]},generationRace:{status:'passed',maximumModelRequests:6,provider:'openai-compatible',baseURL:'https://maas.qianwenaiapi.com/compatible-mode/v1',origin:'https://maas.qianwenaiapi.com',model:'qwen3.8-flash',realNetworkRequests:3,http:[1,2,3].map(count=>({count,maximum:6,method:'POST',path:'/compatible-mode/v1/chat/completions'})),httpOutcomes:[1,2,3].map(count=>({count,maximum:6,method:'POST',path:'/compatible-mode/v1/chat/completions',phase:'response_headers',httpStatus:200,errorCategory:null,elapsedMs:count})) as HTTPOutcome[],credentialCleanup:'deleted and absent',workerStopped:true,checks:['G04 real Qwen credential is confined to its owned Keychain item','G04 delayed generation cancels terminally without a result and retains the prior preview/task','G04 edited-plan regeneration replaces the preview locally without another model dispatch'].map(name=>({name,passed:true}))}};}
 type Evidence=ReturnType<typeof fixture>;
+function modelLedgerInput(evidence:Evidence){return {results:evidence.results,invalidKey:evidence.invalidKey,generationRace:evidence.generationRace};}
 function crc32(bytes:Buffer){let crc=0xffffffff;for(const byte of bytes){crc^=byte;for(let bit=0;bit<8;bit++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}return (crc^0xffffffff)>>>0;}
 function pngChunk(type:string,data:Buffer){const name=Buffer.from(type,'ascii'),length=Buffer.alloc(4),checksum=Buffer.alloc(4);length.writeUInt32BE(data.length);checksum.writeUInt32BE(crc32(Buffer.concat([name,data])));return Buffer.concat([length,name,data,checksum]);}
 function evidencePNG(seed:number,pixels=Buffer.alloc((640*3+1)*480)){const header=Buffer.alloc(13);header.writeUInt32BE(640,0);header.writeUInt32BE(480,4);header[8]=8;header[9]=2;const note=Buffer.from('screenshot-'+seed+' '+ 'x'.repeat(2048));return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),pngChunk('IHDR',header),pngChunk('tEXt',note),pngChunk('IDAT',deflateSync(pixels)),pngChunk('IEND',Buffer.alloc(0))]);}
@@ -92,9 +94,78 @@ test('shipped lifecycle binds LaunchServices activation to the owned PID before 
  }
 });
 
+test('shipped native picker evidence rejects the main-window toolbar false positive',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../../apps/macos/Tests/MavisoIntegrationTest/ShippedLifecycleGate.swift',import.meta.url),'utf8');
+ const compact=source.replace(/\/\/[^\n]*$/gm,'').replace(/\s+/g,'');
+ const nodeStart=compact.indexOf('privatestructShippedAXNode{'),nodeEnd=compact.indexOf('privatestructShippedAXPanel{',nodeStart);
+ const findStart=compact.indexOf('privatefuncfindPanel(kind:'),nativeStart=compact.indexOf('privatefuncisNativeFilePanel(',findStart),nativeEnd=compact.indexOf('privatefuncpress(',nativeStart);
+ assert(nodeStart>=0&&nodeEnd>nodeStart&&findStart>=0&&nativeStart>findStart&&nativeEnd>nativeStart);
+ const node=compact.slice(nodeStart,nodeEnd),find=compact.slice(findStart,nativeStart),native=compact.slice(nativeStart,nativeEnd);
+ assert.match(node,/letidentifier:String/,'AX nodes retain the native AXIdentifier');
+ assert.match(compact,/identifier:string\(kAXIdentifierAttributeasCFString\)/,'AXIdentifier is read from Accessibility, not inferred from labels');
+ assert.match(find,/forwindowinaxWindows\(\)whereisNativeFilePanel\(window,kind:kind\)/);
+ assert.match(find,/ShippedAXPanel\(window:window\.window,nodes:window\.nodes,kind:kind\)/);
+ assert.match(native,/letisNativeSurface=window\.window\.role=="AXSheet"\|\|\(window\.window\.role=="AXWindow"&&window\.window\.subrole=="AXDialog"\)/,'only a sheet or panel-specific dialog window can qualify');
+ assert.match(native,/letexpectedIdentifier=kind==\.open\?"open-panel":"save-panel"/);
+ assert.match(native,/guardisNativeSurface,window\.window\.identifier==expectedIdentifier,/,'the exact native panel identifier is mandatory');
+ assert.match(native,/\$0\.role=="AXButton"&&\$0\.identifier=="OKButton"/);
+ assert.match(native,/\$0\.role=="AXButton"&&\$0\.identifier=="CancelButton"/);
+ assert.match(native,/kind==\.open\{returnhasConfirm\}/);
+ assert.match(native,/returnhasConfirm&&window\.nodes\.contains\{\$0\.role=="AXTextField"&&\$0\.identifier=="saveAsNameTextField"\}/,'Save requires the native filename field, not any text field');
+ assert.match(native,/guardisNativeSurface,window\.window\.identifier==expectedIdentifier,window\.nodes\.contains\(where:\{\$0\.role=="AXButton"&&\$0\.identifier=="OKButton"\}\),window\.nodes\.contains\(where:\{\$0\.role=="AXButton"&&\$0\.identifier=="CancelButton"\}\)else\{returnfalse\}/,'all native panel guards fail closed together');
+ assert.doesNotMatch(find,/frame|width|1200|isPanelSurface|hasConfirm/,'no main-window width/title/surface heuristic may remain in picker detection');
+ assert.doesNotMatch(native,/AXStandardWindow|frame|width|1200|hasField/,'attempt20 AXStandardWindow + toolbar 打开 must never qualify');
+ const attempt20MainWindow={role:'AXWindow',subrole:'AXStandardWindow',width:1024,title:'新的工作空间 — 满视 Maviso',toolbarTitle:'打开'};
+ assert.equal(attempt20MainWindow.role==='AXSheet'||attempt20MainWindow.role==='AXWindow'&&attempt20MainWindow.subrole==='AXDialog',false,'the canonical failed-run main window is not a native panel surface');
+});
+
+test('shipped Go-to-Folder and first-run handling stay scoped to visible Accessibility controls',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../../apps/macos/Tests/MavisoIntegrationTest/ShippedLifecycleGate.swift',import.meta.url),'utf8');
+ const compact=source.replace(/\s+/g,'');
+ const prepareStart=compact.indexOf('privatefuncdismissFirstRunModelSettingsIfNeeded('),openStart=compact.indexOf('privatefuncopenColdBundle(',prepareStart),navigateStart=compact.indexOf('privatefuncnavigatePanel(',openStart),goStart=compact.indexOf('privatefuncfindGoToFolderField(',navigateStart),filenameStart=compact.indexOf('privatefuncenterFilename(',goStart);
+ assert(prepareStart>=0&&openStart>prepareStart&&navigateStart>openStart&&goStart>navigateStart&&filenameStart>goStart);
+ const prepare=compact.slice(prepareStart,openStart),open=compact.slice(openStart,navigateStart),navigate=compact.slice(navigateStart,goStart),go=compact.slice(goStart,filenameStart),filename=compact.slice(filenameStart,compact.indexOf('privatefuncreturnFromPanel(',filenameStart));
+ assert.ok(open.indexOf('tryawaitdismissFirstRunModelSettingsIfNeeded()')<open.indexOf('waitFor("nativeshippedOpenbutton"'),'first-run handling precedes native Open');
+ assert.match(prepare,/findButton\(title:"返回工作台"\)/);
+ assert.match(prepare,/findButton\(title:"放弃此连接"\)/);
+ assert.match(prepare,/tryrequireForegroundOwnedProcess\(\)/,'first-run controls retain exact foreground/security checks');
+ assert.doesNotMatch(prepare,/输入APIKey|获取模型|typeText|postKey|pasteText|evaluateJavaScript|WKWebView|maviso\.|bridge/i,'no credential entry, injected script or test bridge is used');
+ assert.match(navigate,/letapproved=tryrequireInside\(location,root:output\)/);
+ assert.ok(navigate.indexOf('tryrequireForegroundOwnedProcess()')<0,'navigation delegates HID guards to postKey/pasteText without bypassing them');
+ assert.match(go,/guardletcurrent=findPanel\(kind:panel\.kind\),CFEqual\(current\.window\.element,panel\.window\.element\)/,'the exact current genuine picker AX element is required');
+ assert.match(go,/candidate\.window\.identifier=="GoToWindow"/,'Go-to-Folder must be the native child sheet');
+ assert.match(go,/letbelongsToPicker=current\.nodes\.contains\{nodein/,'the child sheet must belong to the current genuine picker');
+ assert.match(go,/CFEqual\(node\.element,candidate\.window\.element\)/);
+ assert.match(go,/node\.identifier=="PathTextField"/,'the exact native path field is required');
+ assert.doesNotMatch(go,/axWindows\(\)\.flatMap|frame\?\.width\)<600/,'path lookup cannot fall back to the main window or a generic small sheet');
+ assert.doesNotMatch(navigate,/axWindows\(\)\.flatMap/,'exact-path polling is scoped through findGoToFolderField');
+ assert.match(filename,/\$0\.role=="AXTextField"&&\$0\.identifier=="saveAsNameTextField"/,'filename input cannot select search/tag/model fields');
+});
+
 test('releases only exact tested private-repo commit and scanned live acceptance archive',()=>{
  assert.deepEqual(verifyReleaseEvidence(fixture()),{tag:'v0.1.0',sourceCommit:sha,acceptanceRunId:123,archiveSHA256:digest});
 });
+test('shared model-ledger module and offline CLI enforce exact caps, endpoints and outcomes',()=>{
+ const evidence=fixture();
+ assert.deepEqual(verifyModelLedgerEvidence(modelLedgerInput(evidence)),{status:'verified',formalLiveRequests:15,invalidKeyRequests:1,generationRaceRequests:3});
+ for(const change of [
+  (x:Evidence)=>{x.results.liveModelGate.http[0].maximum=15;},
+  (x:Evidence)=>{x.results.liveModelGate.http[0].path='/v1/models';},
+  (x:Evidence)=>{x.invalidKey.httpOutcomes[0].elapsedMs=-1;},
+  (x:Evidence)=>{x.generationRace.http[0].maximum=5;},
+  (x:Evidence)=>{x.generationRace.http[0].method='GET';x.generationRace.http[0].path='/compatible-mode/v1/models';},
+  (x:Evidence)=>{x.generationRace.httpOutcomes[0].httpStatus=500;x.generationRace.httpOutcomes[0].errorCategory='service_unavailable';}
+ ]){const changed=fixture();change(changed);assert.throws(()=>verifyModelLedgerEvidence(modelLedgerInput(changed)));}
+ const verifier=fileURLToPath(new URL('../../scripts/release-verify.mjs',import.meta.url));
+ const valid=spawnSync(process.execPath,[verifier,'--model-ledgers'],{input:JSON.stringify(modelLedgerInput(evidence)),encoding:'utf8',timeout:30000});
+ assert.equal(valid.status,0,valid.stderr);assert.equal(JSON.parse(valid.stdout).status,'verified');
+ evidence.generationRace.http[0].path='/unexpected';evidence.generationRace.httpOutcomes[0].path='/unexpected';
+ const invalid=spawnSync(process.execPath,[verifier,'--model-ledgers'],{input:JSON.stringify(modelLedgerInput(evidence)),encoding:'utf8',timeout:30000});
+ assert.notEqual(invalid.status,0);assert.match(invalid.stderr,/Invalid bounded Qwen API accounting/);
+});
+
 test('rejects missing live acceptance, failed checks, leaked archive and undeleted key',()=>{
  for(const change of [(x:Evidence)=>x.results.liveModelGate.status='not_requested',(x:Evidence)=>x.results.checks[0].passed=false,(x:Evidence)=>x.literalScan='failed',(x:Evidence)=>x.keychainCleanup='false',(x:Evidence)=>x.actualArchiveSHA256='c'.repeat(64),(x:Evidence)=>x.results.screenshots=[],(x:Evidence)=>x.results.liveModelGate.http=[{count:17,maximum:16,method:'POST',path:'/chat/completions'}]]){const f=fixture();change(f);assert.throws(()=>verifyReleaseEvidence(f));}
 });
@@ -178,6 +249,41 @@ test('application CI requires core tests, every independent native gate and cras
  assert(recovery>live&&workflow.slice(recovery).includes('if: always()'));
  assert(workflow.includes('bash scripts/native-keychain-recover.sh "$BIN" "$OUT"'));
  assert(workflow.includes('artifacts/native-final-gates/\n            artifacts/core-tests/'));
+});
+
+test('application CI preserves Swift failure status and produces canonical same-job regression evidence',async()=>{
+ const {readFile}=await import('node:fs/promises');const workflow=await readFile(new URL('../../.github/workflows/application.yml',import.meta.url),'utf8');
+ const swift=workflow.indexOf('name: Test native boundary, recovery, and acceptance predicates before credentials');
+ const producer=workflow.indexOf('name: Produce canonical same-job regression evidence before credentials');
+ const live=workflow.indexOf('MAVISO_MODEL_TEST_KEY:');
+ assert(swift>0&&producer>swift&&live>producer);
+ const swiftBlock=workflow.slice(swift,producer);
+ assert.match(swiftBlock,/set -euo pipefail/);
+ assert.match(swiftBlock,/python3 - <<'PY' > artifacts\/swift-tests\/test\.log/,'the execution envelope must be written before appending test output');
+ const envelope=swiftBlock.slice(swiftBlock.indexOf("python3 - <<'PY'"),swiftBlock.indexOf('\n          PY'));
+ assert.match(envelope,/print\('MAVISO_EXECUTION_ENVELOPE '\+json\.dumps\(value,sort_keys=True,separators=\(',',':'\),allow_nan=False\),flush=True\)/);
+ for(const field of ["'schemaVersion':1","'runId':int(os.environ['GITHUB_RUN_ID'])","'runAttempt':int(os.environ['GITHUB_RUN_ATTEMPT'])","'headSha':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()","'command':'swift test --package-path apps/macos --configuration release'"])assert.ok(envelope.includes(field),field);
+ assert.match(swiftBlock,/swift test --package-path apps\/macos --configuration release 2>&1 \| tee -a artifacts\/swift-tests\/test\.log/);
+ assert.ok(swiftBlock.includes('STATUSES=("${PIPESTATUS[@]}")'),'both pipeline statuses must be captured before another command overwrites PIPESTATUS');
+ assert.ok(swiftBlock.includes('SWIFT_CODE=${STATUSES[0]}'));
+ assert.ok(swiftBlock.includes('TEE_CODE=${STATUSES[1]}'));
+ assert.match(swiftBlock,/swift_code==0 and tee_code==0/,'results pass only when Swift and tee both succeed');
+ assert.match(swiftBlock,/if \[\[ "\$SWIFT_CODE" != 0 \]\]; then\n\s+exit "\$SWIFT_CODE"\n\s+fi\n\s+exit "\$TEE_CODE"/,'Swift failure takes precedence, while tee failure still fails the step');
+ assert.ok(!swiftBlock.includes('continue-on-error'));
+ const producerBlock=workflow.slice(producer,workflow.indexOf('name: Upload secret-free build',producer));
+ for(const argument of ['--core-log artifacts/core-tests/test.log','--core-results artifacts/core-tests/results.json','--swift-log artifacts/swift-tests/test.log','--swift-results artifacts/swift-tests/results.json','--archive dist/Maviso-macos26-arm64.zip','--archive-sidecar dist/Maviso-macos26-arm64.zip.sha256','--output artifacts/regression-evidence'])assert.ok(producerBlock.includes(argument),argument);
+ assert.ok(producerBlock.includes('python3 scripts/regression-evidence.py'));
+ const verified=workflow.indexOf('name: Upload verified runnable app archive and matching evidence');
+ const preflight=workflow.indexOf('name: Require nonempty verified archive and canonical regression evidence',producer);
+ assert.ok(preflight>producer&&verified>preflight,'verified upload must be preceded by its nonempty-input preflight');
+ const preflightBlock=workflow.slice(preflight,verified);
+ assert.match(preflightBlock,/if: always\(\) && steps\.native_acceptance\.outcome == 'success' && steps\.evidence_safety\.outputs\.safe == 'true'/);
+ assert.match(preflightBlock,/set -euo pipefail/);
+ assert.match(preflightBlock,/\[\[ -f "\$path" && -s "\$path" \]\] \|\|.*exit 1/,'missing or empty verified inputs must block upload');
+ for(const path of ['dist/Maviso-macos26-arm64.zip','dist/Maviso-macos26-arm64.zip.sha256','artifacts/regression-evidence/ci-regression-binding.json','artifacts/regression-evidence/postbuild-regression-summary.json','artifacts/regression-evidence/skipped-tests-review.json','artifacts/regression-evidence/core-tests/test.log','artifacts/regression-evidence/core-tests/results.json','artifacts/regression-evidence/swift-tests/test.log','artifacts/regression-evidence/swift-tests/results.json','artifacts/regression-evidence/regression-evidence.py'])assert.ok(preflightBlock.includes('"'+path+'"'),path);
+ const uploadBlock=workflow.slice(verified);
+ assert.ok(uploadBlock.includes('artifacts/core-tests/\n            artifacts/swift-tests/\n            artifacts/regression-evidence/'));
+ assert.ok(uploadBlock.includes('if-no-files-found: error'));
 });
 
 test('CI-only Pinyin preflight enables the parent before the mode and preserves the strict IME gate',async()=>{

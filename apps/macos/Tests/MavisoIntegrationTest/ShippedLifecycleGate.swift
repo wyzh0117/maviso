@@ -24,6 +24,7 @@ private struct ShippedAXNode {
     let element: AXUIElement
     let role: String
     let subrole: String
+    let identifier: String
     let title: String
     let description: String
     let help: String
@@ -39,9 +40,12 @@ private struct ShippedAXNode {
     }
 }
 
+private enum ShippedPanelKind { case open, save }
+
 private struct ShippedAXPanel {
     let window: ShippedAXNode
     let nodes: [ShippedAXNode]
+    let kind: ShippedPanelKind
 }
 
 private struct ShippedOwnedProcess {
@@ -581,8 +585,28 @@ private final class ShippedLifecycleHarness {
         try? stderr.close()
     }
 
+    private func dismissFirstRunModelSettingsIfNeeded() async throws {
+        // A fresh HOME presents model setup in the WebView welcome pane, not as
+        // an NSOpenPanel/AXSheet. The native Open action also leaves the settings
+        // page. Handle only these visible, non-credential Accessibility controls.
+        if let back = findButton(title: "返回工作台") {
+            try requireForegroundOwnedProcess()
+            try await press(back)
+            _ = try await waitFor("model settings returns to the workspace", seconds: 10) {
+                self.findButton(title: "返回工作台") == nil
+            }
+            actions.append("Left the first-run model settings page through its visible Accessibility '返回工作台' control.")
+        }
+        if let discard = findButton(title: "放弃此连接") {
+            try requireForegroundOwnedProcess()
+            try await press(discard)
+            actions.append("Discarded the unconfigured first-run model connection draft through its visible Accessibility '放弃此连接' control; no credential control was used.")
+        }
+    }
+
     private func openColdBundle(_ input: ShippedLifecycleInput) async throws {
         verifier.mark("shipped-lifecycle-find-open-button")
+        try await dismissFirstRunModelSettingsIfNeeded()
         let open = try await waitFor("native shipped Open button", seconds: 30) { self.findButton(title: "打开") }
         verifier.mark("shipped-lifecycle-press-open-button")
         try await press(open)
@@ -647,38 +671,50 @@ private final class ShippedLifecycleHarness {
         try await returnFromPanel(panel, kind: kind)
     }
 
-    private func navigatePanel(_: ShippedAXPanel, to location: URL) async throws {
+    private func navigatePanel(_ panel: ShippedAXPanel, to location: URL) async throws {
         let approved = try requireInside(location, root: output)
         try await activateActiveProcess()
         try await postKey(5, flags: [.maskCommand, .maskShift])
         await verifier.pause(450)
         let pathField = try await waitFor("native Go-to-Folder accessibility field", seconds: 8) {
-            self.axWindows().first(where: { self.isPanelSurface($0.window) && ($0.window.frame?.width ?? 0) < 600 })?.nodes.first { $0.role == "AXTextField" && ($0.frame?.width ?? 0) > 100 }
+            self.findGoToFolderField(in: panel)
         }
         try await click(pathField)
         try await postKey(0, flags: .maskCommand)
         await verifier.pause(250)
         try await pasteText(approved.path)
         _ = try await waitFor("native Go-to-Folder field shows the exact owned path", seconds: 8) {
-            self.axWindows().flatMap({ $0.nodes }).contains { $0.role == "AXTextField" && $0.value == approved.path }
+            self.findGoToFolderField(in: panel)?.value == approved.path
         }
         try await postKey(36)
         _ = try await waitFor("native Go-to-Folder accepts the exact owned path", seconds: 8) {
-            !self.axWindows().flatMap({ $0.nodes }).contains { $0.role == "AXTextField" && $0.value == approved.path }
+            self.findGoToFolderField(in: panel)?.value != approved.path
         }
         await verifier.pause(300)
         actions.append("Navigated a normal native panel to \(approved.path) using Command-Shift-G and HID text input.")
     }
 
+    private func findGoToFolderField(in panel: ShippedAXPanel) -> ShippedAXNode? {
+        guard let current = findPanel(kind: panel.kind), CFEqual(current.window.element, panel.window.element) else { return nil }
+        // GoToWindow is a child AXSheet of the actual picker. Never search the
+        // main Maviso window or an unrelated settings/model-settings surface.
+        for candidate in axWindows() {
+            guard isPanelSurface(candidate.window), candidate.window.identifier == "GoToWindow" else { continue }
+            let belongsToPicker = current.nodes.contains { node in
+                CFEqual(node.element, candidate.window.element)
+            }
+            if belongsToPicker {
+                return candidate.nodes.first { node in
+                    node.role == "AXTextField" && node.identifier == "PathTextField" && (node.frame?.width ?? 0) > 100
+                }
+            }
+        }
+        return nil
+    }
+
     private func enterFilename(_ panel: ShippedAXPanel, filename: String) async throws {
         guard filename.range(of: "^[A-Za-z0-9._-]{1,100}\\.(md|txt)$", options: .regularExpression) != nil else { throw HostError.invalid("Unsafe shipped save filename") }
-        let fields = panel.nodes.filter { $0.frame != nil && ["AXTextField", "AXComboBox"].contains($0.role) && $0.subrole != "AXSearchField" && $0.description != "tag editor" }
-        let field: ShippedAXNode?
-        if let label = panel.nodes.firstIndex(where: { $0.value == "Save As:" || $0.title.contains("文件名") || $0.description.contains("文件名") }) {
-            field = panel.nodes.dropFirst(label + 1).first { ["AXTextField", "AXComboBox"].contains($0.role) && $0.subrole != "AXSearchField" && $0.description != "tag editor" }
-        } else {
-            field = fields.max(by: { ($0.frame?.maxX ?? -1) < ($1.frame?.maxX ?? -1) })
-        }
+        let field = panel.nodes.first { $0.role == "AXTextField" && $0.identifier == "saveAsNameTextField" && $0.frame != nil }
         guard let field, field.frame != nil else { throw HostError.unavailable("Native filename field is not externally accessible") }
         try await click(field)
         try await postKey(0, flags: .maskCommand)
@@ -940,18 +976,28 @@ private final class ShippedLifecycleHarness {
         return nil
     }
 
-    private enum ShippedPanelKind { case open, save }
-
     private func findPanel(kind: ShippedPanelKind) -> ShippedAXPanel? {
-        let confirmTitles: [String] = kind == .open ? ["打开", "Choose", "Open"] : ["存储", "Save", "另存为"]
-        for window in axWindows() {
-            let isSheet = isPanelSurface(window.window)
-            let hasConfirm = window.nodes.contains { confirmTitles.contains($0.title) }
-            let hasField = window.nodes.contains { ["AXTextField", "AXComboBox"].contains($0.role) }
-            if isSheet && hasConfirm && (kind == .open || hasField) { return ShippedAXPanel(window: window.window, nodes: window.nodes) }
-            if window.window.role == "AXWindow", hasConfirm, (kind == .open || hasField), (window.window.frame?.width ?? 0) < 1200 { return ShippedAXPanel(window: window.window, nodes: window.nodes) }
+        for window in axWindows() where isNativeFilePanel(window, kind: kind) {
+            return ShippedAXPanel(window: window.window, nodes: window.nodes, kind: kind)
         }
         return nil
+    }
+
+    private func isNativeFilePanel(_ window: (window: ShippedAXNode, nodes: [ShippedAXNode]), kind: ShippedPanelKind) -> Bool {
+        let expectedIdentifier = kind == .open ? "open-panel" : "save-panel"
+        let isNativeSurface = window.window.role == "AXSheet" ||
+            (window.window.role == "AXWindow" && window.window.subrole == "AXDialog")
+        // Window width and a localized button title are not panel evidence: the
+        // main 1024pt Maviso AXStandardWindow has a toolbar button named 打开.
+        guard isNativeSurface, window.window.identifier == expectedIdentifier,
+              window.nodes.contains(where: { $0.role == "AXButton" && $0.identifier == "OKButton" }),
+              window.nodes.contains(where: { $0.role == "AXButton" && $0.identifier == "CancelButton" }) else {
+            return false
+        }
+        let confirmTitles: [String] = kind == .open ? ["打开", "Choose", "Open"] : ["存储", "Save", "另存为"]
+        let hasConfirm = window.nodes.contains { confirmTitles.contains($0.title) }
+        if kind == .open { return hasConfirm }
+        return hasConfirm && window.nodes.contains { $0.role == "AXTextField" && $0.identifier == "saveAsNameTextField" }
     }
 
     private func press(_ node: ShippedAXNode) async throws {
@@ -1135,12 +1181,12 @@ private final class ShippedLifecycleHarness {
             }
         }
         let enabledValue = attribute(kAXEnabledAttribute as CFString) as? Bool
-        return ShippedAXNode(element: element, role: string(kAXRoleAttribute as CFString), subrole: string(kAXSubroleAttribute as CFString), title: string(kAXTitleAttribute as CFString), description: string(kAXDescriptionAttribute as CFString), help: string(kAXHelpAttribute as CFString), value: string(kAXValueAttribute as CFString), roleDescription: string(kAXRoleDescriptionAttribute as CFString), enabled: enabledValue ?? true, frame: frame)
+        return ShippedAXNode(element: element, role: string(kAXRoleAttribute as CFString), subrole: string(kAXSubroleAttribute as CFString), identifier: string(kAXIdentifierAttribute as CFString), title: string(kAXTitleAttribute as CFString), description: string(kAXDescriptionAttribute as CFString), help: string(kAXHelpAttribute as CFString), value: string(kAXValueAttribute as CFString), roleDescription: string(kAXRoleDescriptionAttribute as CFString), enabled: enabledValue ?? true, frame: frame)
     }
 
     private func writeAXEvidence(_ name: String) throws {
         let nodes = axWindows().flatMap({ $0.nodes }).prefix(600).map { node -> [String: Any] in
-            var value: [String: Any] = ["role": node.role, "subrole": node.subrole, "title": String(node.title.prefix(240)), "description": String(node.description.prefix(240)), "help": String(node.help.prefix(240)), "value": String(node.value.prefix(500)), "enabled": node.enabled]
+            var value: [String: Any] = ["role": node.role, "subrole": node.subrole, "identifier": node.identifier, "title": String(node.title.prefix(240)), "description": String(node.description.prefix(240)), "help": String(node.help.prefix(240)), "value": String(node.value.prefix(500)), "enabled": node.enabled]
             if let frame = node.frame { value["frame"] = ["x": frame.minX, "y": frame.minY, "width": frame.width, "height": frame.height] }
             return value
         }

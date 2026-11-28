@@ -127,6 +127,23 @@ function formalModelEvidence(gate){
  }
  assert(invalidIndex>=0&&posts.some(x=>x.index>invalidIndex&&x.status>=200&&x.status<300),'Invalid-model rejection and corrected retry are not both evidenced');
 }
+export function verifyModelLedgerEvidence(input){
+ const {results:e,invalidKey,generationRace}=input??{};
+ assert(e?.status==='passed','Native acceptance did not pass');passedChecks(e,'Native acceptance',formalChecks);
+ formalModelEvidence(e.liveModelGate);
+ assert(e.liveModelGate.credentialStore==='unique temporary real Keychain item'&&e.liveModelGate.credentialCleanup==='deleted and absent'&&e.liveModelGate.workerStopped===true&&e.ownedWorkerStopped===true,'Formal credential or worker cleanup unverified');
+ assert(e.liveModelGate.keychainCreated===true&&e.liveModelGate.keychainReadCount>=1&&e.liveModelGate.keychainSuccessfulUpdates>=1,'Real Keychain create/read/update evidence missing');
+ assert(invalidKey?.status==='passed'&&invalidKey.maximumModelRequests===1,'Real invalid-key acceptance missing');exactTarget(invalidKey,'Invalid-key acceptance');passedChecks(invalidKey,'Invalid-key acceptance',['O01 real Qwen invalid key returns 401 and stops without retry']);
+ const invalidHTTP=sequentialHTTP(invalidKey.http,1),invalidOutcomes=matchedHTTPOutcomes(invalidHTTP,invalidKey.httpOutcomes,1,'Invalid-key acceptance');
+ assert(invalidHTTP.length===1&&invalidHTTP[0].method==='GET'&&invalidOutcomes[0].phase==='response_headers'&&invalidOutcomes[0].httpStatus===401&&invalidOutcomes[0].errorCategory==='authentication','Invalid-key request/outcome accounting is invalid');
+ assert(invalidKey.credentialCleanup==='deleted and absent'&&invalidKey.workerStopped===true,'Invalid-key cleanup unverified');
+ assert(generationRace?.status==='passed'&&generationRace.maximumModelRequests===6,'Real generation-race acceptance missing');exactTarget(generationRace,'Generation-race acceptance');passedChecks(generationRace,'Generation-race acceptance',['G04 real Qwen credential is confined to its owned Keychain item','G04 delayed generation cancels terminally without a result and retains the prior preview/task','G04 edited-plan regeneration replaces the preview locally without another model dispatch']);
+ const raceHTTP=sequentialHTTP(generationRace.http,6),raceOutcomes=matchedHTTPOutcomes(raceHTTP,generationRace.httpOutcomes,6,'Generation-race acceptance',true);
+ assert(raceHTTP.every(x=>x.method==='POST'&&x.path===CHAT_PATH)&&generationRace.realNetworkRequests===raceHTTP.length,'Generation-race HTTP accounting is invalid');
+ assert(raceOutcomes.every(x=>x.phase==='transport_failure'||x.httpStatus>=200&&x.httpStatus<300),'Generation-race contains an unexpected provider failure');
+ assert(generationRace.credentialCleanup==='deleted and absent'&&generationRace.workerStopped===true,'Generation-race cleanup unverified');
+ return {status:'verified',formalLiveRequests:e.liveModelGate.http.length,invalidKeyRequests:invalidHTTP.length,generationRaceRequests:raceHTTP.length};
+}
 export function verifyReleaseEvidence(input){
  const {manifest:m,run:r,results:e,literalScan,keychainCleanup,keychainRecovery,keychainRecoveries,actualArchiveSHA256,coreTests,nativeGates,invalidKey,generationRace,evidenceDigests}=input;
  assert(m&&/^v\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(m.tag),'Invalid immutable release version');
@@ -136,11 +153,8 @@ export function verifyReleaseEvidence(input){
  assert(r?.id===m.acceptanceRunId&&r.status==='completed'&&r.conclusion==='success','Acceptance workflow did not complete successfully');
  assert(r.repository?.id===1435368889&&r.repository.full_name==='wyzh0117/maviso'&&r.repository.private===true,'Unexpected repository or visibility');
  assert(r.head_sha===m.sourceCommit&&r.head_branch==='main'&&r.path==='.github/workflows/application.yml'&&['push','workflow_dispatch'].includes(r.event),'Artifact is not the trusted full application acceptance run');
- assert(e?.status==='passed','Native acceptance did not pass');passedChecks(e,'Native acceptance',formalChecks);
  assert(Array.isArray(e.screenshots)&&e.screenshots.length>=5,'Actual native UI evidence missing');
- formalModelEvidence(e.liveModelGate);
- assert(e.liveModelGate.credentialStore==='unique temporary real Keychain item'&&e.liveModelGate.credentialCleanup==='deleted and absent'&&e.liveModelGate.workerStopped===true&&e.ownedWorkerStopped===true,'Formal credential or worker cleanup unverified');
- assert(e.liveModelGate.keychainCreated===true&&e.liveModelGate.keychainReadCount>=1&&e.liveModelGate.keychainSuccessfulUpdates>=1,'Real Keychain create/read/update evidence missing');
+ verifyModelLedgerEvidence({results:e,invalidKey,generationRace});
  assert(plain(literalScan,'Credential literal scan missing').trim()==='passed','Credential literal scan did not pass');
  assert(plain(keychainCleanup,'Keychain cleanup missing').trim()==='true','Temporary native Keychain cleanup unverified');
  assert(recoveryStates.has(plain(keychainRecovery,'Keychain recovery missing').trim()),'Post-run Keychain absence was not confirmed');
@@ -156,15 +170,6 @@ export function verifyReleaseEvidence(input){
   assert(result?.status===expected&&entry.status===expected&&entry.checks===result.checks.length&&entry.screenshots===(result.screenshots?.length??0),'Native gate evidence mismatch for '+name);
   passedChecks(result,'Native gate '+name);
  }
- assert(invalidKey?.status==='passed'&&invalidKey.maximumModelRequests===1,'Real invalid-key acceptance missing');exactTarget(invalidKey,'Invalid-key acceptance');passedChecks(invalidKey,'Invalid-key acceptance',['O01 real Qwen invalid key returns 401 and stops without retry']);
- const invalidHTTP=sequentialHTTP(invalidKey.http,1),invalidOutcomes=matchedHTTPOutcomes(invalidHTTP,invalidKey.httpOutcomes,1,'Invalid-key acceptance');
- assert(invalidHTTP.length===1&&invalidHTTP[0].method==='GET'&&invalidOutcomes[0].phase==='response_headers'&&invalidOutcomes[0].httpStatus===401&&invalidOutcomes[0].errorCategory==='authentication','Invalid-key request/outcome accounting is invalid');
- assert(invalidKey.credentialCleanup==='deleted and absent'&&invalidKey.workerStopped===true,'Invalid-key cleanup unverified');
- assert(generationRace?.status==='passed'&&generationRace.maximumModelRequests===6,'Real generation-race acceptance missing');exactTarget(generationRace,'Generation-race acceptance');passedChecks(generationRace,'Generation-race acceptance',['G04 real Qwen credential is confined to its owned Keychain item','G04 delayed generation cancels terminally without a result and retains the prior preview/task','G04 edited-plan regeneration replaces the preview locally without another model dispatch']);
- const raceHTTP=sequentialHTTP(generationRace.http,6),raceOutcomes=matchedHTTPOutcomes(raceHTTP,generationRace.httpOutcomes,6,'Generation-race acceptance',true);
- assert(raceHTTP.every(x=>x.method==='POST'&&x.path===CHAT_PATH)&&generationRace.realNetworkRequests===raceHTTP.length,'Generation-race HTTP accounting is invalid');
- assert(raceOutcomes.every(x=>x.phase==='transport_failure'||x.httpStatus>=200&&x.httpStatus<300),'Generation-race contains an unexpected provider failure');
- assert(generationRace.credentialCleanup==='deleted and absent'&&generationRace.workerStopped===true,'Generation-race cleanup unverified');
  assert(actualArchiveSHA256===m.archiveSHA256,'Download archive differs from approved acceptance bytes');
  if(evidenceDigests){assert(evidenceDigests&&typeof evidenceDigests==='object'&&!Array.isArray(evidenceDigests),'Evidence digest inventory missing');const entries=Object.entries(evidenceDigests);assert(entries.length>=8&&entries.every(([path,digest])=>typeof path==='string'&&path.length>0&&sha256.test(digest)),'Evidence digest inventory is invalid');assert(new Set(entries.map(([,digest])=>digest)).size>=5,'Actual screenshot evidence is not distinct');}
  const verified={tag:m.tag,sourceCommit:m.sourceCommit,acceptanceRunId:m.acceptanceRunId,archiveSHA256:m.archiveSHA256};
@@ -172,8 +177,14 @@ export function verifyReleaseEvidence(input){
  return verified;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
- try{
-  assert(process.argv.length===5,'Usage: release-verify.mjs manifest.json run.json downloaded-artifact-directory');
+ if(process.argv[2]==='--model-ledgers'&&process.argv.length===3){
+  try{
+   const chunks=[];let bytes=0;for await(const chunk of process.stdin){bytes+=chunk.length;assert(bytes<=134217728,'Model ledger input is too large');chunks.push(chunk);}
+   const input=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+   console.log(JSON.stringify(verifyModelLedgerEvidence(input)));
+  }catch(error){console.error('Model ledger verification failed:',error.message);process.exitCode=1;}
+ }else try{
+  assert(process.argv.length===5,'Usage: release-verify.mjs [--model-ledgers | manifest.json run.json downloaded-artifact-directory]');
   const directory=resolve(process.argv[4]),artifactRoot=await lstat(directory);
   assert(artifactRoot.isDirectory()&&!artifactRoot.isSymbolicLink(),'Downloaded artifact root is not a plain directory');
   const digests={},json=async relativePath=>readJSONEvidence(directory,relativePath,'Release evidence '+relativePath,digests);
