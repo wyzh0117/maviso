@@ -42,7 +42,21 @@ def contains_home(stream, needles):
         tail = block[-overlap:] if overlap else b""
 
 
+# The yt-dlp one-dir runtime is a third-party distribution shipped verbatim and
+# authenticated by its pinned distributionTreeSha256 during packaging
+# (native-build.sh verifies the tree before signing). Its compiled Python
+# extensions embed the upstream build machine's source paths (for example a CI
+# runner home such as /Users/runner/work/pycryptodome/...), which are baked into
+# the pinned artifact and are not this build operator's private paths. Exempt
+# only that subtree's regular-file content from the home-path scan; file names,
+# symlink targets and every other bundled file (all first-party content and the
+# rest of the runtime) remain fully scanned, so a genuine local-path leak still
+# fails closed.
+PINNED_THIRD_PARTY_RUNTIME = ("Contents", "Resources", "Runtime", "bin", "yt-dlp-onedir")
+
+
 def scan_bundle(app, needles):
+    pinned_root = app.joinpath(*PINNED_THIRD_PARTY_RUNTIME)
     for directory, names, files in os.walk(app, followlinks=False):
         for name in list(names) + files:
             item = Path(directory) / name
@@ -55,6 +69,8 @@ def scan_bundle(app, needles):
                 if name in names:
                     names.remove(name)
             elif item.is_file():
+                if item.is_relative_to(pinned_root):
+                    continue
                 with item.open("rb") as source:
                     if contains_home(source, needles):
                         return True
