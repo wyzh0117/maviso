@@ -139,32 +139,51 @@ test('application CI requires core tests, every independent native gate and cras
  assert(workflow.includes('artifacts/native-final-gates/\n            artifacts/core-tests/'));
 });
 
-test('CI-only Pinyin preflight fails closed without selecting an input source or writing preferences',async()=>{
+test('CI-only Pinyin preflight enables the parent before the mode and preserves the strict IME gate',async()=>{
  const {readFile}=await import('node:fs/promises');
- const script=await readFile(new URL('../../scripts/ci-enable-pinyin.swift',import.meta.url),'utf8');
+ const [script,gate]=await Promise.all([
+  readFile(new URL('../../scripts/ci-enable-pinyin.swift',import.meta.url),'utf8'),
+  readFile(new URL('../../apps/macos/Tests/MavisoIntegrationTest/IMEGate.swift',import.meta.url),'utf8')
+ ]);
  const guard=script.indexOf('guard ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true"');
  const firstCarbonCall=script.indexOf('TISCreateInputSourceList');
  assert(guard>=0&&guard<firstCarbonCall);
  assert.match(script,/CI-only Pinyin preflight requires GITHUB_ACTIONS=true; refusing to run outside GitHub Actions\./);
  assert.match(script,/let identifier = "com\.apple\.inputmethod\.SCIM\.ITABC"/);
- assert.ok(script.includes('TISCreateInputSourceList(nil, true)'));
+ assert.ok(script.includes('let installedFilter = [kTISPropertyInputSourceID: identifier] as CFDictionary'));
+ assert.ok(script.includes('TISCreateInputSourceList(installedFilter, true)'));
  assert.ok(script.includes('TISCreateInputSourceList(nil, false)'));
- assert.ok(script.includes('kTISPropertyInputSourceID'));
- assert.ok(script.includes('kTISPropertyInputSourceIsEnabled'));
- assert.match(script,/repeat \{[\s\S]*TISCreateInputSourceList\(nil, false\)[\s\S]*Thread\.sleep\(forTimeInterval: pollInterval\)[\s\S]*\} while Date\(\) < deadline/);
- assert.equal(script.match(/TISEnableInputSource\(source\)/g)?.length,1);
- const alreadyEnabledStart=script.indexOf('if isEnabled(source) {'),disabledStart=script.indexOf('} else {',alreadyEnabledStart),verificationStart=script.indexOf('let deadline =');
- assert(alreadyEnabledStart>=0&&disabledStart>alreadyEnabledStart&&verificationStart>disabledStart);
- assert(!script.slice(alreadyEnabledStart,disabledStart).includes('TISEnableInputSource'));
- assert(script.slice(disabledStart,verificationStart).includes('TISEnableInputSource(source)'));
- assert.doesNotMatch(script,/TISSelectInputSource|TISCopyCurrentKeyboard|TISDisableInputSource|UserDefaults|\.defaults|defaults write/);
+ for(const property of ['kTISPropertyInputSourceID','kTISPropertyInputSourceType','kTISPropertyBundleID','kTISPropertyInputSourceIsEnableCapable','kTISTypeKeyboardInputMode','kTISTypeKeyboardInputMethodModeEnabled'])assert.ok(script.includes(property),property);
+ assert.doesNotMatch(script,/kTISPropertyInputSourceIsEnabled/,'installed-source IsEnabled is not proof of enabled-list membership');
+ const parentCall=script.indexOf('TISEnableInputSource(parent)'),modeCall=script.indexOf('TISEnableInputSource(source)');
+ assert.equal(script.match(/TISEnableInputSource\(/g)?.length,2);
+ assert(parentCall>=0&&modeCall>parentCall,'the parent input method must be enabled before the Pinyin mode');
+ const verificationStart=script.indexOf('let deadline ='),verificationEnd=script.indexOf('let detail =');
+ const verification=script.slice(verificationStart,verificationEnd);
+ assert.match(verification,/repeat \{[\s\S]*TISCreateInputSourceList\(nil, false\)[\s\S]*enabled\.contains\(where: \{ sourceID\(\$0\) == identifier \}\)[\s\S]*exit\(0\)[\s\S]*TISEnableInputSource\(parent\)[\s\S]*\} else if !modeEnableRequested[\s\S]*TISEnableInputSource\(source\)[\s\S]*Thread\.sleep\(forTimeInterval: pollInterval\)[\s\S]*\} while Date\(\) < deadline/);
+ assert.ok(verification.includes('!enabled.contains(where: { sourceID($0) == parentID })'));
+ assert.doesNotMatch(verification,/\bcontinue\b/,'enumeration failures must still reach the deadline check');
+ const initialCheck=script.indexOf('guard let initiallyEnabled = enabledInputSources()'),installedLookup=script.indexOf('let installedFilter =');
+ assert(initialCheck>=0&&installedLookup>initialCheck&&parentCall>installedLookup);
+ const fastPath=script.slice(initialCheck,installedLookup);
+ assert.match(fastPath,/if initiallyEnabled\.contains\(where: \{ sourceID\(\$0\) == identifier \}\)[\s\S]*exit\(0\)/,'an already-enabled runner must be read-only');
+ assert.doesNotMatch(script,/TISSelectInputSource|TISCopyCurrentKeyboard|TISDisableInputSource|UserDefaults|\.defaults|defaults write|TISRegisterInputSource/);
  assert.doesNotMatch(script,/continue-on-error|\|\| true|try[?!]/);
  for(const message of [
+  'Cannot enumerate enabled native input sources; refusing to run the IME gate.',
   'Cannot enumerate installed native input sources; refusing to run the IME gate.',
-  String.raw`Required Pinyin input source \(identifier) is not installed; provision Pinyin in the macOS runner image before IME acceptance.`,
+  String.raw`Required Pinyin input source \(identifier) is not installed uniquely; provision Pinyin in the macOS runner image before IME acceptance.`,
+  String.raw`Required Pinyin input source \(identifier) is not a keyboard input mode on this runner; refusing to run the IME gate.`,
+  String.raw`Required Pinyin input source \(identifier) cannot be programmatically enabled; refusing to run the IME gate.`,
+  String.raw`Cannot uniquely identify the parent input method for \(identifier); refusing to run the IME gate.`,
+  String.raw`Cannot enable parent input method \(parentID) for \(identifier) (OSStatus \(status)); refusing to run the IME gate.`,
   String.raw`Cannot enable required Pinyin input source \(identifier) (OSStatus \(status)); refusing to run the IME gate.`,
-  String.raw`Pinyin input source \(identifier) did not become enabled within \(verificationSeconds) seconds; refusing to run the IME gate.`
+  String.raw`Pinyin input source \(identifier) did not become enabled within \(verificationSeconds) seconds after provisioning parent \(parentID); refusing to run the IME gate.`
  ])assert.ok(script.includes(message),message);
+ assert.match(gate,/let identifier="com\.apple\.inputmethod\.SCIM\.ITABC"/);
+ assert.ok(gate.indexOf('TISCreateInputSourceList(nil,false)')>=0);
+ assert.ok(gate.indexOf('TISCreateInputSourceList(nil,false)')<gate.indexOf('TISSelectInputSource(source)'));
+ assert.ok(gate.includes('Required Pinyin input source is unavailable'));
 });
 
 test('application CI runs the fail-closed Pinyin preflight immediately before independent native gates',async()=>{
