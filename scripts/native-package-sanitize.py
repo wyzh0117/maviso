@@ -110,6 +110,51 @@ def load_dependencies(binary):
     return [line.strip().split(" (compatibility version ", 1)[0] for line in lines[1:] if line.strip()]
 
 
+# SwiftPM shipped with Xcode 26.6 (Swift 6.2) generates a resource-bundle accessor
+# that embeds the absolute build-scratch path as a plain string literal:
+#   let buildPath = "<scratch>/.../<Package>_<Target>.bundle"
+# A string literal is not a #file, so -file-prefix-map does not remap it. When the
+# checkout lives under the operator home (a CI runner such as /Users/runner/work/...)
+# that home path is baked into the first-party executables and the privacy scan
+# matches it. Newer SwiftPM (Xcode 27 / Swift 6.4) replaced the literal with a
+# runtime candidate search, which is why a local build can look clean while CI fails.
+# The literal is only a dead development fallback: the shipped app resolves resources
+# through Bundle.main.resourceURL/NativeResources (ResourceHost.swift) and never
+# evaluates Bundle.module, so erasing it cannot affect the released product.
+# Erase the home-root prefix of that specific SwiftPM resource-bundle literal in
+# place, preserving its byte length so Mach-O offsets and the subsequent ad-hoc
+# signature stay valid. Only an absolute home-rooted path ending in a SwiftPM
+# <Package>_<Target>.bundle under a release/ or debug/ build-product directory is
+# touched; every other home-path occurrence (any genuine first-party private leak)
+# is left intact and still fails the scan closed.
+def neutralize_swiftpm_resource_build_path(binary, roots):
+    data = binary.read_bytes()
+    original = data
+    for root in roots:
+        needle = root.encode()
+        if not needle:
+            continue
+        search = 0
+        while True:
+            index = data.find(needle, search)
+            if index < 0:
+                break
+            end = data.find(b"\0", index)
+            if end < 0:
+                end = len(data)
+            literal = data[index:end]
+            basename = literal.rsplit(b"/", 1)[-1]
+            if (
+                literal.endswith(b".bundle")
+                and b"_" in basename
+                and (b"/release/" in literal or b"/debug/" in literal)
+            ):
+                data = data[:index] + b"\0" * len(needle) + data[index + len(needle):]
+            search = index + len(needle)
+    if data != original:
+        binary.write_bytes(data)
+
+
 def strip_first_party_binary(binary, roots):
     dependencies_before = load_dependencies(binary)
     run_tool(["xcrun", "strip", "-S", str(binary)])
@@ -123,6 +168,7 @@ def strip_first_party_binary(binary, roots):
         raise PackagePathError
     if any(is_home_path(value, roots) for value in load_rpaths(binary)):
         raise PackagePathError
+    neutralize_swiftpm_resource_build_path(binary, roots)
 
 
 def sanitize(app, roots):
