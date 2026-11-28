@@ -1060,8 +1060,10 @@ private final class ShippedLifecycleHarness {
     private func activateActiveProcess() async throws {
         guard let pid = activePID, let process = activeProcess, process.isRunning,
               let running = NSRunningApplication(processIdentifier: process.processIdentifier) else { throw HostError.unavailable("Shipped child is not running") }
-        _ = running.activate(options: [.activateAllWindows])
-        _ = try await waitFor("shipped child is foreground", seconds: 10) { Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1) == pid }
+        _ = try await waitFor("shipped child is foreground", seconds: 10) {
+            _ = running.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+            return Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1) == pid
+        }
         let application = AXUIElementCreateApplication(process.processIdentifier)
         _ = AXUIElementSetMessagingTimeout(application, 0.5)
         AXUIElementSetAttributeValue(application, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
