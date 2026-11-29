@@ -46,7 +46,7 @@ extension IntegrationVerifier {
   try await wait(generated ? "generation brief visible":"organizer editor visible"){(try? await self.elementVisible(generated ? ".brief-pane":"[data-testid=document-editor]"))==true}
  }
  func formalJob(_ kind:String)async throws->[String:Any]{
-  let job=try await latestJob(kind)
+  let job=try await latestJob(kind,terminalSeconds:kind=="generate" ? 420:180)
   guard job["status"] as? String=="succeeded" else{
    let error=job["error"] as? [String:Any] ?? [:],code=error["code"] as? String ?? "unknown"
    let safeCodes:Set<String>=["task_failed","office_preview_failed","invalid_request","invalid_response","incomplete_stream","unsupported","authentication","insufficient_balance","network","timeout","cancelled","redirect_refused","acceptance_budget","acceptance_recipient","invalid_visual_design","invented_url","unsupported_number","invalid_review","unsupported_body","empty_page","missing_required","incomplete_plan","invalid_json","missing_visual_design","stale_snapshot","reference_limit","reference_root_required","reference_unverified","reference_hash_mismatch","reference_type","unsafe_path","missing_media","invalid_media","image_hash_mismatch","invalid_image","unverified_media","unsupported_media","unsupported_table","invalid_table","table_overflow","unrepresented_block","invalid_font","pptx_verification","pptx_overflow","output_exists","unsafe_output","output_changed","tool_unavailable","pdf_failed","rendered_page_mismatch","preview_failed"]
@@ -181,7 +181,7 @@ extension IntegrationVerifier {
   let native=error as NSError
   var result:[String:Any]=["category":"native_or_script_failure","errorCode":native.code,"errorDomain":["WKErrorDomain","NSCocoaErrorDomain"].contains(native.domain) ? native.domain:"native_error"]
   if (error as? HostError)?.errorDescription=="Public input native setter evaluation failed"{result["hostReason"]="public_input_setter_evaluation_failed"}
-  let permittedWaits:Set<String>=["actual candidate React workspace","native model settings visible","native secure API key field is visible","model catalog in the actual UI","owned native credential update field","owned credential storage operation completed","credential update UI completion","public input focus acquired","public input value committed","generation brief visible","organizer editor visible"]
+  let permittedWaits:Set<String>=["actual candidate React workspace","native model settings visible","native secure API key field is visible","model catalog in the actual UI","owned native credential update field","owned credential storage operation completed","credential update UI completion","public input focus acquired","public input value committed","generation brief visible","organizer editor visible","native smoke generate task start","native smoke task terminal"]
   if let message=(error as? HostError)?.errorDescription,message.hasPrefix("Timed out: "){
    result["category"]="native_wait_timeout";let name=String(message.dropFirst(11));result["waitStage"]=permittedWaits.contains(name) ? name:"other_bounded_native_wait"
   }
@@ -439,7 +439,7 @@ extension IntegrationVerifier {
 
         try await formalStage(false)
         let organizerSuffix=" ORGANIZER-REGENERATE-\(UUID().uuidString.prefix(8))"
-        try await clickNativeOnlyElement("Array.from(document.querySelectorAll('.doc-section.current .editable[aria-label=\"编辑内容\"]')).at(-1)")
+        try await clickNativeOnlyElement("Array.from(document.querySelectorAll('.doc-section.current .editable[aria-label=\"编辑内容\"]')).at(0)")
         type(organizerSuffix)
         try await wait("organizer edit checkpoints before real regeneration",seconds:90){guard let value=try? self.snapshot() else{return false};return String(describing:value["sections"] ?? "").contains(organizerSuffix)}
         let beforeOrganizerRegeneration=try await actualHTTPRequests().count

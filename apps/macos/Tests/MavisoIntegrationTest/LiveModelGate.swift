@@ -49,17 +49,17 @@ extension IntegrationVerifier {
         }
         try await wait("public input value committed"){(try? await self.evaluate(self.controller.workspace,"(()=>{const e=\(target);return !!e&&document.activeElement===e&&e.value===\(expected)[0]})()")) as? Bool==true}
     }
-    func completedJob(_ id:String)async throws->[String:Any]{
+    func completedJob(_ id:String,seconds:Int=180)async throws->[String:Any]{
         let key=String(data:try JSONSerialization.data(withJSONObject:[id]),encoding:.utf8)!
-        try await wait("native smoke task terminal",seconds:180){(try? await self.evaluate(self.controller.workspace,"['succeeded','failed','cancelled'].includes(window.__nativeSmokeJobs?.[\(key)[0]]?.status)")) as? Bool==true}
+        try await wait("native smoke task terminal",seconds:seconds){(try? await self.evaluate(self.controller.workspace,"['succeeded','failed','cancelled'].includes(window.__nativeSmokeJobs?.[\(key)[0]]?.status)")) as? Bool==true}
         let raw=try await evaluate(controller.workspace,"JSON.stringify(window.__nativeSmokeJobs[\(key)[0]])") as? String ?? "{}"
         return try JSONSerialization.jsonObject(with:Data(raw.utf8)) as! [String:Any]
     }
-    func latestJob(_ kind:String)async throws->[String:Any]{
+    func latestJob(_ kind:String,terminalSeconds:Int=180)async throws->[String:Any]{
         let kindJSON=String(data:try JSONSerialization.data(withJSONObject:[kind]),encoding:.utf8)!
         try await wait("native smoke \(kind) task start"){(try? await self.evaluate(self.controller.workspace,"Object.values(window.__nativeSmokeJobs||{}).some(x=>x.kind===\(kindJSON)[0])")) as? Bool==true}
         let id=try await evaluate(controller.workspace,"Object.values(window.__nativeSmokeJobs).filter(x=>x.kind===\(kindJSON)[0]).at(-1).jobId") as! String
-        return try await completedJob(id)
+        return try await completedJob(id,seconds:terminalSeconds)
     }
     func actualHTTPRequests()async throws->[[String:Any]]{
         let raw=try await evaluate(controller.workspace,"JSON.stringify(window.__nativeSmokeHTTP||[])") as? String ?? "[]"
