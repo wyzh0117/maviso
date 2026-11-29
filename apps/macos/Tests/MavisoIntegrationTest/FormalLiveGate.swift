@@ -13,6 +13,14 @@ final class FormalTheme:ThemePreferenceStore {
 }
 
 extension IntegrationVerifier {
+ func formalActivateOwnedWindow()async throws{
+  NSApp.activate(ignoringOtherApps:true)
+  _=NSRunningApplication.current.activate(options:[.activateAllWindows,.activateIgnoringOtherApps])
+  controller.window?.makeKeyAndOrderFront(nil)
+  try await wait("formal Maviso window is foreground and key"){
+   NSWorkspace.shared.frontmostApplication?.processIdentifier==getpid() && self.controller.window?.isKeyWindow==true
+  }
+ }
  func formalOperatorPicker(_ panel:NSSavePanel,expected:URL,directory:Bool)async throws{
   let owned=output.resolvingSymlinksInPath().standardizedFileURL.path,selected=expected.resolvingSymlinksInPath().standardizedFileURL.path
   guard selected.hasPrefix(owned+"/"),AcceptancePath.allowsPickerNavigation(expected,ownedOutput:output,publicFixtureRoot:resources.appendingPathComponent("Workspace"),exactFixtures:[]) else{throw HostError.denied("Formal picker is limited to owned synthetic evidence")}
@@ -384,9 +392,16 @@ extension IntegrationVerifier {
         let bitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:512,pixelsHigh:512,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
         for y in 0..<512{for x in 0..<512{bitmap.setColor(x<256 ? .systemBlue:.systemRed,atX:x,y:y)}}
         try bitmap.representation(using:.png,properties:[:])!.write(to:image)
+        try await formalActivateOwnedWindow()
         try await clickPublicButton("导入本地媒体",scope:"body")
         try await wait("native synthetic image picker"){self.activeNativePanel() is NSOpenPanel}
         guard let panel=activeNativePanel() as? NSOpenPanel else{throw HostError.unavailable("Media picker missing")}
+        NSApp.activate(ignoringOtherApps:true)
+        _=NSRunningApplication.current.activate(options:[.activateAllWindows,.activateIgnoringOtherApps])
+        panel.makeKey()
+        try await wait("formal media picker is foreground and key"){
+            NSWorkspace.shared.frontmostApplication?.processIdentifier==getpid() && self.pickerKeyIsOwned(panel,folderPhase:false)
+        }
         try await formalOperatorPicker(panel,expected:image,directory:false)
         try await wait("synthetic image verified by bundled decoder",seconds:60){guard let value=try? self.snapshot(),let media=value["media"] as? [[String:Any]] else{return false};return media.contains{$0["kind"] as? String=="image" && $0["state"] as? String=="verified"}}
         try await clickPublicButton("插入本节",scope:".library-card")

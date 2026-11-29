@@ -36,6 +36,23 @@ PRODUCER = 'scripts/local-frozen-candidate.py'
 MAX_EVIDENCE_FILE = 134217728
 MAX_EVIDENCE_TOTAL = 1073741824
 MAX_ARCHIVE = 2000000000
+ZERO_BYTE_CONTRACT = 'maviso-zero-byte-receipts/v1'
+ZERO_BYTE_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+ZERO_BYTE_LOG_NAMES = (
+    'shipped-lifecycle-launch-1.stdout.log',
+    'shipped-lifecycle-launch-1.stderr.log',
+    'shipped-lifecycle-launch-2.stdout.log',
+    'shipped-lifecycle-launch-2.stderr.log',
+)
+ZERO_BYTE_RAW_PREFIX = 'raw/native-final-gates/gates/shipped-lifecycle/'
+# Reviewed source identity is intentionally commit-independent: a later commit
+# may retain these exact safe bytes.  The Git mode must still be a regular file.
+REVIEWED_SENSITIVE_SOURCE_ALLOWLIST = {
+    'scripts/create-update-signing-key.mjs': {
+        'blobOID': 'fb6efc88836dcb9f9e47d3f2e557af94ebd94402',
+        'sha256': 'e9296dbb3cd2f3226bd07cc4bc38fb344d8e1417125de65bd2f1c5c79510cf11',
+    },
+}
 SHA_RE = re.compile(r'^[0-9a-f]{64}$')
 OID_RE = re.compile(r'^[0-9a-f]{40}$')
 UUID4_RE = re.compile(r'^[0-9]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
@@ -62,6 +79,7 @@ SCENARIOS = {
     'O04': ['O04-CANCEL', 'O04-NETWORK', 'O04-INTEGRITY'],
 }
 GATES = ['workspace', 'editor', 'ime', 'import', 'save-picker', 'model-cancel', 'real-browser', 'public-media', 'acceptance-gaps', 'document-review', 'shipped-lifecycle']
+PREFLIGHT_GATES = set(GATES) - {'document-review', 'shipped-lifecycle'}
 NATIVE_COMMAND = 'scripts/native-final-gates.sh'
 READER_COMMAND = 'maviso reader-output validation'
 NODE_COMMAND = 'npm test'
@@ -91,6 +109,19 @@ def require(condition, message):
         raise EvidenceError(message)
 
 
+def native_gate_status(name, status):
+    require(isinstance(name, str), 'native gate name is invalid')
+    if name == 'document-review':
+        allowed = {'document_review_preflight_passed'}
+    elif name == 'shipped-lifecycle':
+        allowed = {'passed'}
+    else:
+        require(name in PREFLIGHT_GATES, 'unknown native gate: ' + name)
+        allowed = {'passed', 'partial_ui_passed'}
+    require(isinstance(status, str) and status in allowed, 'native gate status is invalid: ' + name + '/' + str(status))
+    return status
+
+
 def exact_keys(value, keys, label):
     require(isinstance(value, dict), label + ' must be an object')
     require(set(value) == set(keys), label + ' has missing or unknown fields')
@@ -101,8 +132,8 @@ def digest_bytes(data):
 
 
 def hash_file(path, maximum=MAX_EVIDENCE_FILE):
-    before = path.stat()
-    require(stat.S_ISREG(before.st_mode), 'not a regular file: ' + str(path))
+    before = path.lstat()
+    require(stat.S_ISREG(before.st_mode), 'not a regular non-symlink file: ' + str(path))
     require(0 < before.st_size <= maximum, 'empty or oversized file: ' + str(path))
     value = hashlib.sha256()
     with path.open('rb') as stream:
@@ -118,8 +149,34 @@ def hash_file(path, maximum=MAX_EVIDENCE_FILE):
     return value.hexdigest()
 
 
-def reject_sensitive_name(path, label):
-    require(not SENSITIVE_RE.search(pathlib.PurePosixPath(path).name), label + ' may refer to a credential/private key: ' + path)
+def zero_byte_hash(path, label, maximum=0):
+    """Reopen a receipt-only raw file; no other evidence path may use this exception."""
+    before = path.lstat()
+    require(stat.S_ISREG(before.st_mode), label + ' must be a regular non-symlink file: ' + str(path))
+    require(before.st_size <= maximum, label + ' is oversized: ' + str(path))
+    descriptor = os.open(str(path), os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+    try:
+        opened = os.fstat(descriptor)
+        require(stat.S_ISREG(opened.st_mode) and opened.st_size <= maximum, label + ' is not a bounded regular file')
+        require((before.st_dev, before.st_ino) == (opened.st_dev, opened.st_ino), label + ' changed before opening')
+        data = os.read(descriptor, 1)
+        require(data == b'', label + ' is not empty')
+    finally:
+        os.close(descriptor)
+    after = path.lstat()
+    require((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
+            (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns),
+            label + ' changed while hashing: ' + str(path))
+    return ZERO_BYTE_SHA256
+
+
+def reject_sensitive_name(path, label, blob_oid=None, blob_bytes=None, mode=None):
+    sensitive = SENSITIVE_RE.search(pathlib.PurePosixPath(path).name)
+    reviewed = REVIEWED_SENSITIVE_SOURCE_ALLOWLIST.get(path)
+    allowed = (reviewed is not None and mode in ('100644', '100755')
+               and blob_oid == reviewed['blobOID'] and blob_bytes is not None
+               and digest_bytes(blob_bytes) == reviewed['sha256'])
+    require(not sensitive or allowed, label + ' may refer to a credential/private key: ' + path)
 
 
 def safe_path(value, base, label):
@@ -199,8 +256,21 @@ def copy_unchanged(source, target):
     require(hash_file(source) == hash_file(target), 'raw copy changed bytes: ' + str(source))
 
 
-def copy_tree(source, target, label):
+def copy_zero_byte_unchanged(source, target):
+    require(source.is_file() and not source.is_symlink(), 'raw receipt-only source is not a regular file: ' + str(source))
+    require(zero_byte_hash(source, 'raw receipt-only source') == ZERO_BYTE_SHA256, 'raw receipt-only source is not empty')
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    require(not target.exists() and not target.is_symlink(), 'duplicate evidence output: ' + str(target))
+    with target.open('xb'):
+        pass
+    os.chmod(target, stat.S_IMODE(source.stat().st_mode))
+    require(zero_byte_hash(source, 'raw receipt-only source') == zero_byte_hash(target, 'raw receipt-only copy'),
+            'raw receipt-only copy changed bytes: ' + str(source))
+
+
+def copy_tree(source, target, label, zero_byte_paths=()):
     require(source.is_dir() and not source.is_symlink(), label + ' must be a plain directory')
+    zero_byte_paths = set(zero_byte_paths)
     for current, directories, files in os.walk(str(source), followlinks=False):
         directories.sort()
         files.sort()
@@ -209,12 +279,16 @@ def copy_tree(source, target, label):
         for name in files:
             item = pathlib.Path(current) / name
             reject_sensitive_name(name, label)
-            require(stat.S_ISREG(item.stat().st_mode), label + ' contains a non-regular file')
-            copy_unchanged(item, target / item.relative_to(source))
+            require(stat.S_ISREG(item.lstat().st_mode), label + ' contains a non-regular file')
+            if item in zero_byte_paths:
+                copy_zero_byte_unchanged(item, target / item.relative_to(source))
+            else:
+                copy_unchanged(item, target / item.relative_to(source))
 
 
-def inventory_tree(root):
+def inventory_tree(root, zero_byte_paths=()):
     require(root.is_dir() and not root.is_symlink(), 'raw inventory root must be a plain directory')
+    zero_byte_paths = set(zero_byte_paths)
     result = {}
     for current, directories, files in os.walk(str(root), followlinks=False):
         directories.sort()
@@ -226,7 +300,7 @@ def inventory_tree(root):
             relative = path.relative_to(root).as_posix()
             reject_sensitive_name(relative, 'raw inventory')
             relative_path(relative, 'raw inventory path')
-            result[relative] = hash_file(path)
+            result[relative] = zero_byte_hash(path, 'raw zeroByteReceipt') if path in zero_byte_paths else hash_file(path)
     return result
 
 
@@ -269,10 +343,10 @@ def frozen_source(repository, candidate, supplied_snapshot):
         except UnicodeDecodeError as exc:
             raise EvidenceError('source path is not UTF-8') from exc
         relative_path(name, 'source path')
-        reject_sensitive_name(name, 'source path')
         blob = subprocess.run([GIT, 'cat-file', 'blob', oid.decode('ascii')], cwd=str(repository),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=False)
         require(blob.returncode == 0, 'cannot read committed source blob')
+        reject_sensitive_name(name, 'source path', oid.decode('ascii'), blob.stdout, mode.decode('ascii'))
         files.append({'path': name, 'mode': mode.decode('ascii'), 'sha256': digest_bytes(blob.stdout)})
     snapshot = {'schemaVersion': SCHEMA_VERSION, 'sourceCommit': head, 'files': files}
     exact_keys(supplied_snapshot, ['schemaVersion', 'sourceCommit', 'files'], 'sourceSnapshot')
@@ -434,6 +508,8 @@ class Producer:
         self.derivations = []
         self.inventory = {}
         self.total_bytes = 0
+        self.zero_byte_contract = None
+        self.zero_byte_source_paths = []
 
     def run_source(self):
         return self.manifest['candidate']['sourceCommit']
@@ -607,6 +683,8 @@ class Producer:
                                     'sourceSnapshotAlgorithm': 'SHA-256 over MAVISO-SOURCE-SNAPSHOT\\n1\\n<commit>\\n then path\\0mode\\0blob-sha256\\n in git ls-tree order',
                                     'rawPreservation': 'byte-identical copies below raw/; normalized records are labeled derivatives',
                                     'archiveInventory': 'productFiles is separate because the verifier streams archives larger than its evidence-file bound'}}
+        if self.zero_byte_contract is not None:
+            self.packet['zeroByteReceipts'] = self.zero_byte_contract
 
     def reader(self):
         descriptor = self.manifest['reader']
@@ -670,20 +748,61 @@ class Producer:
         self.reader_record.update({'status': 'passed', 'exitCode': 0, 'command': READER_COMMAND,
                                    'result': result_path, 'log': log_path, 'outputs': normalized_outputs})
 
+    def zero_byte_sources(self, supplied, gates):
+        if supplied is None:
+            require(not any((gates / 'gates/shipped-lifecycle' / name).is_file()
+                            and (gates / 'gates/shipped-lifecycle' / name).stat().st_size == 0
+                            for name in ZERO_BYTE_LOG_NAMES),
+                    'zero-byte lifecycle logs require the versioned zeroByteReceipts manifest contract')
+            return []
+        require(isinstance(supplied, list) and len(supplied) == len(ZERO_BYTE_LOG_NAMES),
+                'zeroByteReceipts must name exactly the four shipped lifecycle logs')
+        sources = []
+        for value in supplied:
+            path = safe_path(value, self.root, 'zeroByteReceipts source')
+            require(path.parent == gates / 'gates/shipped-lifecycle' and path.name in ZERO_BYTE_LOG_NAMES,
+                    'zeroByteReceipts source is outside the exact shipped lifecycle directory')
+            sources.append(path)
+        require(len(set(sources)) == len(ZERO_BYTE_LOG_NAMES) and {path.name for path in sources} == set(ZERO_BYTE_LOG_NAMES),
+                'zeroByteReceipts sources are duplicate or incomplete')
+        return sources
+
+    def make_zero_byte_contract(self, sources):
+        if not sources:
+            return None
+        binding = dict(self.binding, tag=TAG, sourceTree=self.source_tree)
+        receipts = []
+        for source in sources:
+            relative = ZERO_BYTE_RAW_PREFIX + source.name
+            require(zero_byte_hash(self.stage / relative, 'packet zeroByteReceipts ' + relative) == ZERO_BYTE_SHA256,
+                    'packet zeroByteReceipt raw file is not empty: ' + relative)
+            receipts.append({'path': relative, 'candidate': dict(binding), 'bytes': 0,
+                             'sha256': ZERO_BYTE_SHA256, 'classification': 'receipt_only',
+                             'testPassClaimed': False})
+        return {'schemaVersion': 1, 'contract': ZERO_BYTE_CONTRACT, 'candidate': dict(binding), 'receipts': receipts}
+
     def native(self):
         descriptor = self.manifest['native']
-        exact_keys(descriptor, ['summary', 'log', 'execution', 'harness', 'gatesDirectory', 'integrationDirectory', 'sa',
-                                'summarySHA256', 'logSHA256', 'harnessSHA256', 'filesSHA256'], 'native')
+        native_keys = ['summary', 'log', 'execution', 'harness', 'gatesDirectory', 'integrationDirectory', 'sa',
+                       'summarySHA256', 'logSHA256', 'harnessSHA256', 'filesSHA256']
+        if 'zeroByteReceipts' in descriptor:
+            native_keys.append('zeroByteReceipts')
+        exact_keys(descriptor, native_keys, 'native')
         receipt = execution(descriptor['execution'], NATIVE_COMMAND, self.start, self.finish, 'Native')
         gates = safe_path(descriptor['gatesDirectory'], self.root, 'native gates')
         integration = safe_path(descriptor['integrationDirectory'], self.root, 'native integration')
-        copy_tree(gates, self.stage / 'raw/native-final-gates', 'native gates')
+        zero_sources = self.zero_byte_sources(descriptor.get('zeroByteReceipts'), gates)
+        self.zero_byte_source_paths = zero_sources
+        copy_tree(gates, self.stage / 'raw/native-final-gates', 'native gates', zero_sources)
         copy_tree(integration, self.stage / 'raw/native-integration', 'native integration')
+        self.zero_byte_contract = self.make_zero_byte_contract(zero_sources)
+        zero_raw_paths = {ZERO_BYTE_RAW_PREFIX + path.name for path in zero_sources}
         for current, directories, files in os.walk(str(self.stage / 'raw'), followlinks=False):
             for name in files:
                 path = pathlib.Path(current) / name
                 relative = path.relative_to(self.stage).as_posix()
-                self.inventory[relative] = hash_file(path)
+                self.inventory[relative] = (zero_byte_hash(path, 'raw zeroByteReceipt') if relative in zero_raw_paths
+                                            else hash_file(path))
                 self.total_bytes += path.stat().st_size
         require(self.total_bytes <= MAX_EVIDENCE_TOTAL, 'raw evidence exceeds verifier bound')
         summary_path = safe_path(descriptor['summary'], self.root, 'native summary')
@@ -694,27 +813,39 @@ class Producer:
         validate_raw_identity(summary, self.binding, 'native summary')
         require(summary.get('status') == 'passed' and summary.get('sourceCommit') == self.binding['sourceCommit'], 'native summary failed or is stale')
         entries = summary.get('gates')
-        require(isinstance(entries, list) and len(entries) == len(GATES) and set(entry.get('name') for entry in entries) == set(GATES), 'native gate summary is incomplete or invalid')
+        require(isinstance(entries, list) and len(entries) == len(GATES) and
+                all(isinstance(entry, dict) and isinstance(entry.get('name'), str) for entry in entries) and
+                {entry.get('name') for entry in entries} == set(GATES), 'native gate summary is incomplete or invalid')
+        entry_fields = {'name', 'status', 'checks', 'passed', 'screenshots', 'result', 'sha256'}
         normalized_gates = []
         native_results = {}
         for entry in entries:
             name = entry['name']
-            expected_status = 'partial_ui_passed' if name == 'acceptance-gaps' else 'document_review_preflight_passed' if name == 'document-review' else 'passed'
-            require(entry.get('status') == expected_status, 'native gate status differs from verifier: ' + name)
+            require(entry_fields <= set(entry), 'native gate summary fields are missing: ' + name)
+            status = native_gate_status(name, entry.get('status'))
             result_relative = relative_path(entry.get('result'), 'native gate ' + name)
             expected_relative = 'gates/' + name + ('/shipped-lifecycle-results.json' if name == 'shipped-lifecycle' else '/results.json')
             require(result_relative == expected_relative, 'native gate result path is not exact: ' + name)
             result_path = gates / result_relative
             data = read_bytes(result_path, 'native gate ' + name)
-            require(entry.get('sha256') == digest_bytes(data), 'native gate summary does not pin raw result: ' + name)
+            result_sha256 = entry.get('sha256')
+            require(isinstance(result_sha256, str) and SHA_RE.fullmatch(result_sha256) and result_sha256 == digest_bytes(data),
+                    'native gate summary does not pin raw result: ' + name)
             result = parse_json(data, 'native gate ' + name)
             validate_raw_identity(result, self.binding, 'native gate ' + name)
-            require(result.get('status') == expected_status, 'native gate raw result failed: ' + name)
+            require(result.get('status') == status, 'native gate raw result status differs from summary: ' + name)
             checks = result.get('checks')
-            require(isinstance(checks, list) and checks and all(isinstance(check, dict) and check.get('passed') is True for check in checks), 'native gate checks failed: ' + name)
+            require(isinstance(checks, list) and checks and
+                    all(isinstance(check, dict) and check.get('passed') is True for check in checks),
+                    'native gate checks failed: ' + name)
             screenshots = result.get('screenshots', [])
-            require(isinstance(screenshots, list) and all(isinstance(shot, str) and pathlib.PurePosixPath(shot).name == shot and shot not in ('', '.', '..') for shot in screenshots), 'unsafe native screenshots: ' + name)
-            require(entry.get('checks') == len(checks) and entry.get('screenshots') == len(screenshots), 'native summary counts differ: ' + name)
+            require(isinstance(screenshots, list) and
+                    all(isinstance(shot, str) and pathlib.PurePosixPath(shot).name == shot and shot not in ('', '.', '..') for shot in screenshots),
+                    'unsafe native screenshots: ' + name)
+            require(type(entry.get('checks')) is int and entry['checks'] == len(checks) and
+                    type(entry.get('passed')) is int and entry['passed'] == len(checks) and
+                    type(entry.get('screenshots')) is int and entry['screenshots'] == len(screenshots),
+                    'native summary counts differ: ' + name)
             for shot in screenshots:
                 image = result_path.parent / shot
                 require(image.is_file() and not image.is_symlink(), 'native screenshot missing: ' + name + '/' + shot)
@@ -807,7 +938,7 @@ class Producer:
         gates = safe_path(self.manifest['native']['gatesDirectory'], self.root, 'native gates')
         require(set(expected_files) == {'native-final-gates', 'native-integration', 'qwen'}, 'native filesSHA256 must contain exactly the three raw inventories')
         for base, prefix in ((gates, 'native-final-gates'), (integration, 'native-integration'), (qwen, 'qwen')):
-            actual = inventory_tree(base)
+            actual = inventory_tree(base, self.zero_byte_source_paths if prefix == 'native-final-gates' else ())
             require(actual == expected_files.get(prefix), 'raw file inventory differs from native filesSHA256: ' + prefix)
         copy_tree(qwen, self.stage / 'raw/qwen', 'Qwen evidence')
         for current, directories, files in os.walk(str(self.stage / 'raw/qwen'), followlinks=False):

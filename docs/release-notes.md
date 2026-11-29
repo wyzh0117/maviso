@@ -13,9 +13,9 @@ Maviso 0.1.5 is a private macOS 26+ / arm64 release for document organization, s
 
 ## Verification
 
-The release is produced only from the exact source commit and archive accepted by the trusted GitHub Actions application workflow. The release assets include the accepted ZIP, `SHA256SUMS`, the native acceptance receipt and the signed `Maviso-update.json`. The updater manifest binds the bundle identity, version/build and archive SHA-256 to the client-pinned Ed25519 trust key.
+This prerelease is produced from the exact source commit, App and archive verified by the strict local frozen-candidate verifier. It is **not** a GitHub Actions CI acceptance or release artifact, and `githubCiVerified` remains false. The release assets include the accepted ZIP, `SHA256SUMS`, the normalized native acceptance receipt and the signed `Maviso-update.json`. The updater manifest binds the bundle identity, version/build and archive SHA-256 to the client-pinned Ed25519 trust key.
 
-Acceptance covers the complete Node and Swift suites, eleven independent secret-free native gates, the shipped lifecycle baseline, bounded real-Qwen formal and supplemental gates, temporary Keychain cleanup and generated OOXML/PDF/HTML validation. The local delivery report additionally records independent PowerPoint, Word, Safari and Chrome opens. Raw logs, credentials, private home paths and temporary user documents are not release assets.
+Acceptance covers the complete Node and Swift suites, eleven independent secret-free native gates, the shipped lifecycle baseline, bounded real-Qwen formal and supplemental gates, temporary Keychain cleanup and generated OOXML/PDF/HTML validation. The local delivery report additionally records independent PowerPoint, Word, Preview and Safari opens. Raw logs, credentials, private home paths and temporary user documents are not release assets.
 
 ## Install and update
 

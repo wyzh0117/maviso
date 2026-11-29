@@ -56,11 +56,12 @@ path,name=sys.argv[1:]
 p=pathlib.Path(path)
 assert p.is_file() and not p.is_symlink(),(name,'unsafe or missing result')
 r=json.loads(p.read_text())
-assert r.get('status')!='failed',(name,r.get('status'),r.get('reason'))
-assert r.get('checks') and all(x.get('passed') is True for x in r['checks']),(name,r.get('status'),r.get('checks'))
-if name=='acceptance-gaps':assert r['status']=='partial_ui_passed',(name,r['status'])
-elif name=='document-review':assert r['status']=='document_review_preflight_passed',(name,r['status'])
-else:assert r['status'] in {'partial_ui_passed','document_review_preflight_passed','passed'},(name,r['status'])
+status=r.get('status')
+checks=r.get('checks')
+assert isinstance(checks,list) and checks and all(isinstance(x,dict) and x.get('passed') is True for x in checks),(name,status,checks)
+if name=='document-review':assert status=='document_review_preflight_passed',(name,status)
+elif name=='shipped-lifecycle':assert status=='passed',(name,status)
+else:assert status in {'passed','partial_ui_passed'},(name,status)
 PY
 }
 
@@ -105,14 +106,21 @@ validate_gate "$OUT/gates/document-review/results.json" document-review
 run_gate shipped-lifecycle --shipped-lifecycle-preflight --app "$APP" --cold-bundle-manifest "$OUT/gates/acceptance-gaps/c08-cold-reopen-input.json"
 
 python3 - "$OUT" <<'PY'
-import json,os,pathlib,subprocess,sys
+import hashlib,json,os,pathlib,subprocess,sys
 out=pathlib.Path(sys.argv[1]);entries=[]
-for directory in sorted((out/'gates').iterdir()):
- if not directory.is_dir():continue
+expected={'workspace','editor','ime','import','save-picker','model-cancel','real-browser','public-media','acceptance-gaps','document-review','shipped-lifecycle'}
+directories=sorted((out/'gates').iterdir(),key=lambda path:path.name)
+assert len(directories)==len(expected) and {directory.name for directory in directories}==expected,entries
+for directory in directories:
+ assert directory.is_dir() and not directory.is_symlink(),(directory.name,'unsafe gate directory')
  path=directory/'shipped-lifecycle-results.json' if directory.name=='shipped-lifecycle' else directory/'results.json'
  r=json.loads(path.read_text())
- entries.append({'name':directory.name,'status':r['status'],'checks':len(r['checks']),'screenshots':len(r.get('screenshots',[])),'result':str(path.relative_to(out))})
-assert len(entries)==11,entries
+ checks=r['checks'];screenshots=r.get('screenshots',[])
+ assert isinstance(screenshots,list),(directory.name,'invalid screenshots')
+ entries.append({'name':directory.name,'status':r['status'],'checks':len(checks),
+                 'passed':sum(check.get('passed') is True for check in checks),
+                 'screenshots':len(screenshots),'result':str(path.relative_to(out)),
+                 'sha256':hashlib.sha256(path.read_bytes()).hexdigest()})
 summary={'status':'passed','sourceCommit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'gates':entries}
 path=out/'gate-summary.json'
 fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_NOFOLLOW',0),0o600)

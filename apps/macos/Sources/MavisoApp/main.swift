@@ -3,12 +3,24 @@ import MavisoNative
 import Darwin
 final class AppDelegate:NSObject,NSApplicationDelegate {
     var controller:WorkspaceWindowController?
+    private var zoomStatusItem:NSMenuItem?
+    private var exactZoomItem:NSMenuItem?
     private let isolatedSession:IsolatedAcceptanceSession?,isolatedAutoClose:Bool,isolatedCloseLastWindow:Bool,isolatedSlowWorkerShutdown:Bool
     private var isolatedTerminationStarted=false
     private var isolatedWorkerStopped=false
     private var isolatedLastWindowCloseStartedAt:TimeInterval?
     private var isolatedTerminationState=IsolatedAcceptanceTerminationState()
     init(isolatedSession:IsolatedAcceptanceSession?=nil,isolatedAutoClose:Bool=false,isolatedCloseLastWindow:Bool=false,isolatedSlowWorkerShutdown:Bool=false){self.isolatedSession=isolatedSession;self.isolatedAutoClose=isolatedAutoClose;self.isolatedCloseLastWindow=isolatedCloseLastWindow;self.isolatedSlowWorkerShutdown=isolatedSlowWorkerShutdown;super.init()}
+    @objc private func zoomIn(_ sender:Any?){setZoom((controller?.workspaceZoom ?? 1)+0.1)}
+    @objc private func zoomOut(_ sender:Any?){setZoom((controller?.workspaceZoom ?? 1)-0.1)}
+    @objc private func actualSize(_ sender:Any?){setZoom(1)}
+    @objc private func exactZoom(_ sender:Any?){setZoom(1.15)}
+    private func setZoom(_ value:Double){controller?.setWorkspaceZoom(value);updateZoomMenu()}
+    private func updateZoomMenu(){
+        let zoom=controller?.workspaceZoom ?? 1
+        zoomStatusItem?.title=String(format:"当前缩放：%.0f%%",zoom*100)
+        exactZoomItem?.state=abs(zoom-1.15)<0.001 ? .on:.off
+    }
     func applicationDidFinishLaunching(_ notification:Notification) {
         if !NativeResources.isProofBundle && !FileManager.default.fileExists(atPath:NativeResources.workspace.appendingPathComponent("index.html").path){
             let alert=NSAlert();alert.messageText="Maviso 应用包不完整";alert.informativeText="缺少受信任工作区。请重新构建完整应用；不会用架构验证页面替代产品。";alert.runModal();NSApp.terminate(nil);return
@@ -20,7 +32,22 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         let edit=NSMenu(title:"编辑")
         for (title,action,key) in [("撤销","undo:","z"),("剪切","cut:","x"),("复制","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")] {edit.addItem(withTitle:title,action:NSSelectorFromString(action),keyEquivalent:key)}
         editItem.submenu=edit;NSApp.mainMenu=main
+        let viewItem=NSMenuItem(title:"视图",action:nil,keyEquivalent:"");main.addItem(viewItem)
+        let view=NSMenu(title:"视图")
+        view.addItem(withTitle:"放大",action:#selector(zoomIn(_:)),keyEquivalent:"=")
+        view.addItem(withTitle:"缩小",action:#selector(zoomOut(_:)),keyEquivalent:"-")
+        view.addItem(withTitle:"实际大小",action:#selector(actualSize(_:)),keyEquivalent:"0")
+        exactZoomItem=NSMenuItem(title:"缩放至 115%",action:#selector(exactZoom(_:)),keyEquivalent:"1")
+        exactZoomItem?.keyEquivalentModifierMask=[.command,.shift]
+        if let exactZoomItem{view.addItem(exactZoomItem)}
+        view.addItem(.separator())
+        zoomStatusItem=NSMenuItem(title:"当前缩放：100%",action:nil,keyEquivalent:"")
+        zoomStatusItem?.isEnabled=false
+        if let zoomStatusItem{view.addItem(zoomStatusItem)}
+        for zoomItem in view.items where zoomItem.action != nil {zoomItem.target=self}
+        viewItem.submenu=view
         controller=WorkspaceWindowController(acceptanceSession:isolatedSession,themePreferences:isolatedSession == nil ? StandardThemePreferences():VolatileThemePreferences())
+        updateZoomMenu()
         if let isolatedSession{
             controller?.onAcceptanceReady={ [weak self] in
                 guard let self else{return}

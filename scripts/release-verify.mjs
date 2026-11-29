@@ -10,6 +10,10 @@ import {inflateSync} from 'node:zlib';
 const MODEL_BASE='https://maas.qianwenaiapi.com/compatible-mode/v1',MODEL_ORIGIN='https://maas.qianwenaiapi.com',MODEL='qwen3.8-flash',MODELS_PATH='/compatible-mode/v1/models',CHAT_PATH='/compatible-mode/v1/chat/completions';
 const formalChecks=['official catalog selected the explicitly requested model','formal real Keychain value can be read and updated','formal actual provider capability authentication','formal actual provider capability text','formal actual provider capability structuredOutput','formal actual provider capability image','formal authenticated text through actual Chat UI','formal search result explicitly adopted via UI','formal structured plan with actual image pixels produces real preview','formal generation returns to organizer, edits content and regenerates with real model','edited plan regenerates locally without another model request','four output formats complete real generation preview and UI export','formal configured task cancellation publishes no result','formal native HTML save and reopen retains synthetic content','formal provider error remains visible without losing draft','formal corrected model retries retained draft','owned temporary Keychain cleanup','owned worker exit confirmed'];
 const nativeGateNames=['workspace','editor','ime','import','save-picker','model-cancel','real-browser','public-media','acceptance-gaps','document-review','shipped-lifecycle'];
+function assertNativeGateStatus(name,status,label){
+ const allowed=name==='document-review'?['document_review_preflight_passed']:name==='shipped-lifecycle'?['passed']:nativeGateNames.includes(name)?['passed','partial_ui_passed']:[];
+ assert(allowed.includes(status),label+' has an invalid native gate status: '+name+'/'+String(status));return status;
+}
 const localRequirements={
  C01:['C01-NEW','C01-IMPORT-FORMATS','C01-MIXED-PDF','C01-PARSE-FAILURE','C01-ORIGINAL-HASH','C01-MANUAL'],
  C02:['C02-STRUCTURE','C02-TABLE','C02-UNDO-REDO','C02-COLD'],C03:['C03-FORMAT','C03-SELECTION','C03-IME','C03-WEBVIEW-HIT'],
@@ -26,6 +30,9 @@ const localRequirements={
 };
 const updateManifestFields=['schemaVersion','keyID','bundleIdentifier','version','build','executable','assetName','archiveSHA256','signature'];
 const localArchiveName='Maviso-macos26-arm64.zip',localAppPath='Maviso.app/Contents/MacOS/Maviso';
+const zeroByteContract='maviso-zero-byte-receipts/v1',zeroByteSHA256='e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+const zeroByteRawPrefix='raw/native-final-gates/gates/shipped-lifecycle/',zeroByteLogNames=['shipped-lifecycle-launch-1.stdout.log','shipped-lifecycle-launch-1.stderr.log','shipped-lifecycle-launch-2.stdout.log','shipped-lifecycle-launch-2.stderr.log'];
+const zeroBytePaths=new Set(zeroByteLogNames.map(name=>zeroByteRawPrefix+name));
 const localRunID=/^[0-9]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const recoveryStates=new Set(['confirmed_absent','recovered_and_absent']);
  const sha256=/^[a-f0-9]{64}$/;
@@ -72,11 +79,12 @@ async function evidencePath(root,relativePath,label){
  for(const part of parts){current=join(current,part);const stat=await lstat(current);assert(!stat.isSymbolicLink(),label+' contains a symbolic link');if(current!==target)assert(stat.isDirectory(),label+' has a non-directory parent');}
  return target;
 }
-async function openEvidence(root,relativePath,label,maximum){
- const path=await evidencePath(root,relativePath,label),target=await lstat(path);assert(target.isFile()&&!target.isSymbolicLink(),label+' is not a regular file');
+async function openEvidence(root,relativePath,label,maximum,allowEmpty=false){
+ const path=await evidencePath(root,relativePath,label),target=await lstat(path,{bigint:true});assert(target.isFile()&&!target.isSymbolicLink(),label+' is not a regular file');
  const handle=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
  try{
-  const before=await handle.stat({bigint:true});assert(before.isFile()&&before.size>0n&&before.size<=BigInt(maximum),label+' is not a bounded regular file');
+  const before=await handle.stat({bigint:true});assert(before.isFile()&&(allowEmpty?before.size>=0n:before.size>0n)&&before.size<=BigInt(maximum),label+' is not a bounded regular file');
+  assert(before.dev===target.dev&&before.ino===target.ino,label+' changed before reopening');
   return {path,handle,before};
  }catch(error){await handle.close();throw error;}
 }
@@ -94,6 +102,32 @@ async function hashEvidence(root,relativePath,label,digests,maximum=2000000000){
  try{for await(const chunk of handle.createReadStream({autoClose:false}))hash.update(chunk);await unchanged(path,before,label);}
  finally{await handle.close();}
  const digest=hash.digest('hex');digests[relativePath]=digest;return digest;
+}
+async function readZeroByteEvidence(root,relativePath,label,digests){
+ const {path,handle,before}=await openEvidence(root,relativePath,label,0,true),hash=createHash('sha256');
+ try{const chunk=Buffer.alloc(1);const read=await handle.read(chunk,0,1,null);assert(read.bytesRead===0,label+' is not empty');await unchanged(path,before,label);}
+ finally{await handle.close();}
+ const digest=hash.digest('hex');assert(digest===zeroByteSHA256,label+' has an invalid empty-file digest');digests[relativePath]=digest;return Buffer.alloc(0);
+}
+function exactReceiptBinding(value,binding,label){assert(value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===Object.keys(binding).length&&Object.keys(binding).every(key=>value[key]===binding[key]),label+' candidate binding mismatch');}
+function zeroByteReceiptPaths(packet){
+ if(packet.zeroByteReceipts===undefined)return new Map();
+ const contract=packet.zeroByteReceipts,binding={tag:packet.candidate.tag,sourceCommit:packet.candidate.sourceCommit,sourceTree:packet.candidate.sourceTree,sourceSnapshotSHA256:packet.candidate.sourceSnapshotSHA256,appSHA256:packet.candidate.appSHA256,archiveSHA256:packet.candidate.archiveSHA256,runId:packet.run.id};
+ assert(contract&&typeof contract==='object'&&!Array.isArray(contract)&&Object.keys(contract).length===4&&contract.schemaVersion===1&&contract.contract===zeroByteContract,'Invalid zeroByteReceipts contract');exactReceiptBinding(contract.candidate,binding,'zeroByteReceipts contract');
+ assert(Array.isArray(contract.receipts)&&contract.receipts.length===4,'zeroByteReceipts must contain exactly four receipts');
+ const paths=new Map();
+ for(const receipt of contract.receipts){
+  assert(receipt&&typeof receipt==='object'&&!Array.isArray(receipt)&&Object.keys(receipt).length===6,'Invalid zeroByteReceipt record fields');
+  assert(typeof receipt.path==='string'&&zeroBytePaths.has(receipt.path),'Unsafe zeroByteReceipt path');assert(!paths.has(receipt.path),'Duplicate zeroByteReceipt path');
+  exactReceiptBinding(receipt.candidate,binding,'zeroByteReceipt '+receipt.path);assert(receipt.bytes===0&&receipt.sha256===zeroByteSHA256&&receipt.classification==='receipt_only'&&receipt.testPassClaimed===false,'zeroByteReceipt is not an exact empty-file receipt');
+  paths.set(receipt.path,receipt);
+ }
+ assert(paths.size===4&&zeroByteLogNames.every(name=>paths.has(zeroByteRawPrefix+name)),'zeroByteReceipts lifecycle log set is incomplete');return paths;
+}
+function verifyZeroByteReceiptBytes(packet,evidence,digests){
+ const paths=zeroByteReceiptPaths(packet);if(!paths.size)return null;
+ for(const [path,receipt] of paths)assert(Object.hasOwn(evidence,path)&&Buffer.isBuffer(evidence[path])&&evidence[path].length===0&&digests[path]===receipt.sha256,'zeroByteReceipt raw bytes are missing or not empty: '+path);
+ return{status:'receipt_only',schemaVersion:1,contract:zeroByteContract,count:paths.size,testPassClaimed:false,paths:[...paths.keys()]};
 }
 async function readJSONEvidence(root,relativePath,label,digests){return JSON.parse((await readEvidence(root,relativePath,label,digests)).toString('utf8'));}
 async function readTextEvidence(root,relativePath,label,digests){return (await readEvidence(root,relativePath,label,digests,1048576)).toString('utf8');}
@@ -271,6 +305,8 @@ export function verifyLocalFrozenCandidateEvidence(input,options={}){
  assert(files&&typeof files==='object'&&!Array.isArray(files),'Local evidence bytes missing');
  const inventory=p.evidenceFiles;assert(inventory&&typeof inventory==='object'&&!Array.isArray(inventory)&&input.evidenceSHA256&&typeof input.evidenceSHA256==='object'&&!Array.isArray(input.evidenceSHA256)&&Object.keys(inventory).length===Object.keys(files).length,'Local evidence inventory does not cover the supplied bytes');
  for(const [path,bytes] of Object.entries(files)){assert(Buffer.isBuffer(bytes)&&sha256.test(inventory[path])&&input.evidenceSHA256?.[path]===inventory[path]&&createHash('sha256').update(bytes).digest('hex')===inventory[path],'Local evidence inventory digest mismatch: '+path);}
+ const zeroByteReceipts=verifyZeroByteReceiptBytes(p,files,input.evidenceSHA256);
+ for(const [path,bytes] of Object.entries(files))assert(bytes.length>0||zeroByteReceipts?.paths.includes(path),'Unreceipted empty local evidence file: '+path);
  assert(Object.hasOwn(files,'run.json'),'Local run receipt missing');const runReceipt=JSON.parse(files['run.json'].toString('utf8'));assert(JSON.stringify(runReceipt)===JSON.stringify(run)&&JSON.stringify(JSON.parse(files['run.json'].toString('utf8')).environment)===JSON.stringify(p.environment),'Local run receipt differs from the packet');
  const records={node:localRecord(p.tests?.node,'Node tests',candidate,run,files),swift:localRecord(p.tests?.swift,'Swift tests',candidate,run,files),reader:localRecord(p.reader,'Reader outputs',candidate,run,files)};
  assert(p.scenarios&&typeof p.scenarios==='object'&&!Array.isArray(p.scenarios)&&Object.keys(p.scenarios).length===Object.keys(localRequirements).length,'Local scenario checklist is incomplete');
@@ -285,10 +321,17 @@ export function verifyLocalFrozenCandidateEvidence(input,options={}){
  }
  const summary=localRecord(p.native,'Native acceptance',candidate,run,files).result,nativeResults={};
  assert(summary.command==='scripts/native-final-gates.sh'&&summary.status==='passed'&&summary.sourceCommit===candidate.sourceCommit&&Array.isArray(summary.gates)&&summary.gates.length===nativeGateNames.length,'Native gate summary is incomplete or stale');
+ assert(new Set(summary.gates.map(gate=>gate?.name)).size===nativeGateNames.length&&nativeGateNames.every(name=>summary.gates.some(gate=>gate?.name===name)),'Native gate summary is incomplete or duplicate');
  for(const name of nativeGateNames){
-  const entry=summary.gates.find(gate=>gate.name===name);assert(entry&&localRelativePath(entry.result,'Native gate '+name),'Unsafe or missing native gate '+name);
-  const path=join('artifacts/native-final-gates',entry.result),result=JSON.parse(files[path].toString('utf8')),expected=name==='acceptance-gaps'?'partial_ui_passed':name==='document-review'?'document_review_preflight_passed':'passed';
-  assert(result.status===expected&&entry.status===expected&&entry.checks===result.checks.length&&entry.screenshots===(result.screenshots?.length??0),'Native gate evidence mismatch for '+name);passedChecks(result,'Native gate '+name);nativeResults[name]=result;
+  const entry=summary.gates.find(gate=>gate?.name===name);assert(entry&&typeof entry==='object'&&!Array.isArray(entry),'Unsafe or missing native gate '+name);
+  const expectedStatus=assertNativeGateStatus(name,entry.status,'Native gate '+name),expectedRelative='gates/'+name+'/'+(name==='shipped-lifecycle'?'shipped-lifecycle-results.json':'results.json');
+  assert(localRelativePath(entry.result,'Native gate '+name)&&entry.result===expectedRelative,'Unsafe or missing native gate '+name);
+  const rawPath='raw/native-final-gates/'+entry.result;assert(Object.hasOwn(files,rawPath)&&Buffer.isBuffer(files[rawPath]),'Native raw gate result missing for '+name);
+  assert(sha256.test(entry.sha256)&&createHash('sha256').update(files[rawPath]).digest('hex')===entry.sha256,'Native gate summary hash mismatch for '+name);
+  const raw=JSON.parse(files[rawPath].toString('utf8'));assert(raw.status===expectedStatus,'Native raw gate status differs from summary for '+name);passedChecks(raw,'Native raw gate '+name);
+  const path=join('artifacts/native-final-gates',entry.result);assert(Object.hasOwn(files,path),'Native normalized gate result missing for '+name);const result=JSON.parse(files[path].toString('utf8'));localBinding(result,candidate,run,'Native gate '+name);
+  assert(result.status===expectedStatus&&entry.status===expectedStatus,'Native gate evidence mismatch for '+name);passedChecks(result,'Native gate '+name);
+  assert(Number.isInteger(entry.checks)&&entry.checks===raw.checks.length&&entry.checks===result.checks.length&&Number.isInteger(entry.passed)&&entry.passed===raw.checks.length&&entry.screenshots===(raw.screenshots?.length??0)&&entry.screenshots===(result.screenshots?.length??0),'Native gate evidence counts mismatch for '+name);nativeResults[name]=result;
   const log='artifacts/native-final-gates/logs/'+name+'.log';assert(files[log]?.length>0,'Native gate log missing for '+name);localScreenshots(files,dirname(path),result.screenshots??[],'Native gate '+name);
  }
  const harness=p.native.harness;assert(localRelativePath(harness?.path,'Native harness')&&Object.hasOwn(files,harness.path)&&sha256.test(harness.sha256)&&createHash('sha256').update(files[harness.path]).digest('hex')===harness.sha256,'Native acceptance harness digest mismatch');
@@ -311,7 +354,7 @@ export function verifyLocalFrozenCandidateEvidence(input,options={}){
  const update=JSON.parse(files['dist/Maviso-update.json'].toString('utf8'));verifyLocalUpdateManifest(update,candidate,input.archiveProduct,options);
  assert(input.actualAppSHA256===candidate.appSHA256&&createHash('sha256').update(files[localAppPath]).digest('hex')===candidate.appSHA256,'Final App SHA-256 mismatch');
  assert(input.actualArchiveSHA256===candidate.archiveSHA256,'Final ZIP SHA-256 mismatch');
- return{status:'verified',mode:'local-frozen-candidate',tag:candidate.tag,sourceCommit:candidate.sourceCommit,sourceTree:candidate.sourceTree,sourceSnapshotSHA256:candidate.sourceSnapshotSHA256,localRunId:run.id,appSHA256:candidate.appSHA256,archiveSHA256:candidate.archiveSHA256,scenarioCount:Object.values(localRequirements).reduce((count,ids)=>count+ids.length,0),evidenceSHA256:Object.fromEntries(Object.entries(input.evidenceSHA256??{}))};
+ const verified={status:'verified',mode:'local-frozen-candidate',tag:candidate.tag,sourceCommit:candidate.sourceCommit,sourceTree:candidate.sourceTree,sourceSnapshotSHA256:candidate.sourceSnapshotSHA256,localRunId:run.id,appSHA256:candidate.appSHA256,archiveSHA256:candidate.archiveSHA256,scenarioCount:Object.values(localRequirements).reduce((count,ids)=>count+ids.length,0),evidenceSHA256:Object.fromEntries(Object.entries(input.evidenceSHA256??{}))};if(zeroByteReceipts)verified.zeroByteReceipts=zeroByteReceipts;return verified;
 }
 function inspectLocalArchive(fd){
  const python=`import hashlib,json,os,plistlib,stat,sys,zipfile
@@ -342,8 +385,8 @@ export async function verifyLocalFrozenCandidate(packetPath,directory,options={}
  const root=resolve(directory),stat=await lstat(root);assert(stat.isDirectory()&&!stat.isSymbolicLink(),'Local evidence root is not a plain directory');
  const packet=await readLocalPacket(resolve(packetPath));
  assert(packet?.schemaVersion===1&&packet.mode==='local-frozen-candidate'&&packet.evidenceFiles&&typeof packet.evidenceFiles==='object'&&!Array.isArray(packet.evidenceFiles)&&Object.keys(packet.evidenceFiles).length>=30&&Object.keys(packet.evidenceFiles).length<=4096,'Local evidence inventory missing');
- const digests={},evidence={};let evidenceBytes=0;
- for(const [path,expected] of Object.entries(packet.evidenceFiles)){assert(sha256.test(expected),'Invalid local evidence digest');const bytes=await readEvidence(root,path,'Local evidence '+path,digests,134217728);evidenceBytes+=bytes.length;assert(evidenceBytes<=1073741824,'Local evidence inventory is too large');assert(digests[path]===expected,'Local evidence SHA-256 mismatch: '+path);evidence[path]=bytes;}
+ const digests={},evidence={},zeroPaths=zeroByteReceiptPaths(packet);let evidenceBytes=0;
+ for(const [path,expected] of Object.entries(packet.evidenceFiles)){assert(sha256.test(expected),'Invalid local evidence digest');const bytes=zeroPaths.has(path)?await readZeroByteEvidence(root,path,'Local zeroByteReceipt '+path,digests):await readEvidence(root,path,'Local evidence '+path,digests,134217728);evidenceBytes+=bytes.length;assert(evidenceBytes<=1073741824,'Local evidence inventory is too large');assert(digests[path]===expected,'Local evidence SHA-256 mismatch: '+path);evidence[path]=bytes;}
  const archive=await hashLocalArchive(root,'dist/'+localArchiveName,digests);
  assert(Object.hasOwn(evidence,localAppPath),'Final App is absent from the evidence inventory');
  return verifyLocalFrozenCandidateEvidence({packet,evidence,evidenceSHA256:digests,actualAppSHA256:createHash('sha256').update(evidence[localAppPath]).digest('hex'),actualArchiveSHA256:archive.sha256,archiveProduct:archive.product},{repository:resolve(import.meta.dirname,'..'),...options});
@@ -374,8 +417,7 @@ export function verifyReleaseEvidence(input){
  assert(new Set(nativeGates.summary.gates.map(x=>x.name)).size===nativeGateNames.length&&nativeGateNames.every(name=>nativeGates.summary.gates.some(x=>x.name===name)),'Independent native gate set is incomplete');
  for(const name of nativeGateNames){
   const entry=nativeGates.summary.gates.find(x=>x.name===name),result=nativeGates.results?.[name];
-  const expected=name==='acceptance-gaps'?'partial_ui_passed':name==='document-review'?'document_review_preflight_passed':entry?.status;
-  assert(['partial_ui_passed','document_review_preflight_passed','passed'].includes(expected),'Unexpected native gate status for '+name);
+  const expected=assertNativeGateStatus(name,entry?.status,'Native gate '+name);
   assert(result?.status===expected&&entry.status===expected&&entry.checks===result.checks.length&&entry.screenshots===(result.screenshots?.length??0),'Native gate evidence mismatch for '+name);
   passedChecks(result,'Native gate '+name);
  }

@@ -91,6 +91,7 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
     public var requiresCloseHandshake:Bool{(productMode && ready && !closureAuthorized) || services?.hasActiveCredentialMutation==true}
     public let glassHeader=GlassHostView(frame:.zero)
     public private(set) var theme="light"
+    public var workspaceZoom:Double { Double(workspace.pageZoom) }
     public private(set) var acceptedBridgeRequests=0
     public private(set) var rejectedBridgeRequests=0
     public private(set) var ready=false
@@ -190,6 +191,12 @@ public final class WorkspaceWindowController: NSWindowController, NSWindowDelega
         glassHeader.themeControl.selectedSegment=value=="dark" ? 1:0
         if persist {themePreferences.saveTheme(value)}
         emit("theme.changed",payload:["theme":value])
+    }
+    public func setWorkspaceZoom(_ value:Double) {
+        guard value.isFinite else{return}
+        workspace.pageZoom=min(max(value,0.5),2.0)
+        applyBrowserRect()
+        emit("host.zoomChanged",payload:["pageZoom":workspaceZoom])
     }
     @objc private func accessibilityDisplayOptionsChanged(_ notification:Notification) {
         Task { @MainActor [weak self] in self?.applyReducedTransparency() }
