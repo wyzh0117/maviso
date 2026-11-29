@@ -1,16 +1,35 @@
 // A fail-closed release gate: no network calls, no credentials, no release mutation.
 import assert from 'node:assert/strict';
 import {lstat,open,readFile} from 'node:fs/promises';
-import {constants} from 'node:fs';
-import {createHash} from 'node:crypto';
+import {constants,readFileSync} from 'node:fs';
+import {createHash,createPublicKey,verify} from 'node:crypto';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {resolve,join,sep,basename,dirname,isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {inflateSync} from 'node:zlib';
 const MODEL_BASE='https://maas.qianwenaiapi.com/compatible-mode/v1',MODEL_ORIGIN='https://maas.qianwenaiapi.com',MODEL='qwen3.8-flash',MODELS_PATH='/compatible-mode/v1/models',CHAT_PATH='/compatible-mode/v1/chat/completions';
 const formalChecks=['official catalog selected the explicitly requested model','formal real Keychain value can be read and updated','formal actual provider capability authentication','formal actual provider capability text','formal actual provider capability structuredOutput','formal actual provider capability image','formal authenticated text through actual Chat UI','formal search result explicitly adopted via UI','formal structured plan with actual image pixels produces real preview','formal generation returns to organizer, edits content and regenerates with real model','edited plan regenerates locally without another model request','four output formats complete real generation preview and UI export','formal configured task cancellation publishes no result','formal native HTML save and reopen retains synthetic content','formal provider error remains visible without losing draft','formal corrected model retries retained draft','owned temporary Keychain cleanup','owned worker exit confirmed'];
 const nativeGateNames=['workspace','editor','ime','import','save-picker','model-cancel','real-browser','public-media','acceptance-gaps','document-review','shipped-lifecycle'];
+const localRequirements={
+ C01:['C01-NEW','C01-IMPORT-FORMATS','C01-MIXED-PDF','C01-PARSE-FAILURE','C01-ORIGINAL-HASH','C01-MANUAL'],
+ C02:['C02-STRUCTURE','C02-TABLE','C02-UNDO-REDO','C02-COLD'],C03:['C03-FORMAT','C03-SELECTION','C03-IME','C03-WEBVIEW-HIT'],
+ C04:['C04-CHAPTER','C04-QUESTION','C04-LINKS','C04-NORESULT'],C05:['C05-NAV','C05-READER','C05-QUOTE','C05-FAILURE-PRESERVE'],
+ C06:['C06-DISCOVERED','C06-COLLECTED','C06-ADOPTED','C06-DUPLICATE','C06-DELETE-REOPEN','C06-EXCLUSION'],
+ C07:['C07-LOCAL','C07-PLAYBACK','C07-TRIM','C07-VERIFY','C07-FAILURE','C07-WEB'],
+ C08:['C08-FORMATS','C08-CANCEL-OVERWRITE','C08-TXT-CANCEL','C08-MEDIA','C08-EXTERNAL-CONFLICT','C08-PERMISSION','C08-COLD-MOVE'],
+ G01:['G01-REQUIREMENTS','G01-INVALID','G01-RETENTION'],G02:['G02-GENERATE','G02-STATES','G02-FAILURE-RECOVERY'],
+ G03:['G03-PREVIEW','G03-MANUAL-LAYOUT'],G04:['G04-REGENERATE','G04-IDENTITY','G04-CANCEL','G04-LATE-ISOLATION'],
+ G05:['G05-EXPORT','G05-OPEN','G05-INTEGRITY'],G06:['G06-STYLE-HASH'],
+ O01:['O01-GATEKEEPER','O01-CONFIGURE','O01-ISOLATION','O01-INVALID-KEY','O01-RESTART','O01-CLEANUP'],
+ O02:['O02-STATE','O02-ZOOM-OVERLAY','O02-PERSISTENCE'],O03:['O03-UNSAVED','O03-ABNORMAL','O03-EXPLICIT-RESTORE'],
+ O04:['O04-CANCEL','O04-NETWORK','O04-INTEGRITY']
+};
+const updateManifestFields=['schemaVersion','keyID','bundleIdentifier','version','build','executable','assetName','archiveSHA256','signature'];
+const localArchiveName='Maviso-macos26-arm64.zip',localAppPath='Maviso.app/Contents/MacOS/Maviso';
+const localRunID=/^[0-9]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const recoveryStates=new Set(['confirmed_absent','recovered_and_absent']);
-const sha256=/^[a-f0-9]{64}$/;
+ const sha256=/^[a-f0-9]{64}$/;
+ const boundedInt=value=>value.length<=19&&BigInt(value)<=9_223_372_036_854_775_807n;
 const CRC_TABLE=Uint32Array.from({length:256},(_,index)=>{let value=index;for(let bit=0;bit<8;bit++)value=(value&1)?((value>>>1)^0xedb88320):(value>>>1);return value>>>0;});
 function crc32(bytes){let crc=0xffffffff;for(const byte of bytes)crc=CRC_TABLE[(crc^byte)&255]^(crc>>>8);return(crc^0xffffffff)>>>0;}
 function validatePNG(bytes,label){
@@ -144,6 +163,196 @@ export function verifyModelLedgerEvidence(input){
  assert(generationRace.credentialCleanup==='deleted and absent'&&generationRace.workerStopped===true,'Generation-race cleanup unverified');
  return {status:'verified',formalLiveRequests:e.liveModelGate.http.length,invalidKeyRequests:invalidHTTP.length,generationRaceRequests:raceHTTP.length};
 }
+function sourceSnapshotDigest(commit,files){
+ const hash=createHash('sha256').update('MAVISO-SOURCE-SNAPSHOT\n1\n'+commit+'\n');
+ for(const file of files)hash.update(file.path+'\0'+file.mode+'\0'+file.sha256+'\n');
+ return hash.digest('hex');
+}
+function verifySourceSnapshotEvidence(snapshot,candidate,options={}){
+ assert(snapshot?.schemaVersion===1&&snapshot.sourceCommit===candidate.sourceCommit,'Source snapshot commit mismatch');
+ assert(Array.isArray(snapshot.files)&&snapshot.files.length>0,'Source snapshot inventory missing');
+ const paths=new Set();
+ for(const file of snapshot.files){
+  assert(typeof file.path==='string'&&file.path.length>0&&!isAbsolute(file.path)&&!/[\\\0]/.test(file.path)&&file.path.split('/').every(part=>part&&part!=='.'&&part!=='..'),'Unsafe source snapshot path');
+  assert(!paths.has(file.path)&&['100644','100755','120000'].includes(file.mode)&&sha256.test(file.sha256),'Invalid or duplicate source snapshot entry');paths.add(file.path);
+ }
+ assert(sourceSnapshotDigest(candidate.sourceCommit,snapshot.files)===candidate.sourceSnapshotSHA256,'Immutable source snapshot hash mismatch');
+ const repository=options.repository??resolve(import.meta.dirname,'..');
+ const tree=execFileSync('/usr/bin/git',['rev-parse',candidate.sourceCommit+'^{tree}'],{cwd:repository,encoding:'utf8'}).trim();
+ assert(candidate.sourceTree===tree,'Source snapshot tree does not match its commit');
+ const raw=execFileSync('/usr/bin/git',['ls-tree','-r','-z','--full-tree',candidate.sourceCommit],{cwd:repository,maxBuffer:64*1024*1024});
+ const entries=raw.toString('utf8').split('\0').filter(Boolean).map(row=>{const match=/^(100644|100755|120000) blob ([a-f0-9]{40})\t(.+)$/.exec(row);assert(match,'Unsupported source tree entry');return{mode:match[1],oid:match[2],path:match[3]};});
+ assert(entries.length===snapshot.files.length,'Source snapshot is incomplete');
+ const readBlob=options.readBlob??(oid=>execFileSync('/usr/bin/git',['cat-file','blob',oid],{cwd:repository,maxBuffer:128*1024*1024}));
+ for(let i=0;i<entries.length;i++){
+  const actual=entries[i],expected=snapshot.files[i];assert(actual.path===expected.path&&actual.mode===expected.mode,'Source snapshot ordering or mode differs from Git');
+  assert(createHash('sha256').update(readBlob(actual.oid)).digest('hex')===expected.sha256,'Source snapshot bytes differ from commit: '+actual.path);
+ }
+ return candidate.sourceSnapshotSHA256;
+}
+function localRelativePath(value,label){assert(typeof value==='string'&&value.length>0&&!isAbsolute(value)&&!value.includes('\0')&&value.split('/').every(part=>part&&part!=='.'&&part!=='..'),label+' has an unsafe evidence path');return value;}
+function localBinding(value,candidate,run,label){assert(value&&['sourceCommit','sourceSnapshotSHA256','appSHA256','archiveSHA256'].every(key=>value[key]===candidate[key])&&value.runId===run.id,label+' is not bound to the frozen candidate and local run');}
+function localExecution(log,record,label){
+ assert(typeof log==='string'&&log.length>0,label+' log missing');const lines=log.split(/\r?\n/),prefix='MAVISO_EXECUTION_ENVELOPE ';
+ assert(lines[0]?.startsWith(prefix),label+' log is missing its leading execution envelope');
+ const envelopes=lines.filter(line=>line.startsWith(prefix));assert(envelopes.length===1,label+' log has ambiguous execution envelopes');
+ const expected={schemaVersion:1,runId:record.runId,headSha:record.sourceCommit,sourceSnapshotSHA256:record.sourceSnapshotSHA256,appSHA256:record.appSHA256,archiveSHA256:record.archiveSHA256,command:record.command};
+ assert(JSON.stringify(JSON.parse(envelopes[0].slice(prefix.length)))===JSON.stringify(expected),label+' execution envelope differs from its result');
+}
+function localRecord(record,label,candidate,run,files){
+ assert(record&&typeof record==='object'&&!Array.isArray(record),label+' result missing');localBinding(record,candidate,run,label);
+ assert(record.status==='passed'&&record.exitCode===0,label+' did not pass');
+ for(const key of ['result','log'])assert(localRelativePath(record[key],label+' '+key)&&Object.hasOwn(files,record[key]),label+' '+key+' is absent from the evidence inventory');
+ const result=JSON.parse(files[record.result].toString('utf8')),log=files[record.log].toString('utf8');
+ localBinding(result,candidate,run,label+' result');assert(result.status==='passed'&&result.exitCode===0&&result.command===record.command,label+' result status or command mismatch');
+ localExecution(log,result,label);return{result,log};
+}
+function localScreenshots(files,base,names,label,minimum=0){
+ assert(Array.isArray(names)&&names.length>=minimum,label+' screenshots incomplete');const paths=new Set(),images=new Set();
+ for(const name of names){
+  assert(typeof name==='string'&&name===basename(name)&&name!=='.'&&name!=='..',label+' has an unsafe screenshot name');
+  const path=join(base,name);assert(Object.hasOwn(files,path),label+' screenshot is absent from the evidence inventory');assert(!paths.has(path),label+' has duplicate screenshots');paths.add(path);
+  const image=validatePNG(files[path],label+' screenshot '+name);assert(image.width>=320&&image.height>=200&&image.width<=16384&&image.height<=16384,label+' screenshot dimensions invalid');images.add(createHash('sha256').update(files[path]).digest('hex'));
+ }
+ return images.size;
+}
+function localEnvironment(environment,candidate,run){
+ const fields=['platform','arch','osVersion','nodeVersion','nodeExecutable','swiftVersion','xcodeVersion','runId','sourceCommit','sourceSnapshotSHA256','appSHA256','archiveSHA256'];
+ assert(environment&&typeof environment==='object'&&!Array.isArray(environment)&&Object.keys(environment).length===fields.length&&fields.every(key=>typeof environment[key]==='string'&&environment[key].length>0),'Local run environment is incomplete');
+ assert(environment.platform==='darwin'&&environment.arch==='arm64'&&isAbsolute(environment.nodeExecutable)&&/^v\d+\.\d+\.\d+$/.test(environment.nodeVersion),'Local run did not use the required macOS arm64 Node environment');
+ assert(environment.runId===run.id&&environment.sourceCommit===candidate.sourceCommit&&environment.sourceSnapshotSHA256===candidate.sourceSnapshotSHA256&&environment.appSHA256===candidate.appSHA256&&environment.archiveSHA256===candidate.archiveSHA256,'Local run environment is not bound to the candidate');
+}
+function validateReaderOutput(format,bytes,label){
+ assert(Buffer.isBuffer(bytes)&&bytes.length>0&&bytes.length<=134217728,label+' output is missing or unbounded');
+ if(format==='PDF'){
+  assert(bytes.subarray(0,5).toString('ascii')==='%PDF-'&&bytes.subarray(-2048).includes(Buffer.from('%%EOF')),label+' output is not a complete PDF');return;
+ }
+ if(format==='HTML'){
+  const text=bytes.toString('utf8').replace(/^\uFEFF/,'').trim();assert(/^<!doctype\s+html\b/i.test(text)&&/<html(?:\s|>)/i.test(text)&&/<\/html>\s*$/i.test(text),label+' output is not a complete HTML document');return;
+ }
+ const python=`import io,stat,sys,zipfile,xml.etree.ElementTree as ET
+format=sys.argv[1];data=io.BytesIO(sys.stdin.buffer.read())
+with zipfile.ZipFile(data) as archive:
+ entries=archive.infolist()
+ if len(entries)>10000 or sum(entry.file_size for entry in entries)>268435456:raise SystemExit(65)
+ required={'PPTX':['[Content_Types].xml','ppt/presentation.xml'],'DOCX':['[Content_Types].xml','word/document.xml']}[format]
+ for name,limit in zip(required,[4194304,33554432]):
+  matches=[entry for entry in entries if entry.filename==name]
+  if len(matches)!=1:raise SystemExit(65)
+  entry=matches[0]
+  if not (stat.S_ISREG(entry.external_attr>>16) or stat.S_IFMT(entry.external_attr>>16)==0) or not 0<entry.file_size<=limit or entry.flag_bits&1 or entry.compress_type not in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED):raise SystemExit(65)
+  with archive.open(entry) as raw:content=raw.read(limit+1)
+  if len(content)!=entry.file_size:raise SystemExit(65)
+  ET.fromstring(content)
+`;
+ const result=spawnSync('/usr/bin/python3',['-I','-c',python,format],{input:bytes,stdio:['pipe','pipe','pipe'],encoding:'utf8',timeout:30000,maxBuffer:4096});assert(!result.error&&result.status===0,label+' output is not a valid '+format+' document');
+}
+function verifyLocalUpdateManifest(manifest,candidate,archiveProduct,options={}){
+ assert(manifest&&typeof manifest==='object'&&!Array.isArray(manifest)&&Object.keys(manifest).length===updateManifestFields.length&&updateManifestFields.every(key=>Object.hasOwn(manifest,key)),'Invalid local update manifest fields');
+ assert(manifest.schemaVersion===1&&updateManifestFields.slice(1).every(key=>typeof manifest[key]==='string'),'Invalid local update manifest types');
+ assert(manifest.bundleIdentifier==='app.maviso.Maviso'&&manifest.executable==='Maviso'&&manifest.assetName===localArchiveName&&sha256.test(manifest.archiveSHA256),'Invalid local update asset identity');
+ assert(/^\d+\.\d+\.\d+$/.test(manifest.version)&&manifest.version.split('.').every(boundedInt)&&manifest.version===candidate.tag.slice(1).split('-')[0]&&/^[1-9]\d*$/.test(manifest.build)&&boundedInt(manifest.build),'Invalid local update version/build');
+ assert(manifest.archiveSHA256===candidate.archiveSHA256,'Update manifest does not bind the final ZIP');
+ assert(archiveProduct?.bundleIdentifier===manifest.bundleIdentifier&&archiveProduct.executable===manifest.executable&&archiveProduct.version===manifest.version&&String(archiveProduct.build)===manifest.build&&archiveProduct.packageType==='APPL'&&archiveProduct.proofOnly===false&&archiveProduct.appSHA256===candidate.appSHA256,'Final ZIP product or App digest differs from signed metadata');
+ const trust=options.trust??(()=>{const source=readFileSync(resolve(import.meta.dirname,'../apps/macos/Sources/MavisoNative/UpdateTrust.swift'),'utf8');const key=[...source.matchAll(/^\s*public static let keyID="([a-f0-9]{16})"$/gm)],keys=[...source.matchAll(/^\s*public static let publicKeyBase64="([A-Za-z0-9+/]{43}=)"$/gm)];assert(key.length===1&&keys.length===1,'Cannot read pinned client update trust');return{keyID:key[0][1],publicKeyBase64:keys[0][1]};})();
+ const rawKey=Buffer.from(trust.publicKeyBase64,'base64');assert(rawKey.length===32&&createHash('sha256').update(rawKey).digest('hex').slice(0,16)===trust.keyID&&manifest.keyID===trust.keyID,'Update key does not match the pinned client key');
+ assert(/^[A-Za-z0-9+/]{86}==$/.test(manifest.signature),'Invalid update signature encoding');const signature=Buffer.from(manifest.signature,'base64');assert(signature.length===64&&signature.toString('base64')===manifest.signature,'Invalid update signature encoding');
+ const key=createPublicKey({key:{kty:'OKP',crv:'Ed25519',x:rawKey.toString('base64url')},format:'jwk'}),payload=Buffer.from(['MAVISO-UPDATE',...updateManifestFields.slice(0,-1).map(name=>manifest[name]),''].join('\n'));
+ assert(verify(null,payload,key,signature),'Update signature is not trusted by the client key');
+}
+export function verifyLocalFrozenCandidateEvidence(input,options={}){
+ const p=input?.packet,candidate=p?.candidate,run=p?.run,files=input?.evidence;
+ assert(p?.schemaVersion===1&&p.mode==='local-frozen-candidate','Not a local frozen-candidate packet');
+ assert(candidate&&/^v\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(candidate.tag)&&/^[a-f0-9]{40}$/.test(candidate.sourceCommit)&&/^[a-f0-9]{40}$/.test(candidate.sourceTree)&&sha256.test(candidate.sourceSnapshotSHA256)&&sha256.test(candidate.appSHA256)&&sha256.test(candidate.archiveSHA256)&&candidate.appPath===localAppPath,'Invalid frozen candidate identity');
+ assert(candidate.appSHA256!==candidate.archiveSHA256,'App and ZIP identities must be distinct');
+ assert(run&&localRunID.test(run.id)&&run.id!=='00000000-0000-0000-4000-8000-000000000000'&&run.status==='completed'&&run.conclusion==='success','Missing, fake, or incomplete local run ID');
+ const start=Date.parse(run.startedAt),finish=Date.parse(run.finishedAt);assert(Number.isFinite(start)&&Number.isFinite(finish)&&start<finish,'Local run timestamps are invalid');localEnvironment(p.environment,candidate,run);
+ verifySourceSnapshotEvidence(p.sourceSnapshot,candidate,options);
+ assert(files&&typeof files==='object'&&!Array.isArray(files),'Local evidence bytes missing');
+ const inventory=p.evidenceFiles;assert(inventory&&typeof inventory==='object'&&!Array.isArray(inventory)&&input.evidenceSHA256&&typeof input.evidenceSHA256==='object'&&!Array.isArray(input.evidenceSHA256)&&Object.keys(inventory).length===Object.keys(files).length,'Local evidence inventory does not cover the supplied bytes');
+ for(const [path,bytes] of Object.entries(files)){assert(Buffer.isBuffer(bytes)&&sha256.test(inventory[path])&&input.evidenceSHA256?.[path]===inventory[path]&&createHash('sha256').update(bytes).digest('hex')===inventory[path],'Local evidence inventory digest mismatch: '+path);}
+ assert(Object.hasOwn(files,'run.json'),'Local run receipt missing');const runReceipt=JSON.parse(files['run.json'].toString('utf8'));assert(JSON.stringify(runReceipt)===JSON.stringify(run)&&JSON.stringify(JSON.parse(files['run.json'].toString('utf8')).environment)===JSON.stringify(p.environment),'Local run receipt differs from the packet');
+ const records={node:localRecord(p.tests?.node,'Node tests',candidate,run,files),swift:localRecord(p.tests?.swift,'Swift tests',candidate,run,files),reader:localRecord(p.reader,'Reader outputs',candidate,run,files)};
+ assert(p.scenarios&&typeof p.scenarios==='object'&&!Array.isArray(p.scenarios)&&Object.keys(p.scenarios).length===Object.keys(localRequirements).length,'Local scenario checklist is incomplete');
+ for(const requirement of Object.keys(localRequirements))records[requirement]=localRecord(p.scenarios[requirement],'Scenario '+requirement,candidate,run,files);
+ const node=records.node.result,nodeLog=records.node.log;assert(node.command==='npm test'&&['tests','passed','failed','cancelled','skipped','todo'].every(key=>Number.isSafeInteger(node[key])&&node[key]>=0)&&node.tests>0&&node.tests===node.passed+node.failed+node.cancelled+node.skipped+node.todo&&node.failed===0&&node.cancelled===0,'Node test counts are incomplete or failed');
+ for(const key of ['tests','pass','fail','cancelled','skipped','todo']){const match=new RegExp('^ℹ '+key+' (\\d+)$','m').exec(nodeLog);assert(match&&Number(match[1])===node[key==='pass'?'passed':key==='fail'?'failed':key],'Node log summary differs from results: '+key);}
+ const swift=records.swift.result;assert(swift.command==='swift test --package-path apps/macos --configuration release'&&Number.isSafeInteger(swift.tests)&&swift.tests>0&&swift.failures===0,'Swift test counts are incomplete or failed');assert(new RegExp('^\\s*Executed '+swift.tests+' tests, with 0 failures \\(','m').test(records.swift.log)||new RegExp('^[✔✖] Test run with '+swift.tests+' tests in \\d+ suites passed after','m').test(records.swift.log),'Swift log summary differs from results');
+ for(const [requirement,ids] of Object.entries(localRequirements)){
+  const record=records[requirement];assert(p.scenarios[requirement].requirement===requirement&&JSON.stringify(record.result.scenarioIds)===JSON.stringify(ids),requirement+' scenario checklist is incomplete or reordered');
+  assert(Array.isArray(record.result.checks)&&record.result.checks.length===ids.length&&record.result.checks.every((check,index)=>check&&check.name===ids[index]&&check.passed===true),requirement+' scenario checks failed');
+  const lines=new Set(record.log.split(/\r?\n/));for(const id of ids)assert(lines.has('PASS '+id),requirement+' log does not evidence '+id);
+ }
+ const summary=localRecord(p.native,'Native acceptance',candidate,run,files).result,nativeResults={};
+ assert(summary.command==='scripts/native-final-gates.sh'&&summary.status==='passed'&&summary.sourceCommit===candidate.sourceCommit&&Array.isArray(summary.gates)&&summary.gates.length===nativeGateNames.length,'Native gate summary is incomplete or stale');
+ for(const name of nativeGateNames){
+  const entry=summary.gates.find(gate=>gate.name===name);assert(entry&&localRelativePath(entry.result,'Native gate '+name),'Unsafe or missing native gate '+name);
+  const path=join('artifacts/native-final-gates',entry.result),result=JSON.parse(files[path].toString('utf8')),expected=name==='acceptance-gaps'?'partial_ui_passed':name==='document-review'?'document_review_preflight_passed':'passed';
+  assert(result.status===expected&&entry.status===expected&&entry.checks===result.checks.length&&entry.screenshots===(result.screenshots?.length??0),'Native gate evidence mismatch for '+name);passedChecks(result,'Native gate '+name);nativeResults[name]=result;
+  const log='artifacts/native-final-gates/logs/'+name+'.log';assert(files[log]?.length>0,'Native gate log missing for '+name);localScreenshots(files,dirname(path),result.screenshots??[],'Native gate '+name);
+ }
+ const harness=p.native.harness;assert(localRelativePath(harness?.path,'Native harness')&&Object.hasOwn(files,harness.path)&&sha256.test(harness.sha256)&&createHash('sha256').update(files[harness.path]).digest('hex')===harness.sha256,'Native acceptance harness digest mismatch');
+ const nativeEvidence='artifacts/native-integration',results=JSON.parse(files[nativeEvidence+'/results.json'].toString('utf8'));localScreenshots(files,nativeEvidence,results.screenshots,'Native acceptance',5);
+ const invalidKey=JSON.parse(files[nativeEvidence+'/integration-gates/invalid-key/invalid-credential-results.json'].toString('utf8')),generationRace=JSON.parse(files[nativeEvidence+'/integration-gates/generation-race/generation-race-results.json'].toString('utf8'));
+ for(const [label,result] of [['Formal Qwen acceptance',results],['Invalid-key acceptance',invalidKey],['Generation-race acceptance',generationRace]])localBinding(result,candidate,run,label);
+ verifyModelLedgerEvidence({results,invalidKey,generationRace});localScreenshots(files,nativeEvidence+'/integration-gates/invalid-key',invalidKey.screenshots??[],'Invalid-key acceptance');localScreenshots(files,nativeEvidence+'/integration-gates/generation-race',generationRace.screenshots??[],'Generation-race acceptance');
+ for(const path of ['secret-literal-scan.txt','keychain-cleanup.txt','keychain-recovery.txt'])assert(files[nativeEvidence+'/'+path]?.length>0,'Native evidence missing '+path);
+ assert(files[nativeEvidence+'/secret-literal-scan.txt'].toString('utf8').trim()==='passed'&&files[nativeEvidence+'/keychain-cleanup.txt'].toString('utf8').trim()==='true'&&recoveryStates.has(files[nativeEvidence+'/keychain-recovery.txt'].toString('utf8').trim()),'Native credential scan or cleanup failed');
+ for(const name of ['invalid-key','generation-race'])assert(recoveryStates.has(files[nativeEvidence+'/integration-gates/'+name+'/keychain-recovery.txt'].toString('utf8').trim()),name+' Keychain absence unverified');
+ const lifecycle=nativeResults['shipped-lifecycle'],requiredLifecycle=['launch 1 executes the actual shipped bundle','shipped process terminated by SIGKILL, not a same-process rebuild','launch 2 executes the actual shipped bundle','cold relaunch uses a distinct shipped process','recovery does not restore stale write authority','cancelling overwrite preserves the owned sentinel byte-for-byte','confirmed TXT preserves readable markers after explicit semantic-loss approval','successful save retires the owned recovery checkpoint','owned shipped descendants cleaned'];
+ const lifecycleNames=new Set(lifecycle.checks.map(check=>check.name));for(const name of requiredLifecycle)assert(lifecycleNames.has(name),'Shipped lifecycle is missing '+name);assert(typeof lifecycle.shippedExecutable==='string'&&lifecycle.shippedExecutable.endsWith('/'+localAppPath)&&lifecycle.shippedAppSHA256===candidate.appSHA256,'Shipped lifecycle did not exercise the final App executable');
+ const reader=records.reader.result;assert(reader.command==='maviso reader-output validation'&&Array.isArray(reader.outputs)&&reader.outputs.length===4,'Reader output checklist is incomplete');
+ const formats=new Set(),readers={PPTX:'Microsoft PowerPoint',DOCX:'Microsoft Word',PDF:'Preview',HTML:'Safari'};
+ for(const output of reader.outputs){
+  assert(readers[output.format]&&!formats.has(output.format)&&output.application===readers[output.format]&&typeof output.version==='string'&&output.version.trim()&&!/mock|fake|fixture/i.test(output.version)&&output.opened===true&&sha256.test(output.sha256)&&localRelativePath(output.path,'Reader output')&&Object.hasOwn(files,output.path),'Reader output is incomplete or mocked: '+output.format);formats.add(output.format);
+  assert(createHash('sha256').update(files[output.path]).digest('hex')===output.sha256,'Reader output digest mismatch: '+output.format);validateReaderOutput(output.format,files[output.path],'Reader '+output.format);const screenshot=localRelativePath(output.screenshot,'Reader screenshot');localScreenshots(files,dirname(screenshot),[basename(screenshot)],'Reader '+output.format,1);
+ }
+ assert(formats.size===4,'Reader outputs must cover PPTX, DOCX, PDF and HTML');
+ const update=JSON.parse(files['dist/Maviso-update.json'].toString('utf8'));verifyLocalUpdateManifest(update,candidate,input.archiveProduct,options);
+ assert(input.actualAppSHA256===candidate.appSHA256&&createHash('sha256').update(files[localAppPath]).digest('hex')===candidate.appSHA256,'Final App SHA-256 mismatch');
+ assert(input.actualArchiveSHA256===candidate.archiveSHA256,'Final ZIP SHA-256 mismatch');
+ return{status:'verified',mode:'local-frozen-candidate',tag:candidate.tag,sourceCommit:candidate.sourceCommit,sourceTree:candidate.sourceTree,sourceSnapshotSHA256:candidate.sourceSnapshotSHA256,localRunId:run.id,appSHA256:candidate.appSHA256,archiveSHA256:candidate.archiveSHA256,scenarioCount:Object.values(localRequirements).reduce((count,ids)=>count+ids.length,0),evidenceSHA256:Object.fromEntries(Object.entries(input.evidenceSHA256??{}))};
+}
+function inspectLocalArchive(fd){
+ const python=`import hashlib,json,os,plistlib,stat,sys,zipfile
+with os.fdopen(3,'rb') as archive,zipfile.ZipFile(archive) as app_zip:
+ entries=app_zip.infolist()
+ if len(entries)>60000:raise SystemExit(65)
+ def one(name,limit):
+  matches=[entry for entry in entries if entry.filename==name]
+  if len(matches)!=1:raise SystemExit(65)
+  entry=matches[0]
+  if not stat.S_ISREG(entry.external_attr>>16) or not 0<entry.file_size<=limit or entry.flag_bits&1 or entry.compress_type not in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED):raise SystemExit(65)
+  with app_zip.open(entry) as raw:data=raw.read(limit+1)
+  if len(data)!=entry.file_size:raise SystemExit(65)
+  return data
+ info=plistlib.loads(one('Maviso.app/Contents/Info.plist',1048576))
+ executable=one('Maviso.app/Contents/MacOS/Maviso',134217728)
+ print(json.dumps({'bundleIdentifier':info.get('CFBundleIdentifier'),'executable':info.get('CFBundleExecutable'),'version':info.get('CFBundleShortVersionString'),'build':info.get('CFBundleVersion'),'packageType':info.get('CFBundlePackageType'),'proofOnly':info.get('MavisoProofOnly'),'appSHA256':hashlib.sha256(executable).hexdigest()}))
+`;
+ const result=spawnSync('/usr/bin/python3',['-I','-c',python],{stdio:['ignore','pipe','pipe',fd],encoding:'utf8',timeout:30000,maxBuffer:16384});assert(!result.error&&result.status===0,'Final ZIP lacks bounded regular product metadata/executable');return JSON.parse(result.stdout);
+}
+async function hashLocalArchive(root,relativePath,digests){
+ const {path,handle,before}=await openEvidence(root,relativePath,'Final local ZIP',2000000000),hash=createHash('sha256');let product;
+ try{for await(const chunk of handle.createReadStream({autoClose:false}))hash.update(chunk);product=inspectLocalArchive(handle.fd);await unchanged(path,before,'Final local ZIP');}
+ finally{await handle.close();}
+ const sha256=hash.digest('hex');digests[relativePath]=sha256;return{sha256,product};
+}
+export async function verifyLocalFrozenCandidate(packetPath,directory,options={}){
+ const root=resolve(directory),stat=await lstat(root);assert(stat.isDirectory()&&!stat.isSymbolicLink(),'Local evidence root is not a plain directory');
+ const packet=await readLocalPacket(resolve(packetPath));
+ assert(packet?.schemaVersion===1&&packet.mode==='local-frozen-candidate'&&packet.evidenceFiles&&typeof packet.evidenceFiles==='object'&&!Array.isArray(packet.evidenceFiles)&&Object.keys(packet.evidenceFiles).length>=30&&Object.keys(packet.evidenceFiles).length<=4096,'Local evidence inventory missing');
+ const digests={},evidence={};let evidenceBytes=0;
+ for(const [path,expected] of Object.entries(packet.evidenceFiles)){assert(sha256.test(expected),'Invalid local evidence digest');const bytes=await readEvidence(root,path,'Local evidence '+path,digests,134217728);evidenceBytes+=bytes.length;assert(evidenceBytes<=1073741824,'Local evidence inventory is too large');assert(digests[path]===expected,'Local evidence SHA-256 mismatch: '+path);evidence[path]=bytes;}
+ const archive=await hashLocalArchive(root,'dist/'+localArchiveName,digests);
+ assert(Object.hasOwn(evidence,localAppPath),'Final App is absent from the evidence inventory');
+ return verifyLocalFrozenCandidateEvidence({packet,evidence,evidenceSHA256:digests,actualAppSHA256:createHash('sha256').update(evidence[localAppPath]).digest('hex'),actualArchiveSHA256:archive.sha256,archiveProduct:archive.product},{repository:resolve(import.meta.dirname,'..'),...options});
+}
+async function readLocalPacket(path){
+ const handle=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+ try{const before=await handle.stat({bigint:true});assert(before.isFile()&&before.size>0n&&before.size<=4194304n,'Local candidate packet is not a bounded regular file');const chunks=[];let size=0;for await(const chunk of handle.createReadStream({autoClose:false})){size+=chunk.length;assert(size<=4194304,'Local candidate packet grew beyond its bound');chunks.push(chunk);}await unchanged(path,before,'Local candidate packet');return JSON.parse(Buffer.concat(chunks).toString('utf8'));}
+ finally{await handle.close();}
+}
 export function verifyReleaseEvidence(input){
  const {manifest:m,run:r,results:e,literalScan,keychainCleanup,keychainRecovery,keychainRecoveries,actualArchiveSHA256,coreTests,nativeGates,invalidKey,generationRace,evidenceDigests}=input;
  assert(m&&/^v\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(m.tag),'Invalid immutable release version');
@@ -183,8 +392,11 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
    const input=JSON.parse(Buffer.concat(chunks).toString('utf8'));
    console.log(JSON.stringify(verifyModelLedgerEvidence(input)));
   }catch(error){console.error('Model ledger verification failed:',error.message);process.exitCode=1;}
+ }else if(process.argv[2]==='--local-frozen-candidate'&&process.argv.length===5){
+  try{console.log(JSON.stringify(await verifyLocalFrozenCandidate(process.argv[3],process.argv[4])));}
+  catch(error){console.error('Local frozen-candidate verification failed:',error.message);process.exitCode=1;}
  }else try{
-  assert(process.argv.length===5,'Usage: release-verify.mjs [--model-ledgers | manifest.json run.json downloaded-artifact-directory]');
+  assert(process.argv.length===5,'Usage: release-verify.mjs [--model-ledgers | --local-frozen-candidate candidate.json evidence-directory | manifest.json run.json downloaded-artifact-directory]');
   const directory=resolve(process.argv[4]),artifactRoot=await lstat(directory);
   assert(artifactRoot.isDirectory()&&!artifactRoot.isSymbolicLink(),'Downloaded artifact root is not a plain directory');
   const digests={},json=async relativePath=>readJSONEvidence(directory,relativePath,'Release evidence '+relativePath,digests);
