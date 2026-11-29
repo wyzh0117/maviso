@@ -389,9 +389,11 @@ extension IntegrationVerifier {
         record("formal search result explicitly adopted via UI",true)
         // Synthetic image imported via the normal native picker; CUA may drive this owned panel.
         let image=output.appendingPathComponent("formal-synthetic.png")
-        let bitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:512,pixelsHigh:512,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
-        for y in 0..<512{for x in 0..<512{bitmap.setColor(x<256 ? .systemBlue:.systemRed,atX:x,y:y)}}
-        try bitmap.representation(using:.png,properties:[:])!.write(to:image)
+        guard let context=CGContext(data:nil,width:512,height:512,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else{throw HostError.unavailable("Cannot allocate synthetic image")}
+        context.setFillColor(CGColor(red:0,green:0,blue:1,alpha:1));context.fill(CGRect(x:0,y:0,width:256,height:512))
+        context.setFillColor(CGColor(red:1,green:0,blue:0,alpha:1));context.fill(CGRect(x:256,y:0,width:256,height:512))
+        guard let rendered=context.makeImage(),let bitmap=NSBitmapImageRep(cgImage:rendered),let data=bitmap.representation(using:.png,properties:[:]) else{throw HostError.unavailable("Cannot encode synthetic image")}
+        try data.write(to:image)
         try await formalActivateOwnedWindow()
         try await clickPublicButton("导入本地媒体",scope:"body")
         try await wait("native synthetic image picker"){self.activeNativePanel() is NSOpenPanel}
@@ -404,7 +406,9 @@ extension IntegrationVerifier {
         }
         try await formalOperatorPicker(panel,expected:image,directory:false)
         try await wait("synthetic image verified by bundled decoder",seconds:60){guard let value=try? self.snapshot(),let media=value["media"] as? [[String:Any]] else{return false};return media.contains{$0["kind"] as? String=="image" && $0["state"] as? String=="verified"}}
-        try await clickPublicButton("插入本节",scope:".library-card")
+        try await clickPublicButton("插入本节",scope:".library-card:has(img.media-thumb)")
+        try await wait("synthetic image block explicitly inserted"){guard let value=try? self.snapshot(),let sections=value["sections"] as? [[String:Any]] else{return false};return sections.flatMap{$0["blocks"] as? [[String:Any]] ?? []}.contains{$0["kind"] as? String=="image"}}
+        record("formal synthetic image explicitly inserted via UI",true)
         try await formalStage(true)
         try await fillPublicField("听众／受众","Synthetic testers reviewing evidence quality")
         try await fillPublicField("希望记住的一句话 · 必填","Separate verified public evidence from synthetic acceptance data")
