@@ -518,12 +518,13 @@ extension IntegrationVerifier {
         guard draftBefore==recoveryPrompt else{throw HostError.invalid("Provider-error draft was not committed before dispatch")}
         let before=try await actualHTTPRequests().count;let negative=try await sendVisibleChatAndWait();let after=try await actualHTTPRequests().count
         guard AcceptanceEvidence.isInvalidModelRejection(job:negative,before:before,after:after) else{throw HostError.unavailable("Expected one actual invalid-model rejection; stop without blind retry")}
-        let expectedDraftJSON=String(data:try JSONSerialization.data(withJSONObject:[draftBefore]),encoding:.utf8)!
         let errorStateScript="""
         JSON.stringify((()=>{const root=document.querySelector('.right-panel:not([hidden]) .chat-pane');const draft=root?.querySelector('textarea[aria-label="聊天草稿"]')?.value??'';const errors=[...root.querySelectorAll('.inline-error[role="alert"],.job-inline.failed p')];const errorVisible=errors.some(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(e).visibility!=='hidden'&&!!e.textContent.trim()});return {draft,errorVisible}})())
         """
-        let errorStateJSON=String(data:try JSONSerialization.data(withJSONObject:[errorStateScript]),encoding:.utf8)!
-        try await wait("formal provider error remains visible without losing draft"){(try? await self.evaluate(self.controller.workspace,"(()=>{const state=JSON.parse(\(errorStateJSON)[0]);return state.errorVisible&&state.draft===\(expectedDraftJSON)[0]})()")) as? Bool==true}
+        try await wait("formal provider error remains visible without losing draft"){
+            guard let raw=try? await self.evaluate(self.controller.workspace,errorStateScript) as? String,let data=raw.data(using:.utf8),let state=try? JSONSerialization.jsonObject(with:data) as? [String:Any] else{return false}
+            return state["errorVisible"] as? Bool==true&&state["draft"] as? String==draftBefore
+        }
         let errorRaw=try await evaluate(controller.workspace,errorStateScript) as? String ?? "{}"
         let errorState=try JSONSerialization.jsonObject(with:Data(errorRaw.utf8)) as? [String:Any] ?? [:]
         let errorVisible=errorState["errorVisible"] as? Bool==true,draftRetained=errorState["draft"] as? String==draftBefore
