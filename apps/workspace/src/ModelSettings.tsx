@@ -48,7 +48,7 @@ function baseFor(provider: ModelConnection['provider']): string {
 }
 function newConnection(): ModelConnection {
   const provider: ModelConnection['provider'] = 'openai-compatible';
-  return { id: crypto.randomUUID(), name: protocolLabel(provider), provider, protocol: 'openai', baseURL: baseFor(provider), model: '', credentialOrigin: '', timeoutMs: 60000, maxOutputTokens: 4096 };
+  return { id: crypto.randomUUID(), name: protocolLabel(provider), provider, protocol: 'openai', baseURL: baseFor(provider), model: '', credentialOrigin: '', timeoutMs: 300000, maxOutputTokens: 4096 };
 }
 function modelName(connection: ModelConnection['provider'], descriptor: ModelDescriptor): string {
   const label = typeof descriptor.name === 'string' && descriptor.name.trim() ? descriptor.name.trim() : descriptor.id;
