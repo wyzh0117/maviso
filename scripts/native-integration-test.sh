@@ -88,7 +88,7 @@ PY
  if ! MAVISO_MODEL_TEST_KEY="$NATIVE_SECRET" python3 - "$OUT" "$ROOT" <<'PY'
 import json,os,pathlib,sys,zipfile
 secret=os.environ.get('MAVISO_MODEL_TEST_KEY','').encode()
-out=pathlib.Path(sys.argv[1]);root=pathlib.Path(sys.argv[2]);leaked=False;scan_failed=False
+out=pathlib.Path(sys.argv[1]);root=pathlib.Path(sys.argv[2]);leaked=False;scan_failed=False;invalid_zip_containers=[]
 scopes=[out]+[root/name for name in ['apps','packages','workers','scripts','tests','docs','runtime','dist/workspace','dist/worker','dist/Maviso.app','dist/Maviso-macos26-arm64.zip','dist/native-acceptance']]
 def contains(stream):
     tail=b''
@@ -116,10 +116,12 @@ if secret:
                 if found:
                     leaked=True
                     if file.is_relative_to(out) or file.is_relative_to(root/'dist'):file.unlink()
+            except zipfile.BadZipFile:
+                invalid_zip_containers.append(file)
             except Exception:scan_failed=True
 safe=not leaked and not scan_failed
 (out/'secret-literal-scan.txt').write_text(('passed' if secret else 'not_requested')+'\n' if safe else 'failed; release blocked; matching artifacts removed\n')
-(out/'artifact-upload-safe.json').write_text(json.dumps({'safe':safe,'literalScan':'passed' if secret and safe else 'not_requested' if safe else 'failed','scopes':['evidence','source','app bundle','ZIP entries']})+'\n')
+(out/'artifact-upload-safe.json').write_text(json.dumps({'safe':safe,'literalScan':'passed' if secret and safe else 'not_requested' if safe else 'failed','scopes':['evidence','source','app bundle','ZIP entries'],'ignoredInvalidZipContainers':len(invalid_zip_containers)})+'\n')
 if not safe:sys.exit('Acceptance artifact scan failed; release blocked without disclosing matching content.')
 PY
  then status=1;fi

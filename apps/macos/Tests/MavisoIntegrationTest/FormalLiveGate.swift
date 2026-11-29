@@ -49,8 +49,8 @@ extension IntegrationVerifier {
   let job=try await latestJob(kind,terminalSeconds:kind=="generate" ? 420:180)
   guard job["status"] as? String=="succeeded" else{
    let error=job["error"] as? [String:Any] ?? [:],code=error["code"] as? String ?? "unknown"
-   let safeCodes:Set<String>=["task_failed","office_preview_failed","invalid_request","invalid_response","incomplete_stream","unsupported","authentication","insufficient_balance","network","timeout","cancelled","redirect_refused","acceptance_budget","acceptance_recipient","invalid_visual_design","invented_url","unsupported_number","invalid_review","unsupported_body","empty_page","invalid_plan","missing_required","incomplete_plan","invalid_json","missing_visual_design","stale_snapshot","reference_limit","reference_root_required","reference_unverified","reference_hash_mismatch","reference_type","unsafe_path","missing_media","invalid_media","image_hash_mismatch","invalid_image","unverified_media","unsupported_media","unsupported_table","invalid_table","table_overflow","unrepresented_block","invalid_font","pptx_verification","pptx_overflow","output_exists","unsafe_output","output_changed","tool_unavailable","pdf_failed","rendered_page_mismatch","preview_failed"]
-   let diagnostic:[String:Any]=["kind":kind,"status":job["status"] as? String ?? "unknown","errorCategory":safeCodes.contains(code) ? code:"other_error"]
+   let safeCode=code.range(of:"^[a-z0-9_]{1,64}$",options:.regularExpression) != nil
+   let diagnostic:[String:Any]=["kind":kind,"status":job["status"] as? String ?? "unknown","errorCategory":safeCode ? code:"other_error"]
    try JSONSerialization.data(withJSONObject:diagnostic,options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("native-job-failure.json"))
    throw HostError.unavailable("Formal task failed; no further scenario dispatched")
   }
