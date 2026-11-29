@@ -61,6 +61,16 @@ test('changed verified media reports recovery without exposing file details',()=
  });
 });
 
+test('generation failures keep safe actionable categories without leaking raw details',()=>{
+ const expected=['invalid_visual_design','invented_url','unsupported_number','invalid_review','unsupported_body','empty_page','missing_required','incomplete_plan','invalid_json','missing_visual_design','stale_snapshot','reference_limit','reference_root_required','reference_unverified','reference_hash_mismatch','reference_type','unsafe_path','missing_media','invalid_media','image_hash_mismatch','invalid_image','unverified_media','unsupported_media','unsupported_table','invalid_table','table_overflow','unrepresented_block','invalid_font','pptx_verification','pptx_overflow','output_exists','unsafe_output','output_changed','tool_unavailable','pdf_failed','rendered_page_mismatch','preview_failed'] as const;
+ for(const code of expected){
+  const safe=safeJobError(Object.assign(new Error('PRIVATE_SENTINEL /private/response.json'),{code}));
+  assert.equal(safe.code,code);
+  assert.ok(safe.message.length>0);
+  assert.doesNotMatch(safe.message,/PRIVATE_SENTINEL|private|response\.json/);
+ }
+});
+
 test('Worker returns an actionable page conflict without publishing partial output',async t=>{
  const root=await mkdtemp(join(tmpdir(),'maviso-worker-overflow-'));
  const service=new WorkerService();

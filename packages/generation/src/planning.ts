@@ -85,7 +85,7 @@ function visibleHTMLText(html:string):string{
 function evidenceText(request:GenerationRequest,selected:ReturnType<typeof adopted>):string[]{
  const parts=[request.snapshot.title,request.snapshot.subtitle??''];
  for(const block of selected.blocks)parts.push(visibleHTMLText(block.html));
- for(const source of selected.sources)parts.push(source.title,source.excerpt??'',source.contextBefore??'',source.contextAfter??'');
+ for(const source of selected.sources)parts.push(source.title,source.url??'',source.excerpt??'',source.contextBefore??'',source.contextAfter??'');
  return parts.map(normalizeWhitespace).filter(Boolean);
 }
 function numericTokens(text:string):string[]{return (text.normalize('NFKC').match(/\d+(?:,\d{3})*(?:\.\d+)?%?/gu)??[]).map(token=>token.replaceAll(',',''));}
