@@ -79,7 +79,7 @@ assert gate.get('credentialStore')==('unique temporary real Keychain item' if fo
 assert gate.get('credentialCleanup')==('deleted and absent' if formal else 'cleared')
 if not formal:assert gate.get('keychainPersistence')=='not used'
 assert not pathlib.Path(sys.argv[2]).exists(), 'temporary public model config and session root must be removed'
-assert pathlib.Path(sys.argv[1],'keychain-recovery.txt').read_text().strip() in {'confirmed_absent','recovered_and_absent'}, 'post-run Keychain absence was not confirmed'
+assert pathlib.Path(sys.argv[1]).with_name('keychain-recovery.txt').read_text().strip() in {'confirmed_absent','recovered_and_absent'}, 'post-run Keychain absence was not confirmed'
 PY
   then printf 'cleared; temporary credential storage cleaned; temporary public config removed\n' > "$OUT/session-credential-cleanup.txt";else printf 'failed\n' > "$OUT/session-credential-cleanup.txt";status=1;fi
  else printf 'not_requested\n' > "$OUT/session-credential-cleanup.txt";fi
