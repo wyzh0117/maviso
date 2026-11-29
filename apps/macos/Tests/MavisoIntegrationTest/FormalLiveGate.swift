@@ -392,7 +392,7 @@ extension IntegrationVerifier {
         guard let context=CGContext(data:nil,width:512,height:512,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else{throw HostError.unavailable("Cannot allocate synthetic image")}
         context.setFillColor(CGColor(red:0,green:0,blue:1,alpha:1));context.fill(CGRect(x:0,y:0,width:256,height:512))
         context.setFillColor(CGColor(red:1,green:0,blue:0,alpha:1));context.fill(CGRect(x:256,y:0,width:256,height:512))
-        guard let rendered=context.makeImage(),let bitmap=NSBitmapImageRep(cgImage:rendered),let data=bitmap.representation(using:.png,properties:[:]) else{throw HostError.unavailable("Cannot encode synthetic image")}
+        guard let rendered=context.makeImage(),let data=NSBitmapImageRep(cgImage:rendered).representation(using:.png,properties:[:]) else{throw HostError.unavailable("Cannot encode synthetic image")}
         try data.write(to:image)
         try await formalActivateOwnedWindow()
         try await clickPublicButton("导入本地媒体",scope:"body")
