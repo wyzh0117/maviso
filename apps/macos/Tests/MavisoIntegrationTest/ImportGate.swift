@@ -335,7 +335,12 @@ extension IntegrationVerifier {
             record("ordinary import retains expected content order: "+file.lastPathComponent,ordered,expectedText.joined(separator:" → "))
         }
         if !expectedHTML.isEmpty{record("ordinary import retains expected structure: "+file.lastPathComponent,expectedHTML.allSatisfy{importedHTML.contains($0)},expectedHTML.joined(separator:", "))}
-        if file.pathExtension.lowercased()=="pdf"{
+        // These two checks describe the programmatic mixed-content fixture specifically: they
+        // assert its own drawn strings (混排验收/12345.67/N00/脚注 1). Guarding on ".pdf" alone was
+        // only correct while that was the only PDF this gate imported; the C01 fixtures now pass
+        // through here too and would each fail a check that was never about them. The assertions
+        // themselves are unchanged, only anchored to the fixture they describe.
+        if file.lastPathComponent=="mixed-content.pdf"{
             let text=(session.snapshot["sections"] as? [[String:Any]] ?? []).flatMap{$0["blocks"] as? [[String:Any]] ?? []}.compactMap{$0["html"] as? String}.joined()
             let issues=session.snapshot["issues"] as? [[String:Any]] ?? []
             record("PDF mixed fixture retains title/body/table/footnote text",["PDF 混排验收","PDF 文字层正文","12345.67","N00","脚注 1"].allSatisfy{text.contains($0)})
@@ -402,8 +407,16 @@ extension IntegrationVerifier {
                 try await importPhase(file,applicationRoot:output.appendingPathComponent("import-ordinary-\(index)"),expectedText:fixture.expectedText,expectedHTML:fixture.expectedHTML)
             }
         }
-        if preflight{try await ordinaryImports();return}
+        // The fixture directory is resolved before the preflight branch, because the C01 PDF
+        // fidelity checks must run in --import-preflight too. Leaving them behind the early
+        // return would make the App-level assertions unreachable in the only mode that runs
+        // without a live model.
         let fixtures=URL(fileURLWithPath:argument("--document-fixtures") ?? FileManager.default.currentDirectoryPath+"/tests/fixtures/documents")
+        if preflight{
+            try await ordinaryImports()
+            try await runC01PDFFidelityImports(fixtures:fixtures)
+            return
+        }
         for (index,name) in ["complex.doc","complex.docx","unknown.docx"].enumerated(){try await importPhase(fixtures.appendingPathComponent(name),applicationRoot:output.appendingPathComponent("import-session-\(index)"),legacy:name.hasSuffix(".doc"),unknown:name=="unknown.docx")}
         let mixedPDF=output.appendingPathComponent("mixed-content.pdf")
         try makeMixedPDFFixture(mixedPDF)
@@ -489,13 +502,30 @@ extension IntegrationVerifier {
     func runC01PDFFidelityImports(fixtures:URL)async throws{
         let names=["c01-pdf-unsupported.pdf","c01-pdf-compressed.pdf","c01-pdf-plain.pdf",
                    "c01-pdf-nested.pdf","c01-pdf-predicted.pdf","c01-pdf-encrypted.pdf"]
-        var imported=0
+        // The writer defaults to dist/native-acceptance/test-fixtures while --document-fixtures
+        // defaults to tests/fixtures/documents, so accept either rather than silently importing
+        // nothing.
+        let roots=[fixtures,
+                   URL(fileURLWithPath:FileManager.default.currentDirectoryPath+"/dist/native-acceptance/test-fixtures")]
+        // The picker refuses any destination outside the owned output, the public fixture tree or
+        // an individually reviewed fixed fixture. Rather than widening that allowlist, copy the
+        // reviewed bytes into the owned output and navigate there, which is what this gate is
+        // already permitted to do.
+        let staging=output.appendingPathComponent("c01-fixtures",isDirectory:true)
+        try FileManager.default.createDirectory(at:staging,withIntermediateDirectories:true)
+        var imported=0,failed:[String]=[]
         for name in names{
-            let file=fixtures.appendingPathComponent(name)
-            guard FileManager.default.fileExists(atPath:file.path) else{continue}
-            try await importPhase(file,applicationRoot:output.appendingPathComponent("import-c01-\(name)"))
+            guard let source=roots.map({$0.appendingPathComponent(name)}).first(where:{FileManager.default.fileExists(atPath:$0.path)}) else{
+                failed.append(name+" (fixture missing)");continue
+            }
+            let staged=staging.appendingPathComponent(name)
+            if !FileManager.default.fileExists(atPath:staged.path){try FileManager.default.copyItem(at:source,to:staged)}
+            // The copied bytes must be identical, otherwise this gate would test a different document.
+            let before=try Data(contentsOf:source),after=try Data(contentsOf:staged)
+            guard SHA256.hash(data:before)==SHA256.hash(data:after) else{throw HostError.invalid("C01 fixture copy changed bytes: "+name)}
+            try await importPhase(staged,applicationRoot:output.appendingPathComponent("import-c01-\(name)"))
             imported+=1
         }
-        record("C01 PDF fidelity fixtures were exercised through the real App",imported>0,"imported=\(imported)/\(names.count)")
+        record("C01 PDF fidelity fixtures were exercised through the real App",imported==names.count,"imported=\(imported)/\(names.count)"+(failed.isEmpty ? "" : " missing="+failed.joined(separator:",")))
     }
 }
