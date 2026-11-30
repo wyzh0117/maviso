@@ -97,6 +97,9 @@ node --experimental-strip-types scripts/write-c01-pdf-fixtures.mjs
 - `dist/native-acceptance/test-fixtures/c01-pdf-unsupported.pdf` — 主样本
 - `dist/native-acceptance/test-fixtures/c01-pdf-compressed.pdf` — ObjStm 变体
 - `dist/native-acceptance/test-fixtures/c01-pdf-plain.pdf` — 反例（不得上报）
+- `dist/native-acceptance/test-fixtures/c01-pdf-nested.pdf` — 附件负载含伪对象：只许 1 条附件，且**不得**有扫描失败
+- `dist/native-acceptance/test-fixtures/c01-pdf-predicted.pdf` — 带 /DecodeParms：**不得**被判损坏
+- `dist/native-acceptance/test-fixtures/c01-pdf-encrypted.pdf` — 加密文档：**不得**被判损坏
 
 在 App 里导入主样本应看到：第 1 页先显示提取文字，随后 3 个待核对占位块（表单域、便注、嵌入附件），
 每个都带"查看原文件"链接和 `PDF:page:1/obj:N` 定位；第 2 页只有普通段落、没有占位块。
