@@ -103,6 +103,21 @@ node --experimental-strip-types scripts/write-c01-pdf-fixtures.mjs \
 （`ImportGate.swift` 的 `checkC01PDFUnsupportedObjects` / `runC01PDFFidelityImports`）
 已写好并通过编译，但**尚未在真实 App 上运行**。
 
+**跑 App 级断言时必须让 gate 找到这批 fixture。** `runC01PDFFidelityImports` 用的是
+`--document-fixtures` 指定的目录（缺省为 `tests/fixtures/documents`），而写脚本默认输出到
+`dist/native-acceptance/test-fixtures`。两种接法任选其一：
+
+```sh
+# A. 显式传目录（推荐，不改源码树）
+… MavisoIntegrationTest --import … --document-fixtures "$PWD/dist/native-acceptance/test-fixtures"
+
+# B. 写进默认目录
+node --experimental-strip-types scripts/write-c01-pdf-fixtures.mjs "$PWD/tests/fixtures/documents"
+```
+
+若六个 fixture 一个都找不到，`runC01PDFFidelityImports` 会记录
+`imported=0/6` 并判为**失败**，不会静默跳过。
+
 ## 7. 身份一致性检查
 
 ```sh
