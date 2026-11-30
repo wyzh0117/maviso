@@ -209,3 +209,121 @@ test('the word stream inside a literal string does not turn a plain object into 
   assert.equal(issuesOf(result, 'pdf_unsupported_annotation')[0].sourceLocator, 'PDF:page:1/obj:5');
   assert.ok(!result.issues.some((issue: any) => issue.code === 'pdf_object_scan_failed'));
 });
+
+// ---------------------------------------------------------------------------
+// C01 acceptance-fixture contract.
+//
+// The App-level re-verification imports the exact bytes written by
+// scripts/write-c01-pdf-fixtures.mjs, so the expectations printed by that script
+// must be enforced here instead of only being described in prose. Each case below
+// states the expected object count AND the expected absence of the neighbouring
+// symptom, so a fixture that silently stops covering its defect fails.
+// ---------------------------------------------------------------------------
+
+/** C01 fixture files as the native acceptance run writes and imports them. */
+const C01_FIXTURES = [
+  { file: 'c01-pdf-unsupported.pdf', build: buildC01UnsupportedPDF, damaged: false, attachments: 1, annotations: 2,
+    text: 'C01 PDF UNSUPPORTED PAGE ONE',
+    contract: 'attachment 12 and visible annotations 8/9 are reported' },
+  { file: 'c01-pdf-compressed.pdf', build: buildC01CompressedPDF, damaged: false, attachments: 0, annotations: 2,
+    text: 'C01 PDF COMPRESSED OBJECTS',
+    contract: 'FlateDecode /ObjStm annotations 15/16 are reported' },
+  { file: 'c01-pdf-plain.pdf', build: buildC01PlainPDF, damaged: false, attachments: 0, annotations: 0,
+    text: 'C01 PDF PLAIN TEXT ONLY',
+    contract: 'control document reports nothing' },
+  { file: 'c01-pdf-nested.pdf', build: buildC01NestedAttachmentPDF, damaged: false, attachments: 1, annotations: 0,
+    text: 'C01 PDF NESTED ATTACHMENT',
+    contract: 'attachment payload objects stay data: one attachment, no phantom /Widget' },
+  { file: 'c01-pdf-predicted.pdf', build: buildC01PredictedObjStmPDF, damaged: false, attachments: 0, annotations: 0,
+    text: 'C01 PDF PREDICTED OBJECTS',
+    contract: 'a legal /DecodeParms predictor is skipped silently, never called damage' },
+  { file: 'c01-pdf-encrypted.pdf', build: buildC01EncryptedPDF, damaged: false, attachments: 0, annotations: 1,
+    text: 'C01 PDF ENCRYPTED',
+    contract: 'ciphertext is a limit, not damage; the readable annotation outside it survives' },
+] as const;
+
+for (const fixture of C01_FIXTURES) {
+  test('C01 fixture ' + fixture.file + ' keeps its documented import contract', async t => {
+    const root = await temp(t);
+    const input = join(root, fixture.file);
+    const bytes = fixture.build();
+    await writeFile(input, bytes);
+
+    const result = await importDocument(input, join(root, 'output'), {pdfRendererPath: await renderer(root, [fixture.text])});
+
+    // The text layer always survives: a fixture is never allowed to become a failed import.
+    assert.match(result.snapshot.sections[0].blocks[0].html, new RegExp(fixture.text));
+
+    const attachments = issuesOf(result, 'pdf_embedded_attachment');
+    const annotations = issuesOf(result, 'pdf_unsupported_annotation');
+    const scanFailures = issuesOf(result, 'pdf_object_scan_failed');
+
+    assert.equal(attachments.length, fixture.attachments,
+      fixture.file + ': ' + fixture.contract + ' — embedded attachment count');
+    assert.equal(annotations.length, fixture.annotations,
+      fixture.file + ': ' + fixture.contract + ' — unsupported annotation count');
+
+    // No fixture is allowed to be reported as structurally damaged. For the encrypted and
+    // predictor variants this IS the fix under test; for the rest it proves the scan is quiet.
+    assert.equal(scanFailures.length, fixture.damaged ? 1 : 0,
+      fixture.file + ': ' + fixture.contract + ' — scan-failure notices');
+    assert.equal(result.coverage.objectScanFailures, fixture.damaged ? 1 : undefined,
+      fixture.file + ': coverage must not claim damage');
+    assert.equal(result.coverage.unsupportedObjects, fixture.attachments + fixture.annotations || undefined,
+      fixture.file + ': coverage object count');
+
+    // The general text-layer notice is always present, so a quiet scan never means "no caveat".
+    assert.ok(result.issues.some((issue: any) => issue.code === 'pdf_text_layer_only'),
+      fixture.file + ': the general text-layer notice must remain');
+
+    // Every placeholder is a review block pointing back into the preserved original.
+    const objectBlocks = result.snapshot.sections.flatMap((section: any) => section.blocks).filter((block: any) => block.kind === 'object');
+    assert.equal(objectBlocks.length, fixture.attachments + fixture.annotations,
+      fixture.file + ': one placeholder block per reported object');
+    for (const block of objectBlocks) {
+      assert.match(block.html, /待核对/);
+      assert.ok(block.review, fixture.file + ': placeholder keeps a review message');
+      assert.ok(block.html.includes('查看原文件'), fixture.file + ': placeholder links to the original');
+    }
+
+    // Original bytes are untouched and the plain control truly gains nothing.
+    assert.deepEqual(await readFile(join(root, 'output', result.provenance.originalPath)), bytes);
+    assert.deepEqual(await readFile(input), bytes);
+  });
+}
+
+test('C01 plain and encrypted controls stay distinguishable from an unsupported document', async t => {
+  const root = await temp(t);
+  const summary = async (name: string, bytes: Buffer, text: string) => {
+    const input = join(root, name);
+    await writeFile(input, bytes);
+    const result = await importDocument(input, join(root, name + '-out'), {pdfRendererPath: await renderer(root, [text])});
+    return {
+      total: result.issues.filter((issue: any) => issue.code !== 'pdf_text_layer_only' && issue.code !== 'pdf_page_without_text').length,
+      coverage: result.coverage,
+      reviewBlocks: result.snapshot.sections.flatMap((section: any) => section.blocks).filter((block: any) => block.kind === 'object').length,
+    };
+  };
+
+  const plain = await summary('plain.pdf', buildC01PlainPDF(), 'C01 PDF PLAIN TEXT ONLY');
+  const encrypted = await summary('encrypted.pdf', buildC01EncryptedPDF(), 'C01 PDF ENCRYPTED');
+  const unsupported = await summary('unsupported.pdf', buildC01UnsupportedPDF(), 'C01 PDF UNSUPPORTED PAGE ONE');
+
+  // The control is strictly quieter than a document that really carries objects: if the plain
+  // fixture ever starts reporting, the scanner has begun guessing instead of proving.
+  assert.deepEqual(plain.coverage, {pages: 1, textPages: 1}, 'the plain control keeps the pre-existing coverage shape');
+  assert.equal(plain.total, 0, 'the plain control reports no object at all');
+  assert.equal(plain.reviewBlocks, 0, 'the plain control gains no placeholder');
+
+  // Encryption is reported as an unreadable limit only: it must stay quieter than a document
+  // with a real attachment, while still surfacing the annotation that is genuinely readable.
+  assert.deepEqual(encrypted.coverage, {pages: 1, textPages: 1, unsupportedObjects: 1});
+  assert.equal(encrypted.total, 1, 'only the readable annotation, no damage notice');
+  assert.equal(encrypted.reviewBlocks, 1);
+
+  // The unsupported document is the loud one; ordering proves the three are not interchangeable.
+  assert.ok(unsupported.total > encrypted.total && encrypted.total > plain.total,
+    'plain < encrypted < unsupported must remain distinct');
+  assert.equal(unsupported.coverage.unsupportedObjects, 3);
+  assert.equal(unsupported.reviewBlocks, 3);
+});

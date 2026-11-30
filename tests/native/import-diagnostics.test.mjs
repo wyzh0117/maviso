@@ -27,6 +27,34 @@ test('mixed PDF fixture installs a current AppKit context so its text layer is g
  assert.ok(text.includes('PDF mixed fixture retains title/body/table/footnote text'));
  assert.ok(text.includes('pdf_text_layer_only'));
 });
+test('native mixed PDF is a control document and C01 unsupported-object fixtures stay a separate case',()=>{
+ const text=source();
+ // The synthetic mixed-content PDF is programmatic drawing only: it carries no annotation and
+ // no embedded file. If it ever started reporting unsupported objects the scan would be
+ // guessing, so pin the control expectation as explicitly as the positive one below.
+ assert.ok(text.includes('PDF visual content is explicitly marked for original review'));
+ assert.doesNotMatch(text,/makeMixedPDFFixture[\s\S]{0,4000}?(addAnnotation|PDFAnnotation|EmbeddedFile|FileAttachment)/,
+  'the synthetic mixed fixture must stay annotation-free so it remains a clean control');
+});
+
+test('C01 unsupported-object fixtures can be written and imported by the native acceptance run',()=>{
+ // The App-level re-verification must import the exact bytes the unit tests use, otherwise the
+ // native result and the unit result could describe different documents.
+ const script=readFileSync('scripts/write-c01-pdf-fixtures.mjs','utf8');
+ for(const name of ['c01-pdf-unsupported.pdf','c01-pdf-compressed.pdf','c01-pdf-plain.pdf','c01-pdf-nested.pdf','c01-pdf-predicted.pdf','c01-pdf-encrypted.pdf'])
+  assert.ok(script.includes(name),'fixture script must write '+name);
+ assert.ok(script.includes("from '../tests/fixtures/documents/c01-pdf-fixture.ts'"),
+  'fixture bytes must come from the same module the unit tests import');
+ for(const builder of ['buildC01UnsupportedPDF','buildC01PlainPDF','buildC01CompressedPDF','buildC01NestedAttachmentPDF','buildC01PredictedObjStmPDF','buildC01EncryptedPDF'])
+  assert.ok(script.includes(builder),'fixture script must use '+builder);
+ // Written bytes must be verified, not assumed, and the destination must be the acceptance dir.
+ assert.ok(script.includes("written.equals(bytes)"),'the writer must read back and compare every fixture');
+ assert.ok(script.includes('dist/native-acceptance/test-fixtures'),'default destination must be the native acceptance fixture directory');
+ // The import gate must accept a fixture directory so the run can point at exactly these files.
+ const gate=source();
+ assert.ok(gate.includes('--document-fixtures'),'ImportGate must accept an explicit fixture directory');
+ assert.ok(gate.includes('fixtures.appendingPathComponent'),'ImportGate must resolve fixtures from that directory');
+});
 test('native sanitizer probe exercises the production module early and never ships in the app',()=>{
  const main=readFileSync('apps/macos/Tests/MavisoIntegrationTest/main.swift','utf8');
  assert.ok(main.indexOf('try await checkSanitizerBoundary()')>0);

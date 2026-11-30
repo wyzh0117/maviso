@@ -1,4 +1,4 @@
-# Maviso 0.1.5 · Build 37
+# Maviso 0.1.5 · Build 38
 
 Maviso 0.1.5 is a private macOS 26+ / arm64 release for document organization, source research, media handling and four-format document generation. The repository remains private. The application is ad-hoc signed and is not notarized.
 
@@ -10,6 +10,18 @@ Maviso 0.1.5 is a private macOS 26+ / arm64 release for document organization, s
 - PPTX, DOCX, PDF and HTML generation with editable Office structures, local resources, visible provenance and PPTX style-guide SHA-256 binding.
 - Trusted native media clicks, complete-decode verification, trim persistence and honest fallback for unverified online media.
 - Generation cancellation and late-result isolation, stale-write protection, checkpoint recovery, shipped-process lifecycle checks and scoped temporary Keychain recovery.
+
+## What changed in Build 38
+
+Build 38 keeps version `0.1.5` and changes only the document-import fidelity of PDFs. It is a candidate, not a released build.
+
+- PDF imports now report **each** embedded attachment (`pdf_embedded_attachment`) and visible annotation (`pdf_unsupported_annotation`) as its own `kind:'object'` review placeholder with the same `待核对 … <a>查看原文件</a>（PDF:page:N/obj:M）` grammar the DOCX path already used, plus a matching `ImportIssue` carrying `severity:'review'`, `originalPath`, `sourceLocator` and `blockId`. Previously these objects disappeared behind a single document-level `pdf_text_layer_only` notice.
+- Payload isolation: an embedded file whose own bytes contain `endobj`/`N 0 obj` text is no longer parsed as part of the document object graph, so it can neither inject a phantom `/Widget` notice nor shadow a real object of the same number.
+- Encrypted PDFs and legal `/ObjStm` containers declaring `/DecodeParms` with a predictor are recorded as a conservative unreadable limit instead of being reported as structurally damaged.
+- The structural scan is linear in file size; the previous version rescanned to end-of-file per object.
+- Clean PDFs are unchanged: `coverage` stays `{pages,textPages}` and no new notice appears.
+
+Scope limits that remain: the scan does not decode content streams, extract or execute attachment bytes, OCR, re-render or repair the original. Annotations whose subtypes are outside the fixed table stay covered only by the general `pdf_text_layer_only` notice, and objects reachable only from an undecryptable or predictor-encoded container are not enumerated.
 
 ## Verification
 

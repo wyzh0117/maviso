@@ -24,7 +24,7 @@ import zipfile
 
 SCHEMA_VERSION = 1
 TAG = 'v0.1.5'
-BUILD = '37'
+BUILD = '38'
 APP_PATH = 'Maviso.app/Contents/MacOS/Maviso'
 ARCHIVE_PATH = 'dist/Maviso-macos26-arm64.zip'
 NODE = '/opt/homebrew/bin/node'
@@ -372,7 +372,7 @@ def product_identity(app, archive, candidate):
     expected = {'CFBundleIdentifier': 'app.maviso.Maviso', 'CFBundleExecutable': 'Maviso',
                 'CFBundleShortVersionString': '0.1.5', 'CFBundleVersion': BUILD,
                 'CFBundlePackageType': 'APPL', 'MavisoProofOnly': False}
-    require(all(info.get(key) == value for key, value in expected.items()), 'final App is not exact v0.1.5/Build37 non-proof identity')
+    require(all(info.get(key) == value for key, value in expected.items()), 'final App is not exact v0.1.5/Build38 non-proof identity')
     for relative in ('Contents/Resources/Workspace/index.html', 'Contents/Resources/Worker/worker.cjs', 'Contents/Resources/Runtime/node/bin/node'):
         item = app / relative
         require(item.is_file() and item.stat().st_size > 0, 'final standalone App is incomplete: ' + relative)
@@ -395,7 +395,7 @@ def product_identity(app, archive, candidate):
                     'unsafe final ZIP member: ' + name)
             return bundle.read(entry)
         archive_info = plistlib.loads(member('Maviso.app/Contents/Info.plist', 1048576))
-        require(all(archive_info.get(key) == value for key, value in expected.items()), 'final ZIP App identity differs from v0.1.5/Build37')
+        require(all(archive_info.get(key) == value for key, value in expected.items()), 'final ZIP App identity differs from v0.1.5/Build38')
         require(digest_bytes(member(APP_PATH, MAX_EVIDENCE_FILE)) == app_hash, 'final ZIP executable differs from frozen App')
     require(app_hash != archive_hash, 'App and ZIP identities must be distinct')
     return app_hash, archive_hash
