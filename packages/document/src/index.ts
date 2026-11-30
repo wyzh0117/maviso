@@ -3,8 +3,8 @@ export {serializePlainText,TextLossConfirmationRequiredError} from './plain-text
 import {imageFormat} from './image.ts';
 import {readFile,writeFile,mkdir,mkdtemp,rm,stat,lstat,realpath} from 'node:fs/promises';import path from 'node:path';import {createHash} from 'node:crypto';import {DOMParser} from 'linkedom';
 import AdmZip from 'adm-zip';import {parseXML,children,attribute} from './xml.ts';
-import {newDocument,assertDocument} from '../../contracts/src/index.ts';import type {ImportResult,DocumentSnapshot,ImportIssue} from '../../contracts/src/index.ts';
-import {parseHTML,parseMarkdown,sanitizeContentHTML,escapeHTML as e,id,safeRelative,localAssetPath} from './standard.ts';import {extractDOCX} from './ooxml.ts';import type {ExtractedAsset} from './ooxml.ts';import {inspectCFB} from './cfb.ts';import {convertDOC,extractPDFText,checkCancelled} from './convert.ts';
+import {newDocument,assertDocument} from '../../contracts/src/index.ts';import type {ImportResult,DocumentSnapshot,ImportIssue,ContentBlock} from '../../contracts/src/index.ts';
+import {parseHTML,parseMarkdown,sanitizeContentHTML,escapeHTML as e,id,safeRelative,localAssetPath} from './standard.ts';import {extractDOCX} from './ooxml.ts';import type {ExtractedAsset} from './ooxml.ts';import {inspectCFB} from './cfb.ts';import {convertDOC,extractPDFText,checkCancelled} from './convert.ts';import {scanPDFUnsupportedObjects,pdfUnsupportedNotices} from './pdf-objects.ts';
 const sha=(data:Buffer)=>createHash('sha256').update(data).digest('hex');const PARSER_VERSION='maviso-document/0.1.0';
 const MAX_INPUT=64_000_000;
 const EDITABLE_IMPORTS='DOC、DOCX、HTML、Markdown、TXT 和 PDF 文字层';
@@ -147,14 +147,37 @@ export async function importDocument(inputPath:string,outputDir:string,options:{
    let pages:string[];
    try{pages=await extractPDFText(data,temp,options.pdfRendererPath,options.signal);}catch{checkCancelled(options.signal);throw importFailure('import_pdf_extract_failed');}
    let textPages=0;
+   // Structural scan of the untouched original: embedded attachments and visible
+   // annotations cannot be rebuilt from a text layer, so each one becomes a review
+   // placeholder on its own page instead of silently disappearing.
+   const scan=scanPDFUnsupportedObjects(data);
+   const notices=pdfUnsupportedNotices(scan,scan.damaged,originalPath);
+   const noticesByPage=new Map<number,typeof notices>();
+   for(const notice of notices){const list=noticesByPage.get(notice.page)??[];list.push(notice);noticesByPage.set(notice.page,list);}
+   // Same placeholder grammar as the DOCX ooxml.ts path: data-review label, explicit
+   // 待核对 wording, original-file link and a locator into the preserved original.
+   const placeholder=(notice:typeof notices[number]):ContentBlock=>{
+    const label=notice.code==='pdf_embedded_attachment'?'嵌入附件':notice.code==='pdf_object_scan_failed'?'PDF 局部结构无法解析':'PDF 待核对对象';
+    return {id:id(),kind:'object' as const,review:notice.message,html:`<span data-review="${e(label)}">待核对：${e(label)} <a href="${e(originalPath)}">查看原文件</a>（${e(notice.locator)}）<br>${e(notice.message)}</span>`};
+   };
    snapshot.sections=pages.map((raw,index)=>{
     const title=`第 ${index+1} 页`,text=raw.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g,'').trim(),sourceLocator=`PDF:page:${index+1}`;
     if(!text){snapshot.issues.push({code:'pdf_page_without_text',severity:'review',message:`${title}没有可提取文字。请核对原件；未执行 OCR。`,originalPath,sourceLocator});return {id:id(),title,blocks:[]};}
     textPages++;
     return {id:id(),title,blocks:[{id:id(),kind:'paragraph' as const,html:`<p>${e(text).replace(/\r\n?|\n/g,'<br>')}</p>`}]};
    });
+   // Placeholders attach after the extracted text so page and reading order stay unchanged.
+   // A notice is always recorded; only its inline block depends on a matching page.
+   for(const [page,list] of noticesByPage)for(const notice of list){
+    const sectionIndex=(page>0?page:pages.length)-1,target=snapshot.sections[sectionIndex];
+    const block=target?placeholder(notice):undefined;
+    if(target&&block)target.blocks.push(block);
+    snapshot.issues.push({code:notice.code,severity:'review',message:notice.message,originalPath,sourceLocator:notice.locator,...(block?{blockId:block.id}:{})});
+   }
    snapshot.issues.unshift({code:'pdf_text_layer_only',severity:'review',message:'PDF 按页提取文字；表格、图片、版式及阅读顺序请与原件核对。原件已完整保留。',originalPath});
-   coverage={pages:pages.length,textPages};
+   // Coverage keeps its long-standing PDF shape; scan counts appear only when non-zero so a
+   // clean document looks exactly as before and no existing consumer changes.
+   coverage={pages:pages.length,textPages,...(scan.objects.length?{unsupportedObjects:scan.objects.length}:{}),...(scan.damaged?{objectScanFailures:1}:{})};
   }else{
    const text=new TextDecoder('utf-8',{fatal:true}).decode(data);snapshot=format==='md'?parseMarkdown(text,snapshot.title):format==='html'?parseHTML(text,snapshot.title):parseHTML(text.split(/\r?\n\s*\r?\n/).map(p=>`<p>${e(p).replace(/\r?\n/g,'<br>')}</p>`).join(''),snapshot.title);
    progress('checking-references');
