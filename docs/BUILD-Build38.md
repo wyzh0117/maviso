@@ -8,18 +8,23 @@
 | --- | --- |
 | 版本 | `0.1.5`（未改为 1.2.0） |
 | 构建号 | `38`（Build37 → Build38） |
-| sourceCommit | `dcb81c066766c61317324e7f8bb296c5fb5f8fb3` |
-| sourceTree | `31b15dd90c6f67e69edcb15599b1a55e48df4924` |
-| sourceSnapshotSHA256 | `3a2b464fa644347f4eff08d39ccabf4b03c715e32ccb7df9ba045554e1bd33e7` |
-| 源码文件数 | 381 |
+| sourceCommit | 见 `artifacts/candidate-build38-20261201/CANDIDATE.json` 的 `candidate.sourceCommit` |
+| sourceTree | 同上，`candidate.sourceTree` |
+| sourceSnapshotSHA256 | 同上，`candidate.sourceSnapshotSHA256` |
+| 源码文件数 | 同上，`sourceFileCount` |
 | 分支 | `codex/maviso-v12` |
+
+> 这些值刻意**不**硬编码在本文件里。本文件本身属于 commit 内容，写入自身所在的提交哈希会造成自指，
+> 任何一次文档改动都会立刻让记录失效。唯一权威来源是 `CANDIDATE.json`，它由构建后按
+> `git rev-parse HEAD` 与逐 blob 哈希重新生成，且 `artifacts/` 不受版本控制，不会反过来改变源码树。
 
 源码历史（保留原作者 wyzh0117 与原始提交信息）：
 
 1. `0dafc3f` Mark PDF embedded attachments and visible annotations for review
 2. `bcdaec7` Fix PDF scan payload isolation, encryption and quadratic slicing
 3. `16d9492` Extend C01 acceptance fixtures with the reviewer-fixed edge cases
-4. `dcb81c0` Raise the candidate to Build 38 and pin the C01 PDF fixture contract
+4. Raise the candidate to Build 38 and pin the C01 PDF fixture contract
+5. Record the Build 38 candidate identity and its honest verification state（本文件）
 
 合入方式为 **fast-forward**，因为 `1d24c6f` 正是 `0dafc3f` 的父提交。因此上述三个提交的 SHA、作者与提交历史与隔离分支逐字节一致，未做 cherry-pick 重写。
 
