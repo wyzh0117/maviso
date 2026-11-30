@@ -30,12 +30,17 @@
 
 ## 2. 产物与哈希
 
-| 产物 | 路径 | SHA-256 |
-| --- | --- | --- |
-| App 可执行文件 | `dist/Maviso.app/Contents/MacOS/Maviso` | `672b35d4be317a561a206d15e50b995125c1cd81b8ebd1350c947a2d2fa26920` |
-| ZIP | `dist/Maviso-macos26-arm64.zip` | `f14b46988dd5def517d41fd54af86cd69d807803482b9d93f48ce80dbfa63383` |
-| 身份清单 | `artifacts/candidate-build38-20261201/CANDIDATE.json` | — |
-| 源码快照 | `artifacts/candidate-build38-20261201/source-snapshot.json` | — |
+| 产物 | 路径 |
+| --- | --- |
+| App 可执行文件 | `dist/Maviso.app/Contents/MacOS/Maviso` |
+| ZIP | `dist/Maviso-macos26-arm64.zip` |
+| 身份清单 | `artifacts/candidate-build38-20261201/CANDIDATE.json` |
+| 源码快照 | `artifacts/candidate-build38-20261201/source-snapshot.json` |
+
+**哈希不写进本文件。** 本文件属于 commit 内容，而 App/ZIP 的字节每次重新打包都会变，
+把 SHA-256 抄进文档必然在下次构建后过期（本文件确实一度把 ZIP 写成上一次构建的
+`f14b4698…`）。权威值只有一处：`CANDIDATE.json` 的 `candidate.appSHA256` 与
+`candidate.archiveSHA256`，并可用 `node scripts/build38-identity-check.mjs` 现场核对磁盘字节。
 
 签名与分发状态：**ad-hoc 签名**（`Signature=adhoc`，`TeamIdentifier=not set`），**未公证**，未发布，未推送，未触发 CI。`MavisoProofOnly=false`（非 proof 包）。
 
@@ -93,3 +98,25 @@ node --experimental-strip-types scripts/write-c01-pdf-fixtures.mjs \
 | `c01-pdf-nested.pdf` | 附件负载内的伪对象不被解析：恰好 1 个嵌入附件，且**无**“结构无法解析” |
 | `c01-pdf-predicted.pdf` | 带 /DecodeParms 的合法 /ObjStm **不得**被报为损坏 |
 | `c01-pdf-encrypted.pdf` | 加密件**不得**被报为损坏；容器外可读注释仍上报 1 个 |
+
+这六个期望已被单元测试固化为契约，并由 native 静态断言约束；App 级断言
+（`ImportGate.swift` 的 `checkC01PDFUnsupportedObjects` / `runC01PDFFidelityImports`）
+已写好并通过编译，但**尚未在真实 App 上运行**。
+
+## 7. 身份一致性检查
+
+```sh
+node scripts/build38-identity-check.mjs        # 或 --json
+```
+
+只读、离线、不启动 App。它会：
+
+1. 重新计算 `dist` 里 App 可执行文件与 ZIP 的 SHA-256，与 `CANDIDATE.json` 比对；
+2. 读取 `source-snapshot.json`，**重算** `MAVISO-SOURCE-SNAPSHOT` 摘要与文件数；
+3. 校验 commit/tree 为 40 位 git 对象号、三个摘要为 64 位 SHA-256（二者不可混淆）；
+4. 校验产品身份仍是 `0.1.5` / `38` / 非 proof / ad-hoc / 未公证；
+5. 校验 `verificationState` 未被改成已验收；
+6. 确认 docs 里**没有**硬编码 64 位哈希——本文件曾把 ZIP 记成上一次构建的 `f14b4698…`，
+   正是这条会拦住的漂移。
+
+任一项不满足即以非零码退出。

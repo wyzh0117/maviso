@@ -341,6 +341,12 @@ extension IntegrationVerifier {
             record("PDF mixed fixture retains title/body/table/footnote text",["PDF 混排验收","PDF 文字层正文","12345.67","N00","脚注 1"].allSatisfy{text.contains($0)})
             record("PDF visual content is explicitly marked for original review",issues.contains{($0["code"] as? String)=="pdf_text_layer_only" && ($0["message"] as? String)?.contains("表格、图片、版式")==true})
         }
+        if file.lastPathComponent.hasPrefix("c01-pdf-"){
+            // C01 PDF-fidelity App-level assertions. Only added: the checks above are untouched.
+            // These prove the shipped build really reports unsupported PDF objects through the
+            // real App import path instead of relying on the unit-test importDocument call.
+            try await checkC01PDFUnsupportedObjects(file,session:session)
+        }
         if file.pathExtension=="docx" || legacy{
             let html=try await evaluate(controller.workspace,"document.querySelector('[data-testid=document-editor]').innerHTML") as? String ?? ""
             record("complex table structure reaches actual native editor: "+file.lastPathComponent,html.contains("N00") && html.contains("12345.67") && html.contains("rowspan=\"2\""))
@@ -402,6 +408,94 @@ extension IntegrationVerifier {
         let mixedPDF=output.appendingPathComponent("mixed-content.pdf")
         try makeMixedPDFFixture(mixedPDF)
         try await importPhase(mixedPDF,applicationRoot:output.appendingPathComponent("import-session-pdf"))
+        // C01 PDF fidelity: the fixtures are written by scripts/write-c01-pdf-fixtures.mjs into the
+        // acceptance fixture directory. Absent fixtures are reported, never silently skipped.
+        try await runC01PDFFidelityImports(fixtures:fixtures)
         try await ordinaryImports()
+    }
+
+    /// C01 PDF-fidelity App-level assertions.
+    ///
+    /// These run against the real shipped App: the document is chosen through the native panel and
+    /// the resulting snapshot is read back from the App's own recovery state. Nothing here reads
+    /// product source, so a build that lost the PDF-object scan cannot pass them.
+    func checkC01PDFUnsupportedObjects(_ file:URL,session:(root:URL,snapshot:[String:Any]))async throws{
+        let name=file.lastPathComponent
+        let sections=session.snapshot["sections"] as? [[String:Any]] ?? []
+        let issues=session.snapshot["issues"] as? [[String:Any]] ?? []
+        let blocks=sections.flatMap{$0["blocks"] as? [[String:Any]] ?? []}
+        func issue(_ code:String)->[[String:Any]]{issues.filter{($0["code"] as? String)==code}}
+        let attachments=issue("pdf_embedded_attachment"),annotations=issue("pdf_unsupported_annotation"),failures=issue("pdf_object_scan_failed")
+        let objectBlocks=blocks.filter{($0["kind"] as? String)=="object"}
+
+        // The general text-layer caveat must survive in every variant, including the clean control.
+        record("C01 "+name+" keeps the general text-layer notice",issue("pdf_text_layer_only").count==1,name)
+
+        switch name{
+        case "c01-pdf-plain.pdf":
+            // Control: a document with nothing unsupported must stay untouched. This is the check
+            // that fails if the scan starts flagging every PDF.
+            record("C01 plain control reports no unsupported object",attachments.isEmpty && annotations.isEmpty,name)
+            record("C01 plain control gains no review placeholder",objectBlocks.isEmpty,"blocks=\(objectBlocks.count)")
+            record("C01 plain control is not called damaged",failures.isEmpty,name)
+        case "c01-pdf-unsupported.pdf":
+            record("C01 unsupported reports one embedded attachment",attachments.count==1,"found \(attachments.count)")
+            record("C01 unsupported reports both visible annotations",annotations.count==2,"found \(annotations.count)")
+            record("C01 unsupported is not called damaged",failures.isEmpty,name)
+            // Every reported object must carry a locator into the preserved original.
+            let located=(attachments+annotations).allSatisfy{issue in
+                guard let locator=issue["sourceLocator"] as? String else{return false}
+                return locator.hasPrefix("PDF:page:1/obj:")
+            }
+            record("C01 unsupported objects carry original-file locators",located,name)
+            // One placeholder per object, each with the shared 待核对 grammar and a real link.
+            record("C01 unsupported gains one placeholder per reported object",objectBlocks.count==attachments.count+annotations.count,"classes=\(objectBlocks.count)")
+            let placeholders=objectBlocks.compactMap{$0["html"] as? String}
+            record("C01 placeholders say 待核对 and link the original",
+                   !placeholders.isEmpty && placeholders.allSatisfy{$0.contains("待核对") && $0.contains("查看原文件")},
+                   name)
+            // Reading order: page 1 keeps its extracted text as the first block, and page 2 gains
+            // no placeholder at all.
+            if let first=sections.first,let firstBlock=(first["blocks"] as? [[String:Any]])?.first{
+                record("C01 unsupported keeps extracted text ahead of placeholders",(firstBlock["kind"] as? String)=="paragraph",name)
+            }else{record("C01 unsupported keeps extracted text ahead of placeholders",false,"missing first section")}
+            if sections.count>=2{
+                let page2=sections[1]["blocks"] as? [[String:Any]] ?? []
+                record("C01 unsupported leaves page 2 free of placeholders",page2.allSatisfy{($0["kind"] as? String ?? "") != "object"},"page2 blocks=\(page2.count)")
+            }
+        case "c01-pdf-nested.pdf":
+            // An attachment whose own bytes look like PDF objects is still data: exactly one
+            // attachment, no phantom annotation from inside the payload, and no damage claim.
+            record("C01 nested reports exactly one attachment",attachments.count==1,"found \(attachments.count)")
+            record("C01 nested invents no annotation from attachment bytes",annotations.isEmpty,"found \(annotations.count)")
+            record("C01 nested is not called damaged",failures.isEmpty,name)
+        case "c01-pdf-predicted.pdf":
+            // A legal /DecodeParms predictor is a conservative skip, never structural damage.
+            record("C01 predicted /DecodeParms is not called damaged",failures.isEmpty,name)
+        case "c01-pdf-encrypted.pdf":
+            // Ciphertext is an unreadable limit, not corruption; readable structure still reports.
+            record("C01 encrypted is not called damaged",failures.isEmpty,name)
+            record("C01 encrypted still reports its readable annotation",annotations.count==1,"found \(annotations.count)")
+        case "c01-pdf-compressed.pdf":
+            record("C01 compressed /ObjStm annotations are still reported",annotations.count==2,"found \(annotations.count)")
+            record("C01 compressed is not called damaged",failures.isEmpty,name)
+        default:
+            break
+        }
+    }
+
+    /// Imports every C01 PDF fixture through the real native picker and asserts each contract.
+    /// Runs only in full/native import acceptance; skips honestly when the fixtures are absent.
+    func runC01PDFFidelityImports(fixtures:URL)async throws{
+        let names=["c01-pdf-unsupported.pdf","c01-pdf-compressed.pdf","c01-pdf-plain.pdf",
+                   "c01-pdf-nested.pdf","c01-pdf-predicted.pdf","c01-pdf-encrypted.pdf"]
+        var imported=0
+        for name in names{
+            let file=fixtures.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath:file.path) else{continue}
+            try await importPhase(file,applicationRoot:output.appendingPathComponent("import-c01-\(name)"))
+            imported+=1
+        }
+        record("C01 PDF fidelity fixtures were exercised through the real App",imported>0,"imported=\(imported)/\(names.count)")
     }
 }
