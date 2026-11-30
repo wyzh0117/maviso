@@ -1,9 +1,12 @@
 # C01 PDF 不支持对象保真 — 实现说明
 
-分支：`agent/pdf-fidelity-20261201`（基点 `1d24c6f`，提交 `ca53c51`）
-独立 worktree：`worktrees/maviso-pdf-fidelity-20261201`
+原开发分支：`agent/pdf-fidelity-20261201`（基点 `1d24c6f`，提交 `0dafc3f` + `bcdaec7` + `16d9492`）
+原独立 worktree：`worktrees/maviso-pdf-fidelity-20261201`
 
-本文件只说明这条独立开发分支做了什么、如何复验。**它不代表 C01 已通过，也不代表最终候选已改变。**
+**已合入**：这三个提交已以 fast-forward 方式合入 `codex/maviso-v12`（保留原作者与提交 SHA），
+随后 `dcb81c0` 把构建号提升到 Build38 并把下面的 fixture 契约固化为测试。
+
+本文件说明这项修复做了什么、如何复验。**它不代表 C01 已通过，也不代表 Build38 已通过 App 验收。**
 
 ## 缺口
 
@@ -123,3 +126,15 @@ node --experimental-strip-types scripts/write-c01-pdf-fixtures.mjs
    这条防的是"把所有 PDF 一律标脏"。
 
 三条都不放宽任何既有断言，也不删除 `pdf_text_layer_only` 的检查。
+
+## 合入后的状态（Build38）
+
+- 上面三条 App 级断言**尚未实施**，因此 `C01-MIXED-PDF/unsupported-notice` 在 Build38 上仍然是
+  **pending**，不能写成通过。需要真实 App 复验时再补 Swift 断言。
+- 单元测试侧已经把这些 fixture 的期望**固化为契约**（`tests/document/pdf-fidelity.test.ts` 的
+  `C01 fixture … keeps its documented import contract` 与 plain < encrypted < unsupported 对照用例），
+  六个 fixture 逐一声明了附件数、注释数、coverage 形状、无扫描失败、每个对象一个占位块。
+- native 侧新增严格断言（`tests/native/import-diagnostics.test.mjs`）：混排 PDF 必须保持
+  无注释、无嵌入文件（对照件身份），且 App 级运行的 fixture 必须与单元测试使用同一模块的字节。
+- 该契约经变异测试验证：回退加密修复会失败 3 条断言，回退 `/DecodeParms` 修复会失败 2 条，
+  说明这些断言针对的正是它们声称的缺陷，不是空过。

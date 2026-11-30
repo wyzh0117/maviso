@@ -1,0 +1,90 @@
+# Build 38 — 构建与复现说明（候选，未通过 App 验收）
+
+本文件描述 **Build38 候选**。状态：**源码已合入、Node/Swift 回归已通过、App 与 ZIP 已构建并自校验**；但 **真实 App 级验收尚未执行**。不要把本文件当作 Build38 验收通过的证据。
+
+## 1. 身份
+
+| 项目 | 值 |
+| --- | --- |
+| 版本 | `0.1.5`（未改为 1.2.0） |
+| 构建号 | `38`（Build37 → Build38） |
+| sourceCommit | `dcb81c066766c61317324e7f8bb296c5fb5f8fb3` |
+| sourceTree | `31b15dd90c6f67e69edcb15599b1a55e48df4924` |
+| sourceSnapshotSHA256 | `3a2b464fa644347f4eff08d39ccabf4b03c715e32ccb7df9ba045554e1bd33e7` |
+| 源码文件数 | 381 |
+| 分支 | `codex/maviso-v12` |
+
+源码历史（保留原作者 wyzh0117 与原始提交信息）：
+
+1. `0dafc3f` Mark PDF embedded attachments and visible annotations for review
+2. `bcdaec7` Fix PDF scan payload isolation, encryption and quadratic slicing
+3. `16d9492` Extend C01 acceptance fixtures with the reviewer-fixed edge cases
+4. `dcb81c0` Raise the candidate to Build 38 and pin the C01 PDF fixture contract
+
+合入方式为 **fast-forward**，因为 `1d24c6f` 正是 `0dafc3f` 的父提交。因此上述三个提交的 SHA、作者与提交历史与隔离分支逐字节一致，未做 cherry-pick 重写。
+
+## 2. 产物与哈希
+
+| 产物 | 路径 | SHA-256 |
+| --- | --- | --- |
+| App 可执行文件 | `dist/Maviso.app/Contents/MacOS/Maviso` | `672b35d4be317a561a206d15e50b995125c1cd81b8ebd1350c947a2d2fa26920` |
+| ZIP | `dist/Maviso-macos26-arm64.zip` | `f14b46988dd5def517d41fd54af86cd69d807803482b9d93f48ce80dbfa63383` |
+| 身份清单 | `artifacts/candidate-build38-20261201/CANDIDATE.json` | — |
+| 源码快照 | `artifacts/candidate-build38-20261201/source-snapshot.json` | — |
+
+签名与分发状态：**ad-hoc 签名**（`Signature=adhoc`，`TeamIdentifier=not set`），**未公证**，未发布，未推送，未触发 CI。`MavisoProofOnly=false`（非 proof 包）。
+
+已用 `codesign --verify --deep --strict` 校验通过；ZIP 内 `Maviso.app/Contents/Info.plist` 与 `Contents/MacOS/Maviso` 已独立解压比对，与构建目录逐字节一致。
+
+## 3. 构建步骤
+
+```sh
+export MAVISO_NATIVE_SCRATCH_PATH="$PWD/apps/macos/.build/b38-native"
+bash scripts/native-build.sh --full
+```
+
+`native-build.sh` 中 `APP_BUILD=38`。构建会先 `npm run build` 生成 `dist/workspace` 与 `dist/worker`，再打包完整运行库（Node / LibreOffice / FFmpeg / yt-dlp）。
+
+## 4. 已实际执行的验证
+
+| 项目 | 结果 |
+| --- | --- |
+| `tsc --noEmit` | 0 错误 |
+| 完整 Node 套件 | 658 测试，649 通过，0 失败，9 跳过 |
+| Swift 套件 | 439 测试，0 失败 |
+| document + native + release 聚焦门 | 276 测试，270 通过，0 失败 |
+| `codesign --verify --deep --strict` | 通过 |
+| 候选安全策略 `candidateIsSafe` | safe |
+
+环境说明：新 worktree 默认没有 `dist/runtime` 在 `PATH`、也没有 `MAVISO_FFMPEG_PATH` 等变量。未设置时会出现 `spawn soffice ENOENT` 与 `Required packaged media tool is unavailable` 一类**环境性失败**，那不是产品缺陷。上表结果均在设置项目自带运行库后取得：
+
+```sh
+export PATH="$PWD/dist/runtime/bin:$PATH"
+export MAVISO_FFMPEG_PATH="$PWD/dist/runtime/bin/ffmpeg"
+export MAVISO_FFPROBE_PATH="$PWD/dist/runtime/bin/ffprobe"
+export MAVISO_YTDLP_PATH="$PWD/dist/runtime/bin/yt-dlp"
+```
+
+9 个跳过项全部是既有的“非 macOS 主机”守卫用例（`native-build rejects a non-macOS host` 等），与本候选无关，不是被删除或放宽的测试。
+
+## 5. 尚未验证（必须由真实 App 验收补上）
+
+- **没有任何 Build38 的 App 级验收结果。** C01 全量、PDF 保真各场景都必须在 Build38 自己的 App/ZIP 上重跑。
+- 旧 Build37 的验收证据、截图与结论**不能**迁移到 Build38。
+- 因此 `verificationState` 保持 `NOT_YET_REAL_APP_VERIFIED`。
+
+## 6. C01 复验用 fixture
+
+```sh
+node --experimental-strip-types scripts/write-c01-pdf-fixtures.mjs \
+  "$PWD/dist/native-acceptance/test-fixtures"
+```
+
+| 文件 | 期望 |
+| --- | --- |
+| `c01-pdf-unsupported.pdf` | 第 1 页文字之后出现 3 个待核对占位；上报 1 个嵌入附件 + 2 个可见注释；第 2 页不加占位 |
+| `c01-pdf-compressed.pdf` | FlateDecode /ObjStm 内注释仍被上报（2 个） |
+| `c01-pdf-plain.pdf` | 对照件：只有 `pdf_text_layer_only`，无占位、无对象 |
+| `c01-pdf-nested.pdf` | 附件负载内的伪对象不被解析：恰好 1 个嵌入附件，且**无**“结构无法解析” |
+| `c01-pdf-predicted.pdf` | 带 /DecodeParms 的合法 /ObjStm **不得**被报为损坏 |
+| `c01-pdf-encrypted.pdf` | 加密件**不得**被报为损坏；容器外可读注释仍上报 1 个 |
