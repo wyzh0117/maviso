@@ -161,3 +161,114 @@ export function buildC01CompressedPDF(): Buffer {
   const packed = new Map<number, number>(inner.map(([num], index) => [num, index]));
   return pdfWithXrefStream(body, packed, 6, 18);
 }
+/**
+ * An embedded file whose payload is itself a small PDF carrying a /Widget annotation.
+ *
+ * The payload bytes contain "N 0 obj … endobj" text and belong to the attachment, not to the
+ * host document's object graph. A scanner that slices objects by keyword rather than by the
+ * real stream boundaries reports that inner /Widget and loses the real object 5 in the
+ * process, so this fixture pins both behaviours.
+ */
+export function buildC01NestedAttachmentPDF(): Buffer {
+  const inner = '%PDF-1.4\n1 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Tx >>\nendobj\ntrailer\n';
+  return pdf([
+    {num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>'},
+    {num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'},
+    {num: 3, body: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 4 0 R /Annots [7 0 R] >>'},
+    {num: 4, body: '<<', payload: textStream('BT /F1 18 Tf 54 720 Td (C01 PDF NESTED ATTACHMENT) Tj ET\n')},
+    {num: 5, body: '<< /Type /EmbeddedFile /Subtype /text#2Fplain', payload: textStream(inner)},
+    {num: 6, body: '<< /Type /Filespec /F (inner.pdf) /UF (inner.pdf) /EF << /F 5 0 R /UF 5 0 R >> >>'},
+    // A FileAttachment annotation must point at the Filespec; /Annots may only list annotations.
+    {num: 7, body: '<< /Type /Annot /Subtype /FileAttachment /FS 6 0 R /Rect [320 560 340 580] /P 3 0 R >>'},
+  ]);
+}
+/**
+ * An /ObjStm that declares /DecodeParms with a PNG predictor, as normal producers do.
+ * The stream is still plain FlateDecode, so it is readable; the declaration alone must not be
+ * reported as structural damage.
+ */
+export function buildC01PredictedObjStmPDF(): Buffer {
+  const inner: [number, string][] = [
+    [9, '<< /Type /Annot /Subtype /Text /Contents (predicted sticky note) /Rect [40 40 90 70] /P 3 0 R >>'],
+  ];
+  const header: string[] = [];
+  const bodies: string[] = [];
+  let offset = 0;
+  for (const [num, body] of inner) {
+    header.push(`${num} ${offset}`);
+    bodies.push(body);
+    offset += lengthOf(body) + 1;
+  }
+  const head = header.join(' ') + '\n';
+  const first = lengthOf(head);
+  const packedStream = deflateSync(Buffer.from(head + bodies.join(' '), 'latin1'));
+  const body: PDFObject[] = [
+    {num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>'},
+    {num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'},
+    {num: 3, body: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R /Annots [9 0 R] >>'},
+    {num: 4, body: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'},
+    {num: 5, body: '<<', payload: textStream('BT /F1 18 Tf 54 720 Td (C01 PDF PREDICTED OBJECTS) Tj ET\n')},
+    {num: 6, body: `<< /Type /ObjStm /N ${inner.length} /First ${first} /Filter /FlateDecode /DecodeParms << /Columns 4 /Predictor 12 >>`, payload: packedStream},
+  ];
+  const packed = new Map<number, number>(inner.map(([num], index) => [num, index]));
+  return pdfWithXrefStream(body, packed, 6, 18);
+}
+/**
+ * An encrypted PDF (ISO 32000 /Encrypt in the trailer).
+ *
+ * Objects remain structurally intact, but stream payloads are encrypted, so /ObjStm contents
+ * cannot be inflated without the document key. Not being able to decrypt is not corruption:
+ * reporting these files as damaged told readers to distrust intact documents, and 4 of the 5
+ * encrypted PDFs found on a real machine were flagged that way.
+ *
+ * Object 8 stays readable so this fixture also proves the fix does not silence the whole
+ * document: only objects that genuinely cannot be read are lost.
+ */
+export function buildC01EncryptedPDF(): Buffer {
+  const inner: [number, string][] = [
+    [9, '<< /Type /Annot /Subtype /Text /Contents (encrypted sticky note) /Rect [40 40 90 70] /P 3 0 R >>'],
+  ];
+  const header: string[] = [];
+  const bodies: string[] = [];
+  let offset = 0;
+  for (const [num, body] of inner) {
+    header.push(`${num} ${offset}`);
+    bodies.push(body);
+    offset += lengthOf(body) + 1;
+  }
+  const head = header.join(' ') + '\n';
+  const first = lengthOf(head);
+  // Deliberately not a decodable Flate stream: it stands in for ciphertext.
+  const ciphertext = Buffer.from('ENCRYPTEDPAYLOADNOTINFLATABLE0123456789', 'latin1');
+  const body: PDFObject[] = [
+    {num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>'},
+    {num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'},
+    {num: 3, body: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R /Annots [8 0 R 9 0 R] >>'},
+    {num: 4, body: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'},
+    {num: 5, body: '<<', payload: textStream('BT /F1 18 Tf 54 720 Td (C01 PDF ENCRYPTED) Tj ET\n')},
+    // Object 8 is a readable annotation outside the encrypted container; object 9 is only
+    // reachable inside the undecryptable /ObjStm.
+    {num: 8, body: '<< /Type /Annot /Subtype /Square /Rect [54 500 200 560] /P 3 0 R >>'},
+    {num: 6, body: `<< /Type /ObjStm /N ${inner.length} /First ${first} /Filter /FlateDecode`, payload: ciphertext},
+    {num: 7, body: '<< /Filter /Standard /V 2 /R 3 /Length 128 /P -3904 >>'},
+  ];
+  const base = pdf(body);
+  // Declare /Encrypt in the trailer, the way an encrypted document does.
+  const text = base.toString('latin1').replace('/Root 1 0 R >>', '/Root 1 0 R /Encrypt 7 0 R >>');
+  return Buffer.from(text, 'latin1');
+}
+/**
+ * A plain (non-stream) object whose literal string contains "stream" followed by a newline.
+ * The PDF grammar allows this; treating the word as a stream keyword would swallow the
+ * annotation that follows and hide a visible object from review.
+ */
+export function buildC01StreamWordInStringPDF(): Buffer {
+  return pdf([
+    {num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>'},
+    {num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'},
+    {num: 3, body: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 4 0 R /Annots [5 0 R] >>'},
+    {num: 4, body: '<<', payload: textStream('BT /F1 18 Tf 54 720 Td (C01 PDF STRING WORD) Tj ET\n')},
+    {num: 5, body: '<< /Type /Annot /Subtype /Stamp /Contents (the word stream\nappears inside this string) /Rect [40 40 90 70] /P 3 0 R >>'},
+    {num: 6, body: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'},
+  ]);
+}

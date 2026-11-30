@@ -4,7 +4,7 @@ import {mkdtemp, readFile, writeFile, rm, readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {importDocument, serializeHTML} from '../../packages/document/src/index.ts';
-import {buildC01UnsupportedPDF, buildC01PlainPDF, buildC01CompressedPDF} from '../fixtures/documents/c01-pdf-fixture.ts';
+import {buildC01UnsupportedPDF, buildC01PlainPDF, buildC01CompressedPDF, buildC01NestedAttachmentPDF, buildC01PredictedObjStmPDF, buildC01EncryptedPDF, buildC01StreamWordInStringPDF} from '../fixtures/documents/c01-pdf-fixture.ts';
 
 async function temp(t: any) {
   const dir = await mkdtemp(join(tmpdir(), 'maviso-pdf-fidelity-'));
@@ -133,4 +133,79 @@ test('a damaged PDF object body does not abort the successful text import', asyn
   assert.equal(result.snapshot.sections.length, 2);
   assert.match(result.snapshot.sections[0].blocks[0].html, /C01 PDF UNSUPPORTED PAGE ONE/);
   assert.ok(result.issues.some((issue: any) => issue.code === 'pdf_object_scan_failed'));
+});
+test('object-looking bytes inside an uncompressed embedded file are never parsed as document objects', async t => {
+  const root = await temp(t);
+  const input = join(root, 'nested.pdf');
+  await writeFile(input, buildC01NestedAttachmentPDF());
+
+  const result = await importDocument(input, join(root, 'output'), {pdfRendererPath: await renderer(root, ['C01 PDF NESTED ATTACHMENT'])});
+
+  // The attachment payload is itself a small PDF containing a /Widget. Its bytes are data,
+  // not part of this document's object graph, so only the real attachment may be reported.
+  assert.equal(issuesOf(result, 'pdf_unsupported_annotation').length, 0,
+    'annotation objects that exist only inside an attachment payload must not be reported');
+  const attachments = issuesOf(result, 'pdf_embedded_attachment');
+  assert.equal(attachments.length, 1);
+  assert.ok(attachments[0].message.includes('inner.pdf'));
+  // A phantom object number must not hide the real object of the same number.
+  assert.equal(attachments[0].sourceLocator, 'PDF:page:1/obj:6');
+  assert.ok(!result.issues.some((issue: any) => issue.code === 'pdf_object_scan_failed'),
+    'a well-formed attachment is not a damaged document');
+});
+test('a valid compressed object stream is not reported as a damaged document', async t => {
+  const root = await temp(t);
+  const input = join(root, 'predictor.pdf');
+  await writeFile(input, buildC01PredictedObjStmPDF());
+
+  const result = await importDocument(input, join(root, 'output'), {pdfRendererPath: await renderer(root, ['C01 PDF PREDICTED OBJECTS'])});
+
+  // /DecodeParms with a PNG predictor is normal producer output, not corruption. Declaring it
+  // must not be reported as damage, because that tells the reader to distrust an intact file.
+  assert.ok(!result.issues.some((issue: any) => issue.code === 'pdf_object_scan_failed'),
+    'a well-formed /ObjStm with /DecodeParms is not damage');
+  assert.equal(result.coverage.objectScanFailures, undefined);
+  // Conservative limit: a predictor changes the byte layout, so this container is skipped
+  // rather than guessed at. The known trade-off is that its annotations stay unreported; the
+  // document still keeps the general pdf_text_layer_only notice.
+  assert.equal(issuesOf(result, 'pdf_unsupported_annotation').length, 0);
+  assert.ok(result.issues.some((issue: any) => issue.code === 'pdf_text_layer_only'));
+  assert.equal(result.snapshot.sections.length, 1);
+  assert.match(result.snapshot.sections[0].blocks[0].html, /C01 PDF PREDICTED OBJECTS/);
+});
+test('an encrypted PDF is not reported as structurally damaged', async t => {
+  const root = await temp(t);
+  const input = join(root, 'encrypted.pdf');
+  await writeFile(input, buildC01EncryptedPDF());
+
+  const result = await importDocument(input, join(root, 'output'), {pdfRendererPath: await renderer(root, ['C01 PDF ENCRYPTED'])});
+
+  // Undecryptable stream payloads are not corruption. Claiming damage would tell the reader to
+  // distrust an intact file; the general text-layer notice already asks them to check the original.
+  assert.ok(!result.issues.some((issue: any) => issue.code === 'pdf_object_scan_failed'),
+    'encryption must not be reported as a damaged structure');
+  assert.equal(result.coverage.objectScanFailures, undefined);
+  // Structure outside the encrypted payloads is still readable, so a visible annotation that
+  // is not inside the encrypted container is still reported (the fix must not silence the file).
+  const annotations = issuesOf(result, 'pdf_unsupported_annotation');
+  assert.equal(annotations.length, 1);
+  assert.equal(annotations[0].sourceLocator, 'PDF:page:1/obj:8');
+  // The annotation that exists only inside the undecryptable /ObjStm cannot be read; that is a
+  // documented limitation, not damage.
+  assert.ok(!JSON.stringify(result.issues).includes('encrypted sticky note'));
+  assert.equal(result.snapshot.sections.length, 1);
+});
+test('the word stream inside a literal string does not turn a plain object into a stream', async t => {
+  const root = await temp(t);
+  const input = join(root, 'string.pdf');
+  await writeFile(input, buildC01StreamWordInStringPDF());
+
+  const result = await importDocument(input, join(root, 'output'), {pdfRendererPath: await renderer(root, ['C01 PDF STRING WORD'])});
+
+  // A dictionary string that happens to contain "stream" followed by a newline is data. If it
+  // were taken as a stream keyword, the following objects would be swallowed and the visible
+  // annotation below it would disappear from the review.
+  assert.equal(issuesOf(result, 'pdf_unsupported_annotation').length, 1);
+  assert.equal(issuesOf(result, 'pdf_unsupported_annotation')[0].sourceLocator, 'PDF:page:1/obj:5');
+  assert.ok(!result.issues.some((issue: any) => issue.code === 'pdf_object_scan_failed'));
 });
