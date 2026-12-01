@@ -102,6 +102,35 @@ private final class BlockingKeychainItemBackend:KeychainItemBackend,@unchecked S
     }
 }
 
+/// A backend that records the exact order writes reach Security and can hold one
+/// named write inside Security, so the queue's recovery paths become observable.
+private final class OrderingKeychainItemBackend:KeychainItemBackend,@unchecked Sendable {
+    private let lock=NSLock()
+    private let gate=DispatchSemaphore(value:0)
+    private var blockTag:String?,isInside=false
+    private var values:[String]=[],active=0,maximumActive=0
+    private func synchronized<T>(_ body:()->T)->T{lock.lock();defer{lock.unlock()};return body()}
+    func blockWhenWritten(_ tag:String){synchronized{blockTag=tag}}
+    func disarmBlocks(){synchronized{blockTag=nil}}
+    func release(_ count:Int){for _ in 0..<count{gate.signal()}}
+    var isBlocked:Bool{synchronized{isInside}}
+    var writtenValues:[String]{synchronized{values}}
+    var maximumConcurrentWrites:Int{synchronized{maximumActive}}
+    func write(_ tag:String)->OSStatus{
+        lock.lock();active+=1;maximumActive=max(maximumActive,active)
+        let shouldBlock=blockTag==tag
+        if shouldBlock{blockTag=nil;isInside=true}
+        lock.unlock()
+        if shouldBlock{gate.wait()}
+        lock.lock();values.append(tag);active-=1;isInside=false;lock.unlock()
+        return errSecSuccess
+    }
+    func copyMatching(_ query:[String:Any],result:UnsafeMutablePointer<CFTypeRef?>?)->OSStatus{errSecItemNotFound}
+    func update(_ query:[String:Any],attributes:[String:Any])->OSStatus{errSecSuccess}
+    func add(_ query:[String:Any])->OSStatus{errSecSuccess}
+    func delete(_ query:[String:Any])->OSStatus{errSecSuccess}
+}
+
 final class ServiceSecurityTests:XCTestCase {
     @MainActor func testModelListChecksOnlyScopedCredentialPresence()async throws{
         let root=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-keychain-status-"+UUID().uuidString,isDirectory:true)
@@ -246,6 +275,91 @@ final class ServiceSecurityTests:XCTestCase {
         try await vault.set("synthetic-third-value",connectionID:id,origin:origin)
         let final=try await vault.read(connectionID:id,origin:origin)
         XCTAssertEqual(final,"synthetic-third-value","writes resume once the abandoned write has returned")
+    }
+
+    func testQueuedWorkOnAnAbandonedGenerationNeverCallsSecurity()async throws{
+        // A write blocked inside Security, a second write queued behind it, and a
+        // third write submitted after the first was abandoned. The queued write must
+        // never reach Security later, or an older SecItemUpdate lands last.
+        let backend=OrderingKeychainItemBackend(),executor=KeychainOperationQueue(maximumAbandonedGenerations:4)
+        backend.blockWhenWritten("blocked")
+        let blocked=Task{try await executor.perform({backend.write("blocked")},activity:"阻塞写",isMutation:true,timeout:0.25)}
+        for _ in 0..<100 where !backend.isBlocked {try? await Task.sleep(nanoseconds:10_000_000)}
+        let queued=Task{try await executor.perform({backend.write("stale-older-value")},activity:"排队旧写",isMutation:true,timeout:5)}
+        try await Task.sleep(nanoseconds:50_000_000)
+        do{_=try await blocked.value;return XCTFail("The blocked write must time out")}catch{}
+        XCTAssertEqual(executor.diagnostics().abandoned,1)
+        backend.blockWhenWritten("stale-older-value")
+        backend.release(1)
+        // The queued write is retired with its generation instead of starting.
+        do{_=try await queued.value;return XCTFail("Queued work on an abandoned generation must not run")}catch{}
+        backend.disarmBlocks()
+        _=try await executor.perform({backend.write("newest-value")},activity:"最新写",isMutation:true,timeout:5)
+        backend.release(2)
+        try await Task.sleep(nanoseconds:200_000_000)
+        XCTAssertEqual(backend.writtenValues,["blocked","newest-value"],"an older queued write must never land after a newer one")
+        XCTAssertEqual(backend.maximumConcurrentWrites,1,"Security calls stay strictly serial across recovery")
+    }
+
+    func testOneAbandonedCallCannotLetEveryQueuedOperationStartBlockedCalls()async throws{
+        let backend=OrderingKeychainItemBackend(),executor=KeychainOperationQueue(maximumAbandonedGenerations:2)
+        backend.blockWhenWritten("blocked")
+        let blocked=Task{try await executor.perform({backend.write("blocked")},activity:"阻塞写",isMutation:true,timeout:0.25)}
+        for _ in 0..<100 where !backend.isBlocked {try? await Task.sleep(nanoseconds:10_000_000)}
+        // Three more operations queue behind the blocked one with a much longer
+        // timeout, so they are still live when the retired generation drains.
+        var queued:[Task<Void,Error>]=[]
+        for index in 0..<3{
+            queued.append(Task{try await executor.perform({backend.write("queued-\(index)")},activity:"排队写",isMutation:false,timeout:5)})
+        }
+        try await Task.sleep(nanoseconds:60_000_000)
+        do{_=try await blocked.value;return XCTFail("The blocked write must time out")}catch{}
+        backend.disarmBlocks()
+        backend.release(4)
+        for task in queued{_=try? await task.value}
+        try await Task.sleep(nanoseconds:250_000_000)
+        // Only the first call ever entered Security. The queued ones were retired
+        // with their generation, so one stuck call cannot open three blocked threads.
+        XCTAssertEqual(executor.diagnostics().abandoned,1)
+        XCTAssertEqual(executor.diagnostics().queuedTimeouts,3)
+        XCTAssertEqual(backend.maximumConcurrentWrites,1,"the blocked-thread budget holds")
+        _=try await executor.perform({backend.write("after-recovery")},activity:"恢复后的写",isMutation:true,timeout:5)
+        backend.release(1)
+        XCTAssertEqual(backend.writtenValues.last,"after-recovery","the queue serves new work once the abandoned call returns")
+    }
+
+    func testAnAbandonedWriteReportsUnconfirmedInsteadOfClaimingNothingWasWritten()async throws{
+        let backend=BlockingKeychainItemBackend(),executor=KeychainOperationQueue(maximumAbandonedGenerations:2)
+        let vault=KeychainVault(service:"app.maviso.tests",backend:backend,executor:executor,timeout:0.15)
+        let id="test-"+UUID().uuidString,origin="https://example.invalid"
+        try await vault.set("synthetic-value",connectionID:id,origin:origin)
+        backend.armBlock("update")
+        do{try await vault.set("synthetic-next",connectionID:id,origin:origin);return XCTFail("The blocked write must time out")}catch{
+            // A write cannot be cancelled, so the message must not promise that
+            // nothing was written; only an honest "unconfirmed" is true.
+            XCTAssertFalse(error.localizedDescription.contains("已安全放弃"))
+            XCTAssertFalse(error.localizedDescription.contains("解锁"))
+            XCTAssertTrue(error.localizedDescription.contains("未能确认结果"))
+        }
+        backend.releaseAll(2)
+        for _ in 0..<100 where executor.diagnostics().abandonedMutations > 0 {try? await Task.sleep(nanoseconds:20_000_000)}
+    }
+
+    func testTheQueueRecoversAfterTheAbandonedCallReturns()async throws{
+        let backend=BlockingKeychainItemBackend(),executor=KeychainOperationQueue(maximumAbandonedGenerations:1)
+        let vault=KeychainVault(service:"app.maviso.tests",backend:backend,executor:executor,timeout:0.15)
+        let id="test-"+UUID().uuidString,origin="https://example.invalid"
+        try await vault.set("synthetic-recover-value",connectionID:id,origin:origin)
+        backend.armBlock("copy")
+        do{_=try await vault.read(connectionID:id,origin:origin);return XCTFail("The blocked read must time out")}catch{}
+        do{_=try await vault.read(connectionID:id,origin:origin);return XCTFail("The exhausted budget must refuse")}catch{
+            XCTAssertTrue(error.localizedDescription.contains("本次请求未开始"))
+        }
+        backend.unblock()
+        for _ in 0..<200 where executor.diagnostics().liveAbandoned > 0 {try? await Task.sleep(nanoseconds:20_000_000)}
+        XCTAssertEqual(executor.diagnostics().liveAbandoned,0)
+        let recovered=try await vault.read(connectionID:id,origin:origin)
+        XCTAssertEqual(recovered,"synthetic-recover-value","a recovered Keychain serves new work again")
     }
 
     @MainActor func testModelListKeepsARecoveredCredentialStateAfterAKeychainTimeout()async throws{

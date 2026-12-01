@@ -22,7 +22,15 @@ protocol KeychainItemBackend:Sendable {
 /// to unlock the Mac, but a locked screen is only one way Security can stall.
 struct KeychainOperationTimeout:Error,LocalizedError,Equatable {
     let activity:String
-    var errorDescription:String?{"系统钥匙串\(activity)响应超时；本次操作已安全放弃，不会写入任何迟到结果，请稍后重试。"}
+    /// A write is different from a read: the abandoned `SecItemUpdate` is still
+    /// inside Security and may land later, so the message must not promise that
+    /// nothing was written.
+    var isMutation:Bool=false
+    var errorDescription:String?{
+        isMutation
+            ? "系统钥匙串\(activity)响应超时；本次写入未能确认结果，迟到的回执不会被采用，请稍后重新确认密钥状态。"
+            : "系统钥匙串\(activity)响应超时；本次操作已放弃，没有返回任何结果，请稍后重试。"
+    }
 }
 
 struct KeychainQueueDiagnostics:Sendable,Equatable {
@@ -47,10 +55,15 @@ enum KeychainRecoveryLog {
 /// Runs one blocking Security call at a time. `DispatchQueue.async` cannot cancel
 /// an already blocked `SecItem*` call, so a watchdog timeout abandons the running
 /// call and retires the queue generation it occupies: the next operation runs on a
-/// fresh serial queue instead of waiting behind a call Security may never return.
-/// Retired generations are bounded; past the cap new operations fail fast rather
-/// than starting more blocked threads. Everything else stays strictly serial, so
-/// update/add/delete ordering is unchanged.
+/// fresh serial queue instead of waiting behind a Security call that may never
+/// return. Retired generations are bounded; past the cap new operations fail fast
+/// rather than start more blocked threads.
+///
+/// An abandoned generation is compromised, not merely rotated. Work still queued on
+/// it is never started: letting it drain would put the retired queue back inside
+/// Security after newer operations already ran, so an older queued `SecItemUpdate`
+/// could land last and silently republish an older secret. Mutations also wait out
+/// an abandoned write, because it cannot be cancelled either.
 final class KeychainOperationQueue:@unchecked Sendable {
     static let shared=KeychainOperationQueue()
     static let defaultTimeout:TimeInterval=8
@@ -59,6 +72,9 @@ final class KeychainOperationQueue:@unchecked Sendable {
     private let maximumAbandoned:Int
     private var serialQueue=DispatchQueue(label:"app.maviso.keychain")
     private var generation=0,liveAbandoned=0,abandonedMutations=0
+    /// Generations abandoned with a call still inside Security. Queued work on one
+    /// of them must not start, so it is dropped as a queued timeout instead.
+    private var abandonedGenerations:Set<Int>=[]
     private var counters=KeychainQueueDiagnostics()
     init(maximumAbandonedGenerations:Int=2){maximumAbandoned=max(1,maximumAbandonedGenerations)}
     static func run<T:Sendable>(_ operation:@escaping @Sendable ()throws->T,timeout:TimeInterval=defaultTimeout)async throws->T{
@@ -92,13 +108,18 @@ final class KeychainOperationQueue:@unchecked Sendable {
             lock.unlock()
             attempt.armTimer(timeout:timeout)
             submittedQueue.async{[self] in
-                // A retired generation still drains its already-queued work. An
-                // attempt that timed out while queued must not call Security at all.
-                guard attempt.beginExecution() else{return}
+                // A retired generation still drains its already-queued work, but only
+                // while it is healthy: once it was abandoned, nothing queued on it may
+                // call Security, and a call that already timed out never does either.
+                guard attempt.beginExecution(mayStart:!isAbandoned(submittedGeneration)) else{
+                    attempt.dropQueued()
+                    return
+                }
                 do{attempt.complete(.success(try operation()))}catch{attempt.complete(.failure(error))}
             }
         }
     }
+    private func isAbandoned(_ value:Int)->Bool{lock.lock();let abandoned=abandonedGenerations.contains(value);lock.unlock();return abandoned}
     func diagnostics()->KeychainQueueDiagnostics{lock.lock();let value=counters;lock.unlock();return value}
     fileprivate func startedRunning(){lock.lock();counters.started+=1;lock.unlock()}
     fileprivate func completedRunning(){lock.lock();counters.completed+=1;lock.unlock()}
@@ -125,6 +146,7 @@ final class KeychainOperationQueue:@unchecked Sendable {
         counters.abandoned+=1
         liveAbandoned+=1;counters.liveAbandoned=liveAbandoned
         if isMutation{abandonedMutations+=1;counters.abandonedMutations=abandonedMutations}
+        abandonedGenerations.insert(used)
         if used==generation{
             generation+=1
             serialQueue=DispatchQueue(label:"app.maviso.keychain."+String(generation))
@@ -158,13 +180,32 @@ private final class KeychainOperationAttempt<Value:Sendable>:@unchecked Sendable
         source.resume()
     }
     /// A queued operation that already timed out must not touch Security at all
-    /// when the retired generation eventually drains.
-    func beginExecution()->Bool{
+    /// when the retired generation eventually drains — and neither may work queued
+    /// on a generation that a watchdog already abandoned.
+    func beginExecution(mayStart:Bool)->Bool{
         lock.lock()
         if settled{lock.unlock();return false}
+        // Work that will not run must not be counted as started; it never calls
+        // Security and never charges the blocked-thread budget.
+        guard mayStart else{lock.unlock();return false}
         started=true;owner.startedRunning()
         lock.unlock()
         return true
+    }
+    /// A queued attempt on an abandoned generation is retired without calling
+    /// Security. The caller is told immediately instead of waiting out its own
+    /// watchdog, and nothing is charged to the blocked-thread budget because no
+    /// Security call was ever made.
+    func dropQueued(){
+        lock.lock()
+        guard !settled else{lock.unlock();return}
+        settled=true
+        let source=timer,expired=continuation
+        timer=nil;continuation=nil
+        lock.unlock()
+        source?.cancel()
+        owner.queuedTimeout()
+        expired?.resume(throwing:KeychainOperationTimeout(activity:activity,isMutation:isMutation))
     }
     /// A settled attempt is never resumed again, so `CheckedContinuation` is used at
     /// most once per call and a late or duplicate result simply disappears here.
@@ -195,7 +236,7 @@ private final class KeychainOperationAttempt<Value:Sendable>:@unchecked Sendable
         // blocked thread behind and charges the abandoned budget.
         if running{owner.abandon(activity,generation:generation,isMutation:isMutation)}else{owner.queuedTimeout()}
         source?.cancel()
-        expired?.resume(throwing:KeychainOperationTimeout(activity:activity))
+        expired?.resume(throwing:KeychainOperationTimeout(activity:activity,isMutation:isMutation))
     }
 }
 
