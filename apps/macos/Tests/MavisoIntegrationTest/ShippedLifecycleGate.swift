@@ -158,7 +158,7 @@ private final class ShippedLifecycleHarness {
         let resolvedInput = input
         var result: [String: Any] = [
             "status": passed ? "passed" : "failed",
-            "scope": "Build38 actual shipped executable; fresh owned HOME/CFFIXED_USER_HOME; cold Markdown open; HID edit; recovery checkpoint; SIGKILL; separate-process relaunch; explicit recovery; owned save-as, overwrite and TXT-loss confirmation",
+            "scope": "Build39 actual shipped executable; fresh owned HOME/CFFIXED_USER_HOME; cold Markdown open; HID edit; recovery checkpoint; SIGKILL; separate-process relaunch; explicit recovery; owned save-as, overwrite and TXT-loss confirmation",
             "startedAt": ISO8601DateFormatter().string(from: startedAt),
             "finishedAt": ISO8601DateFormatter().string(from: Date()),
             "checks": checks.map { ["name": $0.name, "passed": $0.passed, "detail": $0.detail] as [String: Any] },
@@ -215,12 +215,12 @@ private final class ShippedLifecycleHarness {
         let executable = app.appendingPathComponent("Contents/MacOS/Maviso")
         guard app.pathExtension == "app", let bundle = Bundle(url: app), bundle.bundleIdentifier == "app.maviso.Maviso",
               bundle.object(forInfoDictionaryKey: "MavisoProofOnly") as? Bool == false,
-              bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "38",
+              bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "39",
               FileManager.default.isExecutableFile(atPath: executable.path),
               FileManager.default.fileExists(atPath: app.appendingPathComponent("Contents/Resources/Workspace/index.html").path),
               FileManager.default.fileExists(atPath: app.appendingPathComponent("Contents/Resources/Worker/worker.cjs").path),
               FileManager.default.isExecutableFile(atPath: app.appendingPathComponent("Contents/Resources/Runtime/node/bin/node").path) else {
-            throw HostError.invalid("Require the complete extracted Build38 non-proof shipped Maviso app")
+            throw HostError.invalid("Require the complete extracted Build39 non-proof shipped Maviso app")
         }
         let manifest = URL(fileURLWithPath: rawManifest).standardizedFileURL
         let manifestData = try readRegularFile(manifest, maximumBytes: 1_048_576)

@@ -1,4 +1,4 @@
-# Maviso 0.1.5 · Build 38
+# Maviso 0.1.5 · Build 39
 
 Maviso 0.1.5 is a private macOS 26+ / arm64 release for document organization, source research, media handling and four-format document generation. The repository remains private. The application is ad-hoc signed and is not notarized.
 
@@ -11,9 +11,18 @@ Maviso 0.1.5 is a private macOS 26+ / arm64 release for document organization, s
 - Trusted native media clicks, complete-decode verification, trim persistence and honest fallback for unverified online media.
 - Generation cancellation and late-result isolation, stale-write protection, checkpoint recovery, shipped-process lifecycle checks and scoped temporary Keychain recovery.
 
+## What changed in Build 39
+
+Build 39 keeps version `0.1.5` and changes only the readiness rule of the generation entry points. It is a candidate, not a released build.
+
+- The native title bar's 生成成品 and the brief pane's 生成预览 now consult one shared rule, `briefProblem` in `packages/contracts/src/index.ts`, instead of the header copying the pane's conditions. A brief with an empty takeaway, an out-of-range page count, a malformed accent colour or an out-of-range PPTX duration no longer leaves a header button that the pane would refuse.
+- The rule is evaluated against the effective brief, so the PPTX-only duration cannot disable DOCX, PDF or HTML. Choosing PPTX again re-applies the same stored value.
+- The native `primary` action is gated as well, so a stale header action cannot start a task. Saving an organized draft is unaffected.
+- This is a guard on the entry point, not a replacement for validation: the worker still rejects the same briefs independently.
+
 ## What changed in Build 38
 
-Build 38 keeps version `0.1.5` and changes only the document-import fidelity of PDFs. It is a candidate, not a released build.
+Build 38 keeps version `0.1.5` and changed only the document-import fidelity of PDFs. It remains a candidate, not a released build; its verification state did not carry over to Build 39.
 
 - PDF imports now report **each** embedded attachment (`pdf_embedded_attachment`) and visible annotation (`pdf_unsupported_annotation`) as its own `kind:'object'` review placeholder with the same `待核对 … <a>查看原文件</a>（PDF:page:N/obj:M）` grammar the DOCX path already used, plus a matching `ImportIssue` carrying `severity:'review'`, `originalPath`, `sourceLocator` and `blockId`. Previously these objects disappeared behind a single document-level `pdf_text_layer_only` notice.
 - Payload isolation: an embedded file whose own bytes contain `endobj`/`N 0 obj` text is no longer parsed as part of the document object graph, so it can neither inject a phantom `/Widget` notice nor shadow a real object of the same number.

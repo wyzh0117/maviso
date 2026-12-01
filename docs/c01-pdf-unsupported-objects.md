@@ -129,8 +129,11 @@ node --experimental-strip-types scripts/write-c01-pdf-fixtures.mjs
 
 ## 合入后的状态（Build38）
 
-- 上面三条 App 级断言**尚未实施**，因此 `C01-MIXED-PDF/unsupported-notice` 在 Build38 上仍然是
-  **pending**，不能写成通过。需要真实 App 复验时再补 Swift 断言。
+- 上面三条 App 级断言**已实施**（`ImportGate.swift` 的 `checkC01PDFUnsupportedObjects` /
+  `runC01PDFFidelityImports`，由 `06cac94` 接通），但 `C01-MIXED-PDF/unsupported-notice` 在
+  Build38 上**从未真实运行过**，因此仍然是 **pending**，不能写成通过。
+- Build39 也没有运行它：Build39 只携带生成入口 guard 的修复，且本次验证为零模型调用。
+  这条 App 级断言必须在 Build39 自己的 App 上单独复验。
 - 单元测试侧已经把这些 fixture 的期望**固化为契约**（`tests/document/pdf-fidelity.test.ts` 的
   `C01 fixture … keeps its documented import contract` 与 plain < encrypted < unsupported 对照用例），
   六个 fixture 逐一声明了附件数、注释数、coverage 形状、无扫描失败、每个对象一个占位块。
