@@ -1,4 +1,43 @@
-import test from'node:test';import assert from'node:assert/strict';import{createAcceptanceFetch}from'../../workers/tasks/src/acceptance-policy.ts';import{ModelAdapter}from'../../packages/models/src/deepseek.ts';
+import test from'node:test';import assert from'node:assert/strict';import{readFileSync}from'node:fs';import{createAcceptanceFetch}from'../../workers/tasks/src/acceptance-policy.ts';import{ModelAdapter}from'../../packages/models/src/deepseek.ts';
+test('native formal harness omits an empty path prefix so the official DeepSeek policy is valid',async()=>{
+ // main.swift derives pathPrefix = URL(baseURL).path with a trailing slash removed, so the
+ // official DeepSeek origin yields "" rather than a nil prefix. The harness must therefore
+ // OMIT the key: forwarding "" is rejected as an invalid private acceptance policy, which
+ // stopped the offline synthetic flow before any catalog request could be made.
+ const source=readFileSync('apps/macos/Tests/MavisoIntegrationTest/FormalLiveGate.swift','utf8');
+ assert.match(source,/func formalAcceptancePolicy\(maximum:Int,origin:String,pathPrefix:String\)->\[String:Any\]/);
+ assert.match(source,/if !pathPrefix\.isEmpty\{policy\["allowedModelPathPrefix"\]=pathPrefix\}/,'a non-empty prefix is forwarded unchanged');
+ // main.swift's separate unscoped full-gate live policy also derives its prefix from the base URL
+ // (and is empty for the default DeepSeek target), but that path is explicitly parked for this
+ // Qwen-only closure and remains untouched. The Qwen-bound invalid-key gate keeps its literal
+ // /compatible-mode/v1 form.
+ assert.match(source,/"allowedModelPathPrefix":modelTarget\.pathPrefix,"scope":"invalid-key-v1"/,'the invalid-key gate keeps its literal prefix');
+ const formalStart=source.indexOf('func runFormalOnly(secret:String)async{'),formalEnd=source.indexOf('func runFormalNativeGate(',formalStart);
+ assert.ok(formalStart>=0&&formalEnd>formalStart,'runFormalOnly must exist before runFormalNativeGate');
+ const formalOnly=source.slice(formalStart,formalEnd);
+ assert.match(formalOnly,/acceptancePolicy:formalAcceptancePolicy\(maximum:17,origin:modelTarget\.origin,pathPrefix:modelTarget\.pathPrefix\)/);
+ assert.doesNotMatch(formalOnly,/"allowedModelPathPrefix":modelTarget\.pathPrefix/,'the raw derived prefix must never be forwarded verbatim by the formal flow');
+ assert.doesNotMatch(formalOnly,/"allowedModelPathPrefix"/,'the formal flow must not set the key literally at all');
+ const main=readFileSync('apps/macos/Tests/MavisoIntegrationTest/main.swift','utf8');
+ assert.match(main,/var pathPrefix:String\{URL\(string:baseURL\)!\.path\.replacingOccurrences\(of:"\/\+\$",with:""\)\}/);
+ for(const baseURL of ['https://api.deepseek.com','https://api.deepseek.com/v1','https://maas.qianwenaiapi.com/compatible-mode/v1']){
+  const prefix=new URL(baseURL).pathname.replace(/\/+$/,'');
+  const policy:any={maximumModelRequests:17,allowedModelOrigin:new URL(baseURL).origin,scope:'formal-keychain-ui-v1'};
+  if(prefix!=='')policy.allowedModelPathPrefix=prefix;
+  assert.equal(typeof createAcceptanceFetch(policy,async()=>new Response('{}')),'function',baseURL);
+ }
+ let calls=0;
+ const formal=createAcceptanceFetch({maximumModelRequests:17,allowedModelOrigin:'https://api.deepseek.com',scope:'formal-keychain-ui-v1'},async()=>{calls++;return new Response('{}')});
+ for(const [path,method] of [['/v1/models','GET'],['/v1/chat/completions','POST'],['/v1/tools/search','POST'],['/v1/tools/fetch','POST'],['/models','GET'],['/chat/completions','POST']])await formal('https://api.deepseek.com'+path,{method});
+ assert.equal(calls,6);
+ assert.throws(()=>createAcceptanceFetch({maximumModelRequests:17,allowedModelOrigin:'https://api.deepseek.com',allowedModelPathPrefix:'',scope:'formal-keychain-ui-v1'}),/Invalid private acceptance policy/);
+ let prefixedCalls=0;
+ const prefixed=createAcceptanceFetch({maximumModelRequests:17,allowedModelOrigin:'https://api.deepseek.com',allowedModelPathPrefix:'/v1',scope:'formal-keychain-ui-v1'},async()=>{prefixedCalls++;return new Response('{}')});
+ await prefixed('https://api.deepseek.com/v1/models');
+ await assert.rejects(prefixed('https://api.deepseek.com/v1/tools/search',{method:'POST'}),{code:'acceptance_endpoint'},'official tools stay bound to the empty-prefix form');
+ await assert.rejects(prefixed('https://api.deepseek.com/models'),{code:'acceptance_endpoint'});
+ assert.equal(prefixedCalls,1);
+});
 test('acceptance fetch enforces actual total request ceiling, exact official recipient and safe event fields',async()=>{let calls=0;const events:any[]=[];const fetcher=createAcceptanceFetch({maximumModelRequests:2,allowedModelOrigin:'https://api.deepseek.com'},async(_input,init)=>{calls++;assert.equal(init?.redirect,'error');return new Response('{}')},e=>events.push(e));await assert.rejects(fetcher('https://evil.example/chat/completions',{headers:{Authorization:'Bearer synthetic-secret'}}));assert.equal(calls,0);await fetcher('https://api.deepseek.com/models');await fetcher('https://api.deepseek.com/chat/completions',{method:'POST',headers:{Authorization:'Bearer synthetic-secret'},body:'private-prompt'});await assert.rejects(fetcher('https://api.deepseek.com/models'),{code:'acceptance_budget'});assert.equal(calls,2);assert(!JSON.stringify(events).includes('secret'));assert(!JSON.stringify(events).includes('prompt'));assert.equal(events.at(-1).count,2);assert.throws(()=>createAcceptanceFetch({maximumModelRequests:17,allowedModelOrigin:'https://api.deepseek.com'}));});
 test('zero-budget isolated acceptance rejects the first provider request before transport',async()=>{let calls=0;const fetcher=createAcceptanceFetch({maximumModelRequests:0,allowedModelOrigin:'https://api.deepseek.com'},async()=>{calls++;return new Response('{}')});await assert.rejects(fetcher('https://api.deepseek.com/models'),{code:'acceptance_budget'});assert.equal(calls,0);});
 test('bounded live acceptance allows only the two exact model endpoints',async()=>{
@@ -34,24 +73,30 @@ test('live gate prevents the model adapter from retrying a 503 completion reques
 });
 
 
-test('formal Keychain UI scope preserves exact official routes and the real sixteen-request ceiling',async()=>{
+test('formal Keychain UI scope preserves exact official routes and the real seventeen-request ceiling',async()=>{
  let calls=0;const events:any[]=[];
- const policy={maximumModelRequests:16,allowedModelOrigin:'https://api.deepseek.com',scope:'formal-keychain-ui-v1'} as any;
+ const policy={maximumModelRequests:17,allowedModelOrigin:'https://api.deepseek.com',scope:'formal-keychain-ui-v1'} as any;
  const guarded=createAcceptanceFetch(policy,async(_input,init)=>{calls++;assert.equal(init?.redirect,'error');return new Response('{}')},event=>events.push(event));
+ assert.throws(()=>createAcceptanceFetch({...policy,maximumModelRequests:16}),/Invalid private acceptance policy/,'formal sixteen is no longer the exact required maximum');
+ assert.doesNotThrow(()=>createAcceptanceFetch({...policy,maximumModelRequests:17}),'formal seventeen is the exact required maximum');
+ assert.throws(()=>createAcceptanceFetch({...policy,maximumModelRequests:18}),/Invalid private acceptance policy/,'formal eighteen exceeds the exact required maximum');
  for(const [path,method] of [['/models','GET'],['/chat/completions','POST'],['/v1/tools/search','POST'],['/v1/tools/fetch','POST']])await guarded('https://api.deepseek.com'+path,{method});
- for(let i=4;i<16;i++)await guarded('https://api.deepseek.com/chat/completions',{method:'POST'});
- await assert.rejects(guarded('https://api.deepseek.com/models'),{code:'acceptance_budget'});assert.equal(calls,16);assert.deepEqual(events.map(e=>e.count),Array.from({length:16},(_,i)=>i+1));assert(events.every(e=>e.maximum===16));
+ for(let i=4;i<17;i++)await guarded('https://api.deepseek.com/chat/completions',{method:'POST'});
+ assert.equal(calls,17);assert.deepEqual(events.map(e=>e.count),Array.from({length:17},(_,i)=>i+1));assert(events.every(e=>e.maximum===17));
+ const observed=events.length;
+ await assert.rejects(guarded('https://api.deepseek.com/models'),{code:'acceptance_budget'});
+ assert.equal(calls,17,'the refused eighteenth request must not reach transport');assert.equal(events.length,observed,'the refused eighteenth request must not be observed');
 });
 
 test('formal scope fails closed for foreign recipients, credentials in URLs and non-allowlisted routes',async()=>{
- let calls=0;const guarded=createAcceptanceFetch({maximumModelRequests:16,allowedModelOrigin:'https://api.deepseek.com',scope:'formal-keychain-ui-v1'} as any,async()=>{calls++;return new Response('{}')});
+ let calls=0;const guarded=createAcceptanceFetch({maximumModelRequests:17,allowedModelOrigin:'https://api.deepseek.com',scope:'formal-keychain-ui-v1'} as any,async()=>{calls++;return new Response('{}')});
  for(const url of ['http://api.deepseek.com/models','https://evil.example/models','https://user@api.deepseek.com/models','https://api.deepseek.com/models?q=x','https://api.deepseek.com/models#fragment'])await assert.rejects(guarded(url));
  for(const [path,method] of [['/v1/files','POST'],['/models','POST'],['/v1/tools/search','GET'],['/chat/completions/other','POST']])await assert.rejects(guarded('https://api.deepseek.com'+path,{method}));
- assert.equal(calls,0);assert.throws(()=>createAcceptanceFetch({maximumModelRequests:16,allowedModelOrigin:'https://api.deepseek.com',scope:'unknown'} as any));
+ assert.equal(calls,0);assert.throws(()=>createAcceptanceFetch({maximumModelRequests:17,allowedModelOrigin:'https://api.deepseek.com',scope:'unknown'} as any));
 });
 
 test('formal scope stops all subsequent dispatch after invalid authentication or insufficient balance',async()=>{
- for(const status of [401,402]){let calls=0;const guarded=createAcceptanceFetch({maximumModelRequests:16,allowedModelOrigin:'https://api.deepseek.com',scope:'formal-keychain-ui-v1'} as any,async()=>{calls++;return new Response('',{status})});
+ for(const status of [401,402]){let calls=0;const guarded=createAcceptanceFetch({maximumModelRequests:17,allowedModelOrigin:'https://api.deepseek.com',scope:'formal-keychain-ui-v1'} as any,async()=>{calls++;return new Response('',{status})});
   assert.equal((await guarded('https://api.deepseek.com/models')).status,status);
   await assert.rejects(guarded('https://api.deepseek.com/chat/completions',{method:'POST'}),{code:'acceptance_terminal'});assert.equal(calls,1);
  }
@@ -76,7 +121,7 @@ test('public research bypasses the credentialed model acceptance transport',asyn
 
 test('formal request outcomes record only bounded status/category/phase/duration without secret inputs',async()=>{
  const outcomes:any[]=[];let calls=0;
- const guarded=createAcceptanceFetch({maximumModelRequests:16,allowedModelOrigin:'https://api.deepseek.com',scope:'formal-keychain-ui-v1'},async()=>{
+ const guarded=createAcceptanceFetch({maximumModelRequests:17,allowedModelOrigin:'https://api.deepseek.com',scope:'formal-keychain-ui-v1'},async()=>{
   calls++;if(calls===2)throw Object.assign(new Error('sensitive-provider-body-AND-synthetic-secret'),{cause:'sensitive'});
   return new Response('sensitive-provider-body',{status:calls===1?400:200});
  },()=>{},outcome=>outcomes.push(outcome));

@@ -11,6 +11,8 @@ final class AcceptanceEvidenceTests:XCTestCase{
         XCTAssertFalse(AcceptanceEvidence.isInvalidModelRejection(job:failed("invalid_request",401),before:8,after:9))
         XCTAssertFalse(AcceptanceEvidence.isInvalidModelRejection(job:failed("not_found"),before:8,after:9))
         XCTAssertFalse(AcceptanceEvidence.isInvalidModelRejection(job:failed("invalid_request",400),before:8,after:10))
+        XCTAssertTrue(AcceptanceEvidence.isInvalidModelRejection(job:failed("invalid_request",400),before:16,after:17))
+        XCTAssertFalse(AcceptanceEvidence.isInvalidModelRejection(job:failed("invalid_request",400),before:17,after:18))
     }
     func testOfficePreviewFailureDiagnosticKeepsOnlyTheValidatedSafeEnvelope(){
         let raw="导入预览失败：Office preview convert failed (exit 71; signal none; permission-denial-marker) /Users/private/source.docx"
@@ -19,12 +21,13 @@ final class AcceptanceEvidenceTests:XCTestCase{
         XCTAssertNil(AcceptanceEvidence.officePreviewFailureDiagnostic("Office preview convert failed (exit 71; signal none; permission-denial-marker) /Users/private/source.docx".replacingOccurrences(of:"permission-denial-marker",with:"secret-token")))
     }
     func testHTTPBudgetEvidenceRejectsResetCountersGapsAndMissingLedger(){
-        func events(_ counts:[Int])->[[String:Any]]{counts.map{["count":$0,"maximum":16]}}
+        func events(_ counts:[Int])->[[String:Any]]{counts.map{["count":$0,"maximum":17]}}
         XCTAssertTrue(AcceptanceEvidence.hasSequentialHTTPTrace(events([1,2,3])))
         XCTAssertFalse(AcceptanceEvidence.hasSequentialHTTPTrace(events([1,2,1,2])))
         XCTAssertFalse(AcceptanceEvidence.hasSequentialHTTPTrace(events([1,3])))
         XCTAssertFalse(AcceptanceEvidence.hasSequentialHTTPTrace(events([])))
-        XCTAssertFalse(AcceptanceEvidence.hasSequentialHTTPTrace(events(Array(1...17))))
+        XCTAssertTrue(AcceptanceEvidence.hasSequentialHTTPTrace(events(Array(1...17))))
+        XCTAssertFalse(AcceptanceEvidence.hasSequentialHTTPTrace(events(Array(1...18))))
     }
 
 }

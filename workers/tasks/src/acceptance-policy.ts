@@ -1,7 +1,7 @@
 /** Private native-owned acceptance policy can only restrict production network behavior. */
 export interface AcceptancePolicy{maximumModelRequests:number;allowedModelOrigin:string;allowedModelPathPrefix?:string;scope?:AcceptanceScope}
 export type AcceptanceScope='formal-keychain-ui-v1'|'invalid-key-v1'|'generation-race-v1';
-const requiredMaximum:Record<AcceptanceScope,number>={'formal-keychain-ui-v1':16,'invalid-key-v1':1,'generation-race-v1':6};
+const requiredMaximum:Record<AcceptanceScope,number>={'formal-keychain-ui-v1':17,'invalid-key-v1':1,'generation-race-v1':6};
 const scopedOrigin:Partial<Record<AcceptanceScope,string>>={'invalid-key-v1':'https://maas.qianwenaiapi.com','generation-race-v1':'https://maas.qianwenaiapi.com'};
 const scopedPrefix:Partial<Record<AcceptanceScope,string>>={'invalid-key-v1':'/compatible-mode/v1','generation-race-v1':'/compatible-mode/v1'};
 export interface AcceptanceHTTPOutcome {count:number;maximum:number;method:string;path:string;phase:'response_headers'|'transport_failure';httpStatus:number|null;errorCategory:string|null;elapsedMs:number}

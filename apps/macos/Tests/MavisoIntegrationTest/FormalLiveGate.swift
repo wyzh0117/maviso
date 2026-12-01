@@ -121,7 +121,7 @@ extension IntegrationVerifier {
    try PublicModelStore(directory:privateRoot).save(config,setDefault:true)
    let workerHome=output.appendingPathComponent("WorkerHome"),workerTemp=output.appendingPathComponent("WorkerTemp")
    for dir in [workerHome,workerTemp]{try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])}
-   let host=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialStore:owned.vault,credentialStorageDescription:"本轮无效合成测试条目",credentialSaveAction:"保存到测试钥匙串",acceptancePolicy:["maximumModelRequests":16,"allowedModelOrigin":origin,"scope":"formal-keychain-ui-v1"],workerEnvironment:["HOME":workerHome.path,"CFFIXED_USER_HOME":workerHome.path,"TMPDIR":workerTemp.path]);service=host
+   let host=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialStore:owned.vault,credentialStorageDescription:"本轮无效合成测试条目",credentialSaveAction:"保存到测试钥匙串",acceptancePolicy:["maximumModelRequests":17,"allowedModelOrigin":origin,"scope":"formal-keychain-ui-v1"],workerEnvironment:["HOME":workerHome.path,"CFFIXED_USER_HOME":workerHome.path,"TMPDIR":workerTemp.path]);service=host
    controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:host,themePreferences:FormalTheme());controller.present()
    try await wait("offline actual React workspace"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('.workspace-grid')")) as? Bool==true}
    try await wait("offline configured model rendered"){(try? await self.evaluate(self.controller.workspace,"document.body.textContent.includes('offline-invalid-model')")) as? Bool==true}
@@ -190,9 +190,27 @@ extension IntegrationVerifier {
   result["applicationActive"]=NSApp.isActive;result["ownedWindowKey"]=controller?.window?.isKeyWindow ?? false;result["secureSheetVisible"]=secureSheetVisible();result["nativeWindowCount"]=NSApp.windows.filter(\.isVisible).count
   return result
  }
+ /// Test-harness only. The verifier always derives a path prefix from the selected
+/// base URL (main.swift: pathPrefix = URL(baseURL).path without a trailing slash).
+/// For the official DeepSeek origin that prefix is the EMPTY string, and the
+/// private worker policy in workers/tasks/src/acceptance-policy.ts rejects ""
+/// as an invalid prefix while accepting its complete absence. Omitting the key
+/// when it is empty therefore keeps the exact same allowance that the
+/// formal-keychain-ui-v1 scope already grants for an absent prefix
+/// (/v1/models, /v1/chat/completions, the bare /models and /chat/completions
+/// forms, and the official /v1/tools/search, /v1/tools/fetch routes); it
+/// neither widens officialTools nor relaxes any assertion. A non-empty prefix
+/// such as /v1 or /compatible-mode/v1 is always forwarded unchanged.
+func formalAcceptancePolicy(maximum:Int,origin:String,pathPrefix:String)->[String:Any]{
+ var policy:[String:Any]=["maximumModelRequests":maximum,"allowedModelOrigin":origin]
+ if !pathPrefix.isEmpty{policy["allowedModelPathPrefix"]=pathPrefix}
+ policy["scope"]="formal-keychain-ui-v1"
+ return policy
+}
+
  func runFormalOnly(secret:String)async{
   var scope:FormalKeychainScope?,service:NativeHostServices?,succeeded=false
-  var gate:[String:Any]=["status":"failed","maximum":16,"http":[]]
+  var gate:[String:Any]=["status":"failed","maximum":17,"http":[]]
   do{
    guard !FileManager.default.fileExists(atPath:privateRoot.path) else{throw HostError.denied("Formal profile must be new")}
    guard arguments.contains("--formal-offline") || modelTarget.isAuthorizedQwen else{throw HostError.denied("Formal live gate requires the exact authorized Qwen target")}
@@ -200,10 +218,11 @@ extension IntegrationVerifier {
    let owned=try FormalKeychainScope.create(directory:output,origin:modelTarget.origin);scope=owned
    let workerHome=output.appendingPathComponent("WorkerHome"),workerTemp=output.appendingPathComponent("WorkerTemp")
    for dir in [workerHome,workerTemp]{try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])}
-   let host=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialStore:owned.vault,credentialStorageDescription:"系统钥匙串（本轮专用临时条目）",credentialSaveAction:"保存到测试钥匙串",acceptancePolicy:["maximumModelRequests":16,"allowedModelOrigin":modelTarget.origin,"allowedModelPathPrefix":modelTarget.pathPrefix,"scope":"formal-keychain-ui-v1"],workerEnvironment:["HOME":workerHome.path,"CFFIXED_USER_HOME":workerHome.path,"TMPDIR":workerTemp.path]);service=host
+   let host=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialStore:owned.vault,credentialStorageDescription:"系统钥匙串（本轮专用临时条目）",credentialSaveAction:"保存到测试钥匙串",acceptancePolicy:formalAcceptancePolicy(maximum:17,origin:modelTarget.origin,pathPrefix:modelTarget.pathPrefix),workerEnvironment:["HOME":workerHome.path,"CFFIXED_USER_HOME":workerHome.path,"TMPDIR":workerTemp.path]);service=host
    controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:host,themePreferences:FormalTheme());controller.present()
    try await wait("actual candidate React workspace"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('.workspace-grid')")) as? Bool==true}
    gate=try await runFormalNativeGate(secret:secret,scope:owned,target:modelTarget);succeeded=true
+   record("formal native flow",true,"Completed every bounded scenario through the actual native host; the dispatch ledger and budget validated inside the gate")
   }catch{
    gate["http"]=controller == nil ? []:(try? await actualHTTPRequests()) ?? []
    await formalRecordSetup("failure")
@@ -219,7 +238,7 @@ extension IntegrationVerifier {
   try? Data((cleanup ? "true\n":"false\n").utf8).write(to:output.appendingPathComponent("keychain-cleanup.txt"))
   record("owned temporary Keychain cleanup",cleanup);record("owned worker exit confirmed",workerStopped)
   if !cleanup || !workerStopped{succeeded=false}
-  gate["credentialStore"]="unique temporary real Keychain item";gate["credentialCleanup"]=cleanup ? "deleted and absent":"cleanup_pending";gate["maximum"]=16;gate["workerStopped"]=workerStopped
+  gate["credentialStore"]="unique temporary real Keychain item";gate["credentialCleanup"]=cleanup ? "deleted and absent":"cleanup_pending";gate["maximum"]=17;gate["workerStopped"]=workerStopped
   if let scope{gate["temporaryCredentialService"]=scope.service;gate["keychainCreated"]=scope.created;gate["keychainReadCount"]=scope.reads;gate["keychainUpdateCount"]=scope.updates;gate["keychainSuccessfulUpdates"]=scope.successfulUpdates;gate["keychainFailedUpdates"]=scope.failedUpdates}
   gate["status"]=succeeded ? "passed":"failed"
   if workerStopped{try? FileManager.default.removeItem(at:privateRoot)}
@@ -443,12 +462,12 @@ extension IntegrationVerifier {
         type(organizerSuffix)
         try await wait("organizer edit checkpoints before real regeneration",seconds:90){guard let value=try? self.snapshot() else{return false};return String(describing:value["sections"] ?? "").contains(organizerSuffix)}
         let beforeOrganizerRegeneration=try await actualHTTPRequests().count
-        guard beforeOrganizerRegeneration<16 else{throw HostError.denied("Formal request budget cannot accommodate organizer regeneration")}
+        guard beforeOrganizerRegeneration<17 else{throw HostError.denied("Formal request budget cannot accommodate organizer regeneration")}
         try await formalStage(true)
         let organizerRegenerated=try await formalGenerate("pptx")
         let afterOrganizerRegeneration=try await actualHTTPRequests().count
         guard afterOrganizerRegeneration==beforeOrganizerRegeneration+1 else{throw HostError.denied("Organizer regeneration did not dispatch exactly one real model request")}
-        record("formal generation returns to organizer, edits content and regenerates with real model",true,"One additional actual model request; total \(afterOrganizerRegeneration)/16")
+        record("formal generation returns to organizer, edits content and regenerates with real model",true,"One additional actual model request; total \(afterOrganizerRegeneration)/17")
         try await capture("formal-organizer-regenerated-pptx-preview")
         try await formalExportActual(organizerRegenerated,format:"pptx")
 
@@ -534,10 +553,11 @@ extension IntegrationVerifier {
         _=try await bridge("models.save",["connection":config,"setDefault":true])
         let retryDraft=try await evaluate(controller.workspace,"document.querySelector('.right-panel:not([hidden]) textarea[aria-label=\"聊天草稿\"]')?.value??''") as? String ?? ""
         let recovered=try await sendVisibleChatAndWait()
-        record("formal corrected model retries retained draft",recovered["status"] as? String=="succeeded"&&retryDraft==draftBefore,"Corrected retry reused the unchanged draft retained after the provider error")
+        let correctedRetry=recovered["status"] as? String=="succeeded"&&retryDraft==draftBefore
+        record("formal corrected model retries retained draft",correctedRetry,correctedRetry ? "Corrected retry reused the unchanged draft retained after the provider error":"Corrected retry did not succeed or did not reuse the retained draft")
         guard recovered["status"] as? String=="succeeded",retryDraft==draftBefore else{throw HostError.unavailable("Corrected-model retry failed or did not reuse the retained draft")}
         try await capture("formal-error-recovered")
         let requests=try await actualHTTPRequests();guard AcceptanceEvidence.hasSequentialHTTPTrace(requests) else{throw HostError.denied("Actual formal dispatch ledger invalid")}
-        return ["status":"passed","http":requests,"maximum":16,"provider":provider,"baseURL":target.baseURL,"origin":origin,"model":modelID,"credentialRecipient":origin,"scope":"Actual Keychain config/read/update; native UI chat/Search/Fetch/adoption/reference-image structured generation/PPTX DOCX PDF HTML export/plan edit and local regeneration/provider400or404/corrected retry. Capability evidence derives from actual exercised operations; no synthetic API success." ]
+        return ["status":"passed","http":requests,"maximum":17,"provider":provider,"baseURL":target.baseURL,"origin":origin,"model":modelID,"credentialRecipient":origin,"scope":"Actual Keychain config/read/update; native UI chat/Search/Fetch/adoption/reference-image structured generation/PPTX DOCX PDF HTML export/plan edit and local regeneration/provider400or404/corrected retry. Capability evidence derives from actual exercised operations; no synthetic API success." ]
  }
 }

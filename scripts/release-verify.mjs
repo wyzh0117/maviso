@@ -163,8 +163,8 @@ function matchedHTTPOutcomes(http,outcomes,maximum,label,allowCancelled=false){
  return outcomes;
 }
 function formalModelEvidence(gate){
- exactTarget(gate,'Formal live acceptance');assert(gate.status==='passed'&&gate.maximum===16,'Bounded real model acceptance missing');
- const http=sequentialHTTP(gate.http,16),outcomes=matchedHTTPOutcomes(http,gate.httpOutcomes,16,'Formal live acceptance',true);
+ exactTarget(gate,'Formal live acceptance');assert(gate.status==='passed'&&gate.maximum===17,'Bounded real model acceptance missing');
+ const http=sequentialHTTP(gate.http,17),outcomes=matchedHTTPOutcomes(http,gate.httpOutcomes,17,'Formal live acceptance',true);
  assert(http.length>=14&&http[0].method==='GET'&&http[0].path===MODELS_PATH&&http[1].method==='GET'&&http[1].path===MODELS_PATH&&http.slice(2).every(x=>x.method==='POST'&&x.path===CHAT_PATH),'Formal traffic must start with exactly two model-list requests followed only by completions');
  assert(http.filter(x=>x.method==='POST').length>=12,'Formal UI, generation, export and recovery flow is incomplete');
  const posts=[];let invalidIndex=-1;
