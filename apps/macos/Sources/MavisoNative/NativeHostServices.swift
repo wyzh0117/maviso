@@ -538,7 +538,16 @@ import Darwin
                 let selection=try await credentialOperations.perform{
                     guard let id=input["connectionId"] as? String ?? models.defaultID else{throw HostError.unavailable("请先在设置中配置模型连接")}
                     let config=try models.connection(id),origin=config["credentialOrigin"] as! String
-                    guard let secret=try await vault.read(connectionID:id,origin:origin) else{throw HostError.unavailable("请先在原生安全窗口中设置此模型的密钥")}
+                    let stored:Any?
+                    do{
+                        // Presence is checked first so a stalled Security call is a
+                        // fast, credential-free refusal instead of a queued task.
+                        guard try await vault.has(connectionID:id,origin:origin) else{throw HostError.unavailable("请先在原生安全窗口中设置此模型的密钥")}
+                        stored=try await vault.read(connectionID:id,origin:origin)
+                    }catch let timeout as KeychainOperationTimeout{
+                        throw HostError.unavailable("系统钥匙串\(timeout.activity)响应超时；本次任务未发送到本地任务进程，请稍后重试。")
+                    }
+                    guard let secret=stored as? String else{throw HostError.unavailable("请先在原生安全窗口中设置此模型的密钥")}
                     return (id,config,secret)
                 }
                 input["connectionId"]=selection.0;arguments["connection"]=selection.1;arguments["credential"]=selection.2

@@ -42,18 +42,26 @@ private final class InMemoryKeychainItemBackend:KeychainItemBackend,@unchecked S
 
 private final class BlockingKeychainItemBackend:KeychainItemBackend,@unchecked Sendable {
     private let lock=NSLock(),released=DispatchSemaphore(value:0)
-    private var values:[String:Data]=[:],operations=0,active=0,maximumActive=0,blocked=false,blockedOnMain=false,blockNext:String?,failNextUpdate=false,failNextAdd=false
+    private var values:[String:Data]=[:],operations=0,active=0,maximumActive=0,blocked=false,blockedOnMain=false,blockNext:String?,blockEvery:String?,failNextUpdate=false,failNextAdd=false
     private func synchronized<T>(_ body:()->T)->T{lock.lock();defer{lock.unlock()};return body()}
     private func itemKey(_ query:[String:Any])->String?{
         guard let service=query[kSecAttrService as String] as? String,let account=query[kSecAttrAccount as String] as? String else{return nil}
         return service+"\u{0}"+account
     }
     private func begin(_ operation:String){
-        let shouldBlock=synchronized{operations+=1;active+=1;maximumActive=max(maximumActive,active);if blockNext==operation{blockNext=nil;blocked=true;blockedOnMain=Thread.isMainThread;return true};return false}
+        let shouldBlock=synchronized{()->Bool in
+            operations+=1;active+=1;maximumActive=max(maximumActive,active)
+            if blockNext==operation{blockNext=nil;blocked=true;blockedOnMain=Thread.isMainThread;return true}
+            if blockEvery==operation{blocked=true;blockedOnMain=Thread.isMainThread;return true}
+            return false
+        }
         if shouldBlock{released.wait();synchronized{blocked=false}}
     }
     private func end(){synchronized{active-=1}}
     func armBlock(_ operation:String){synchronized{blockNext=operation}}
+    func armBlockEvery(_ operation:String){synchronized{blockEvery=operation}}
+    func disarmBlockEvery(){synchronized{blockEvery=nil}}
+    func releaseAll(_ count:Int){for _ in 0..<count{released.signal()}}
     func failNextUpdateForTest(){synchronized{failNextUpdate=true}}
     func failNextAddForTest(){synchronized{failNextAdd=true}}
     func unblock(){released.signal()}
@@ -139,6 +147,183 @@ final class ServiceSecurityTests:XCTestCase {
         }
         backend.unblock()
         try? await Task.sleep(nanoseconds:100_000_000)
+    }
+
+    func testTimeoutAbandonsTheBlockedCallAndTheNextOperationStillRuns()async throws{
+        let backend=BlockingKeychainItemBackend(),executor=KeychainOperationQueue(maximumAbandonedGenerations:2)
+        let vault=KeychainVault(service:"app.maviso.tests",backend:backend,executor:executor,timeout:0.2)
+        let id="test-"+UUID().uuidString,origin="https://example.invalid"
+        try await vault.set("synthetic-recovery-value",connectionID:id,origin:origin)
+        backend.armBlock("copy")
+        let started=ContinuousClock.now
+        do{
+            _=try await vault.read(connectionID:id,origin:origin)
+            return XCTFail("The blocked read must time out")
+        }catch{
+            XCTAssertTrue(started.duration(to:.now) < .seconds(1))
+            XCTAssertTrue(error.localizedDescription.contains("响应超时"))
+            XCTAssertFalse(error.localizedDescription.contains("解锁"),"A timeout is not proof the Mac is locked")
+        }
+        // The abandoned SecItemCopyMatching call is still inside Security. The next
+        // operation must not queue behind it.
+        let secondStarted=ContinuousClock.now
+        let recovered=try await vault.read(connectionID:id,origin:origin)
+        XCTAssertEqual(recovered,"synthetic-recovery-value")
+        XCTAssertTrue(secondStarted.duration(to:.now) < .seconds(1),"the next operation must not wait for the abandoned call")
+        XCTAssertEqual(executor.diagnostics().abandoned,1)
+        XCTAssertEqual(executor.diagnostics().queuedTimeouts,0)
+        backend.unblock()
+        for _ in 0..<100 where executor.diagnostics().liveAbandoned > 0 {try? await Task.sleep(nanoseconds:20_000_000)}
+        XCTAssertEqual(executor.diagnostics().liveAbandoned,0,"the late return of the abandoned call is accounted for")
+        XCTAssertFalse(vault.operationDiagnostics.liveAbandoned > 0)
+    }
+
+    func testLateResultFromAnAbandonedCallCannotResolveOrOverwriteTheNewValue()async throws{
+        let backend=BlockingKeychainItemBackend(),executor=KeychainOperationQueue(maximumAbandonedGenerations:2)
+        let vault=KeychainVault(service:"app.maviso.tests",backend:backend,executor:executor,timeout:0.2)
+        let id="test-"+UUID().uuidString,origin="https://example.invalid"
+        try await vault.set("synthetic-old-value",connectionID:id,origin:origin)
+        backend.armBlock("copy")
+        do{_=try await vault.read(connectionID:id,origin:origin);return XCTFail("The stale read must time out")}catch{}
+        // A newer write must land, and the abandoned read's stale payload must never
+        // be observed afterwards.
+        try await vault.set("synthetic-new-value",connectionID:id,origin:origin)
+        let currentValue=try await vault.read(connectionID:id,origin:origin)
+        XCTAssertEqual(currentValue,"synthetic-new-value")
+        backend.unblock()
+        for _ in 0..<100 where executor.diagnostics().lateDropped < 1 {try? await Task.sleep(nanoseconds:20_000_000)}
+        XCTAssertEqual(executor.diagnostics().lateDropped,1,"the late Security result is dropped, not resumed")
+        let afterLateReturn=try await vault.read(connectionID:id,origin:origin)
+        XCTAssertEqual(afterLateReturn,"synthetic-new-value","a late result must not overwrite the newer value")
+        XCTAssertEqual(executor.diagnostics().abandoned,1)
+    }
+
+    func testAbandonedOperationBudgetIsBoundedAndRefusesRatherThanAccumulatingThreads()async throws{
+        let backend=BlockingKeychainItemBackend(),executor=KeychainOperationQueue(maximumAbandonedGenerations:1)
+        let vault=KeychainVault(service:"app.maviso.tests",backend:backend,executor:executor,timeout:0.1)
+        let id="test-"+UUID().uuidString,origin="https://example.invalid"
+        try await vault.set("synthetic-budget-value",connectionID:id,origin:origin)
+        backend.armBlockEvery("copy")
+        do{_=try await vault.read(connectionID:id,origin:origin);return XCTFail("The blocked read must time out")}catch{}
+        let started=ContinuousClock.now
+        do{
+            _=try await vault.read(connectionID:id,origin:origin)
+            return XCTFail("A second concurrent abandoned call must be refused")
+        }catch{
+            XCTAssertTrue(started.duration(to:.now) < .seconds(1),"the refusal is immediate")
+            XCTAssertTrue(error.localizedDescription.contains("本次请求未开始"))
+        }
+        XCTAssertEqual(executor.diagnostics().rejected,1)
+        XCTAssertEqual(executor.diagnostics().abandoned,1,"no second blocked Security call was started")
+        XCTAssertEqual(backend.maximumConcurrentOperations,1,"blocked Security calls stay serial and bounded")
+        backend.releaseAll(2)
+        for _ in 0..<100 where executor.diagnostics().liveAbandoned > 0 {try? await Task.sleep(nanoseconds:20_000_000)}
+        XCTAssertEqual(executor.diagnostics().liveAbandoned,0)
+    }
+
+    func testAnUnreturnedWriteBlocksNewWritesButNotReads()async throws{
+        let backend=BlockingKeychainItemBackend(),executor=KeychainOperationQueue(maximumAbandonedGenerations:2)
+        let vault=KeychainVault(service:"app.maviso.tests",backend:backend,executor:executor,timeout:0.2)
+        let id="test-"+UUID().uuidString,origin="https://example.invalid"
+        try await vault.set("synthetic-first-value",connectionID:id,origin:origin)
+        backend.armBlock("update")
+        do{try await vault.set("synthetic-second-value",connectionID:id,origin:origin);return XCTFail("The blocked write must time out")}catch{}
+        XCTAssertEqual(executor.diagnostics().abandonedMutations,1)
+        // An abandoned SecItemUpdate may still land later, so a further write could
+        // silently publish an older value. Refuse it instead of racing Security.
+        do{
+            try await vault.set("synthetic-third-value",connectionID:id,origin:origin)
+            return XCTFail("A new write must be refused while an abandoned write is unresolved")
+        }catch{
+            XCTAssertTrue(error.localizedDescription.contains("本次写入未开始"))
+        }
+        // Reads stay available; only ordering-sensitive writes are gated.
+        let readable=try await vault.read(connectionID:id,origin:origin)
+        XCTAssertEqual(readable,"synthetic-first-value")
+        backend.releaseAll(2)
+        for _ in 0..<100 where executor.diagnostics().abandonedMutations > 0 {try? await Task.sleep(nanoseconds:20_000_000)}
+        XCTAssertEqual(executor.diagnostics().abandonedMutations,0)
+        try await vault.set("synthetic-third-value",connectionID:id,origin:origin)
+        let final=try await vault.read(connectionID:id,origin:origin)
+        XCTAssertEqual(final,"synthetic-third-value","writes resume once the abandoned write has returned")
+    }
+
+    @MainActor func testModelListKeepsARecoveredCredentialStateAfterAKeychainTimeout()async throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-keychain-recovery-"+UUID().uuidString,isDirectory:true)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let store=try PublicModelStore(directory:root),origin="https://example.invalid"
+        try store.save(["id":"recover","name":"Recover","provider":"openai-compatible","protocol":"openai","baseURL":origin+"/v1","model":"fixture","credentialOrigin":origin,"timeoutMs":1000,"maxOutputTokens":32],setDefault:false)
+        let backend=BlockingKeychainItemBackend(),executor=KeychainOperationQueue(maximumAbandonedGenerations:2)
+        let vault=KeychainVault(service:"test.keychain-recovery",backend:backend,executor:executor,timeout:0.2)
+        try await vault.set("synthetic-present",connectionID:"recover",origin:origin)
+        let host=try NativeHostServices(applicationRoot:root,resourceRoot:root.appendingPathComponent("Resources"),credentialStore:vault,credentialStorageDescription:"test store",credentialSaveAction:"test")
+        defer{host.worker.stop()}
+        backend.armBlock("copy")
+        do{_=try await vault.read(connectionID:"recover",origin:origin);return XCTFail("The probe read must time out")}catch{}
+        let duringTimeout=try await host.handle("models.list",params:[:]) as? [String:Any]
+        XCTAssertEqual(duringTimeout?["credentialStates"] as? [String:String],["recover":"set"],"a recovered queue reports the real presence instead of a permanent unknown")
+        backend.unblock()
+        let afterLateReturn=try await host.handle("models.list",params:[:]) as? [String:Any]
+        XCTAssertEqual(afterLateReturn?["credentialStates"] as? [String:String],["recover":"set"])
+    }
+
+    @MainActor func testModelListReportsUnknownWithoutFailingWhenTheStatusCallTimesOut()async throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-keychain-unknown-"+UUID().uuidString,isDirectory:true)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let store=try PublicModelStore(directory:root),origin="https://example.invalid"
+        for id in ["first","second"]{
+            try store.save(["id":id,"name":id,"provider":"openai-compatible","protocol":"openai","baseURL":origin+"/v1","model":"fixture","credentialOrigin":origin,"timeoutMs":1000,"maxOutputTokens":32],setDefault:false)
+        }
+        let backend=BlockingKeychainItemBackend(),executor=KeychainOperationQueue(maximumAbandonedGenerations:3)
+        let vault=KeychainVault(service:"test.keychain-unknown",backend:backend,executor:executor,timeout:0.1)
+        let host=try NativeHostServices(applicationRoot:root,resourceRoot:root.appendingPathComponent("Resources"),credentialStore:vault,credentialStorageDescription:"test store",credentialSaveAction:"test")
+        defer{host.worker.stop()}
+        backend.armBlockEvery("copy")
+        let started=ContinuousClock.now
+        let state=try await host.handle("models.list",params:[:]) as? [String:Any]
+        XCTAssertEqual(state?["credentialStates"] as? [String:String],["first":"unknown","second":"unknown"],"a timeout degrades the state, it does not fail the whole listing")
+        XCTAssertEqual((state?["connections"] as? [[String:Any]])?.count,2)
+        XCTAssertTrue(started.duration(to:.now) < .seconds(5))
+        backend.releaseAll(4)
+    }
+
+    @MainActor func testTasksStartNeverReachesTheWorkerWithoutAVerifiedCredential()async throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent("maviso-keychain-tasks-"+UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let origin="https://example.invalid",id="recover"
+        try PublicModelStore(directory:root).save(["id":id,"name":"Recover","provider":"openai-compatible","protocol":"openai","baseURL":origin+"/v1","model":"fixture","credentialOrigin":origin,"timeoutMs":1000,"maxOutputTokens":32],setDefault:true)
+        let backend=BlockingKeychainItemBackend(),executor=KeychainOperationQueue(maximumAbandonedGenerations:2)
+        let vault=KeychainVault(service:"test.keychain-tasks",backend:backend,executor:executor,timeout:0.2)
+        try await vault.set("synthetic-task-value",connectionID:id,origin:origin)
+        let host=try NativeHostServices(applicationRoot:root,resourceRoot:root.appendingPathComponent("Resources"),credentialStore:vault,credentialStorageDescription:"test store",credentialSaveAction:"test")
+        defer{host.worker.stop()}
+        backend.armBlockEvery("copy")
+        var refusals:[String]=[]
+        for _ in 0..<2{
+            let started=ContinuousClock.now
+            do{
+                _=try await host.handle("tasks.start",params:["kind":"chat","input":["connectionId":id,"prompt":"synthetic"]])
+                return XCTFail("A task must not start while the credential cannot be verified")
+            }catch{
+                XCTAssertTrue(started.duration(to:.now) < .seconds(2),"the refusal stays short and bounded")
+                refusals.append(error.localizedDescription)
+            }
+        }
+        XCTAssertTrue(refusals.allSatisfy{$0.contains("未发送")},"a stalled Keychain read refuses the task before dispatch")
+        XCTAssertNil(host.worker.processGeneration,"no worker process was launched")
+        XCTAssertFalse(host.worker.isRunning)
+        // With Security answering again the same request must get past credential
+        // verification; it still fails here only because this fixture has no runtime.
+        backend.disarmBlockEvery();backend.releaseAll(4)
+        for _ in 0..<200 where vault.operationDiagnostics.liveAbandoned > 0 {try? await Task.sleep(nanoseconds:20_000_000)}
+        do{
+            _=try await host.handle("tasks.start",params:["kind":"chat","input":["connectionId":id,"prompt":"synthetic"]])
+            XCTFail("This fixture has no local task runtime")
+        }catch{
+            XCTAssertFalse(error.localizedDescription.contains("未发送"),"the credential check succeeded once Security answered again")
+        }
+        XCTAssertNil(host.worker.processGeneration)
     }
 
     @MainActor func testBlockingKeychainWorkRunsOffMainSeriallyAndLeavesMainActorResponsive()async throws{

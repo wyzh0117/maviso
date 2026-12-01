@@ -2,6 +2,7 @@ import Foundation
 import Dispatch
 import Security
 import Darwin
+import os
 
 public protocol ModelCredentialStore:AnyObject {
     func has(connectionID:String,origin:String)async throws->Bool
@@ -17,29 +18,184 @@ protocol KeychainItemBackend:Sendable {
     func delete(_ query:[String:Any])->OSStatus
 }
 
-private final class KeychainCompletion<Value:Sendable>:@unchecked Sendable {
-    private let lock=NSLock(),continuation:CheckedContinuation<Value,Error>
-    private var completed=false
-    init(_ continuation:CheckedContinuation<Value,Error>){self.continuation=continuation}
-    func finish(_ result:Result<Value,Error>){
-        lock.lock();let shouldResume = !completed;completed = true;lock.unlock()
-        if shouldResume{continuation.resume(with:result)}
+/// A watchdog expiry, not an asserted cause. The previous wording told the user
+/// to unlock the Mac, but a locked screen is only one way Security can stall.
+struct KeychainOperationTimeout:Error,LocalizedError,Equatable {
+    let activity:String
+    var errorDescription:String?{"系统钥匙串\(activity)响应超时；本次操作已安全放弃，不会写入任何迟到结果，请稍后重试。"}
+}
+
+struct KeychainQueueDiagnostics:Sendable,Equatable {
+    var submitted=0,started=0,completed=0,abandoned=0,lateDropped=0,rejected=0,retiredQueues=0,queuedTimeouts=0,liveAbandoned=0,abandonedMutations=0
+}
+
+/// Sanitized diagnostics only: activity names and counters, never a service,
+/// account, origin or secret.
+enum KeychainRecoveryLog {
+    private static let logger=Logger(subsystem:"app.maviso.Maviso",category:"keychain-recovery")
+    static func abandoned(_ activity:String,_ counters:KeychainQueueDiagnostics){
+        logger.error("keychain-abandoned activity=\(activity,privacy:.public) abandoned=\(counters.abandoned) live=\(counters.liveAbandoned) lateDropped=\(counters.lateDropped)")
+    }
+    static func refused(_ counters:KeychainQueueDiagnostics){
+        logger.error("keychain-refused live=\(counters.liveAbandoned) rejected=\(counters.rejected) retired=\(counters.retiredQueues)")
+    }
+    static func recovered(_ counters:KeychainQueueDiagnostics){
+        logger.notice("keychain-recovered abandoned=\(counters.abandoned) lateDropped=\(counters.lateDropped) completed=\(counters.completed)")
     }
 }
 
-enum KeychainOperationQueue {
-    private static let queue=DispatchQueue(label:"app.maviso.keychain")
-    static func run<T:Sendable>(_ operation:@escaping @Sendable ()throws->T,timeout:TimeInterval=8)async throws->T{
+/// Runs one blocking Security call at a time. `DispatchQueue.async` cannot cancel
+/// an already blocked `SecItem*` call, so a watchdog timeout abandons the running
+/// call and retires the queue generation it occupies: the next operation runs on a
+/// fresh serial queue instead of waiting behind a call Security may never return.
+/// Retired generations are bounded; past the cap new operations fail fast rather
+/// than starting more blocked threads. Everything else stays strictly serial, so
+/// update/add/delete ordering is unchanged.
+final class KeychainOperationQueue:@unchecked Sendable {
+    static let shared=KeychainOperationQueue()
+    static let defaultTimeout:TimeInterval=8
+    fileprivate static let timerQueue=DispatchQueue(label:"app.maviso.keychain.timer")
+    private let lock=NSLock()
+    private let maximumAbandoned:Int
+    private var serialQueue=DispatchQueue(label:"app.maviso.keychain")
+    private var generation=0,liveAbandoned=0,abandonedMutations=0
+    private var counters=KeychainQueueDiagnostics()
+    init(maximumAbandonedGenerations:Int=2){maximumAbandoned=max(1,maximumAbandonedGenerations)}
+    static func run<T:Sendable>(_ operation:@escaping @Sendable ()throws->T,timeout:TimeInterval=defaultTimeout)async throws->T{
+        try await shared.perform(operation,activity:"凭据操作",timeout:timeout)
+    }
+    /// `isMutation` keeps update/add/delete ordering honest. A blocked abandoned write
+    /// cannot be cancelled either, so a new write is refused while one is still in
+    /// flight instead of racing it and possibly landing an older value last.
+    func perform<T:Sendable>(_ operation:@escaping @Sendable ()throws->T,activity:String,isMutation:Bool=false,timeout:TimeInterval=defaultTimeout)async throws->T{
         try await withCheckedThrowingContinuation{continuation in
-            let completion=KeychainCompletion<T>(continuation)
-            queue.async{
-                do{completion.finish(.success(try operation()))}
-                catch{completion.finish(.failure(error))}
+            lock.lock()
+            counters.submitted+=1
+            guard liveAbandoned<maximumAbandoned else{
+                counters.rejected+=1
+                let snapshot=counters
+                lock.unlock()
+                KeychainRecoveryLog.refused(snapshot)
+                continuation.resume(throwing:HostError.unavailable("系统钥匙串仍有未返回的旧操作；本次请求未开始，请稍后重试。"))
+                return
             }
-            DispatchQueue.global().asyncAfter(deadline:.now()+timeout){
-                completion.finish(.failure(HostError.unavailable("系统钥匙串响应超时；请确认 Mac 已解锁后重试。")))
+            if isMutation,abandonedMutations>0{
+                counters.rejected+=1
+                let snapshot=counters
+                lock.unlock()
+                KeychainRecoveryLog.refused(snapshot)
+                continuation.resume(throwing:HostError.unavailable("系统钥匙串仍有未返回的写入操作；本次写入未开始，请稍后重试。"))
+                return
+            }
+            let submittedGeneration=generation,submittedQueue=serialQueue
+            let attempt=KeychainOperationAttempt(continuation,owner:self,generation:submittedGeneration,activity:activity,isMutation:isMutation)
+            lock.unlock()
+            attempt.armTimer(timeout:timeout)
+            submittedQueue.async{[self] in
+                // A retired generation still drains its already-queued work. An
+                // attempt that timed out while queued must not call Security at all.
+                guard attempt.beginExecution() else{return}
+                do{attempt.complete(.success(try operation()))}catch{attempt.complete(.failure(error))}
             }
         }
+    }
+    func diagnostics()->KeychainQueueDiagnostics{lock.lock();let value=counters;lock.unlock();return value}
+    fileprivate func startedRunning(){lock.lock();counters.started+=1;lock.unlock()}
+    fileprivate func completedRunning(){lock.lock();counters.completed+=1;lock.unlock()}
+    fileprivate func queuedTimeout(){lock.lock();counters.queuedTimeouts+=1;lock.unlock()}
+    /// Called only when a watchdog already abandoned the call that just returned.
+    /// The stale `Value` is dropped here and never resumed into the caller, so a
+    /// late Security result cannot resolve or overwrite a newer operation.
+    fileprivate func droppedLateResult(wasRunning:Bool,wasMutation:Bool){
+        lock.lock()
+        counters.lateDropped+=1
+        if wasRunning{
+            liveAbandoned=max(0,liveAbandoned-1);counters.liveAbandoned=liveAbandoned
+            if wasMutation{abandonedMutations=max(0,abandonedMutations-1);counters.abandonedMutations=abandonedMutations}
+        }
+        let snapshot=counters
+        lock.unlock()
+        KeychainRecoveryLog.recovered(snapshot)
+    }
+    /// Every started call that expires is one blocked Security thread, so the live
+    /// budget is charged even if its generation was already retired. The queue is
+    /// rotated only for the generation that actually owned it.
+    fileprivate func abandon(_ activity:String,generation used:Int,isMutation:Bool){
+        lock.lock()
+        counters.abandoned+=1
+        liveAbandoned+=1;counters.liveAbandoned=liveAbandoned
+        if isMutation{abandonedMutations+=1;counters.abandonedMutations=abandonedMutations}
+        if used==generation{
+            generation+=1
+            serialQueue=DispatchQueue(label:"app.maviso.keychain."+String(generation))
+            counters.retiredQueues+=1
+        }
+        let snapshot=counters
+        lock.unlock()
+        KeychainRecoveryLog.abandoned(activity,snapshot)
+    }
+}
+
+private final class KeychainOperationAttempt<Value:Sendable>:@unchecked Sendable {
+    private let lock=NSLock()
+    private let owner:KeychainOperationQueue,generation:Int,activity:String,isMutation:Bool
+    private var continuation:CheckedContinuation<Value,Error>?
+    private var timer:DispatchSourceTimer?
+    private var started=false,settled=false
+    init(_ continuation:CheckedContinuation<Value,Error>,owner:KeychainOperationQueue,generation:Int,activity:String,isMutation:Bool){
+        self.continuation=continuation;self.owner=owner;self.generation=generation;self.activity=activity;self.isMutation=isMutation
+    }
+    /// The watchdog is armed once per call and cancelled on completion, so a fast
+    /// operation leaves no pending timer behind.
+    func armTimer(timeout:TimeInterval){
+        let source=DispatchSource.makeTimerSource(queue:KeychainOperationQueue.timerQueue)
+        source.schedule(deadline:.now()+max(0.001,timeout),leeway:.milliseconds(10))
+        source.setEventHandler{[weak self] in self?.expire()}
+        lock.lock()
+        if settled{lock.unlock();source.cancel();return}
+        timer=source
+        lock.unlock()
+        source.resume()
+    }
+    /// A queued operation that already timed out must not touch Security at all
+    /// when the retired generation eventually drains.
+    func beginExecution()->Bool{
+        lock.lock()
+        if settled{lock.unlock();return false}
+        started=true;owner.startedRunning()
+        lock.unlock()
+        return true
+    }
+    /// A settled attempt is never resumed again, so `CheckedContinuation` is used at
+    /// most once per call and a late or duplicate result simply disappears here.
+    func complete(_ result:Result<Value,Error>){
+        lock.lock()
+        if settled{
+            let late=started,mutation=isMutation
+            lock.unlock()
+            if late{owner.droppedLateResult(wasRunning:late,wasMutation:mutation)}
+            return
+        }
+        settled=true
+        let source=timer,finished=continuation
+        timer=nil;continuation=nil
+        lock.unlock()
+        owner.completedRunning()
+        source?.cancel()
+        finished?.resume(with:result)
+    }
+    func expire(){
+        lock.lock()
+        guard !settled else{lock.unlock();return}
+        settled=true
+        let source=timer,expired=continuation,running=started
+        timer=nil;continuation=nil
+        lock.unlock()
+        // A queued timeout never touched Security; only a started call leaves a
+        // blocked thread behind and charges the abandoned budget.
+        if running{owner.abandon(activity,generation:generation,isMutation:isMutation)}else{owner.queuedTimeout()}
+        source?.cancel()
+        expired?.resume(throwing:KeychainOperationTimeout(activity:activity))
     }
 }
 
@@ -53,44 +209,49 @@ private struct SystemKeychainItemBackend:KeychainItemBackend {
 public final class KeychainVault:ModelCredentialStore {
     private let service:String
     private let backend:any KeychainItemBackend
+    private let executor:KeychainOperationQueue
+    private let timeout:TimeInterval
     public convenience init(service:String="app.maviso.model-credentials"){self.init(service:service,backend:SystemKeychainItemBackend())}
-    init(service:String,backend:any KeychainItemBackend){self.service=service;self.backend=backend}
+    init(service:String,backend:any KeychainItemBackend,executor:KeychainOperationQueue = .shared,timeout:TimeInterval = KeychainOperationQueue.defaultTimeout){
+        self.service=service;self.backend=backend;self.executor=executor;self.timeout=timeout
+    }
     private static func query(_ service:String,_ id:String,_ origin:String)->[String:Any]{[kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:service,kSecAttrAccount as String:id+"|"+origin]}
+    var operationDiagnostics:KeychainQueueDiagnostics{executor.diagnostics()}
     public func has(connectionID:String,origin:String)async throws->Bool{
         let service=self.service,backend=self.backend
-        return try await KeychainOperationQueue.run{
+        return try await executor.perform({
             let status=backend.copyMatching(Self.query(service,connectionID,origin),result:nil)
             if status==errSecItemNotFound{return false}
             guard status==errSecSuccess else{throw HostError.unavailable("系统钥匙串当前无法检查凭据状态（\(status)）")}
             return true
-        }
+        },activity:"凭据状态检查",timeout:timeout)
     }
     public func read(connectionID:String,origin:String)async throws->String?{
         let service=self.service,backend=self.backend
-        return try await KeychainOperationQueue.run{
+        return try await executor.perform({
             var q=Self.query(service,connectionID,origin);q[kSecReturnData as String]=true;q[kSecMatchLimit as String]=kSecMatchLimitOne
             var item:CFTypeRef?;let status=backend.copyMatching(q,result:&item)
             if status==errSecItemNotFound{return nil}
             guard status==errSecSuccess,let data=item as? Data,let value=String(data:data,encoding:.utf8) else{throw HostError.unavailable("系统钥匙串当前无法读取凭据（\(status)）")}
             return value
-        }
+        },activity:"凭据读取",timeout:timeout)
     }
     public func set(_ secret:String,connectionID:String,origin:String)async throws{
         guard !secret.isEmpty,secret.utf8.count<=16_384,!secret.contains("\n"),!secret.contains("\r") else{throw HostError.invalid("密钥不能为空，且不能包含换行")}
         let service=self.service,backend=self.backend,data=Data(secret.utf8)
-        try await KeychainOperationQueue.run{
+        try await executor.perform({
             let q=Self.query(service,connectionID,origin)
             var status=backend.update(q,attributes:[kSecValueData as String:data])
             if status==errSecItemNotFound{var insert=q;insert[kSecValueData as String]=data;insert[kSecAttrAccessible as String]=kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;status=backend.add(insert)}
             guard status==errSecSuccess else{throw HostError.unavailable("系统钥匙串未能保存凭据（\(status)）")}
-        }
+        },activity:"凭据保存",isMutation:true,timeout:timeout)
     }
     public func delete(connectionID:String,origin:String)async throws{
         let service=self.service,backend=self.backend
-        try await KeychainOperationQueue.run{
+        try await executor.perform({
             let status=backend.delete(Self.query(service,connectionID,origin))
             guard status==errSecSuccess || status==errSecItemNotFound else{throw HostError.unavailable("系统钥匙串未能删除凭据（\(status)）")}
-        }
+        },activity:"凭据删除",isMutation:true,timeout:timeout)
     }
 }
 
