@@ -1,4 +1,4 @@
-# Maviso 0.1.5 · Build 39
+# Maviso 0.1.5 · Build 40
 
 Maviso 0.1.5 is a private macOS 26+ / arm64 release for document organization, source research, media handling and four-format document generation. The repository remains private. The application is ad-hoc signed and is not notarized.
 
@@ -11,6 +11,17 @@ Maviso 0.1.5 is a private macOS 26+ / arm64 release for document organization, s
 - Trusted native media clicks, complete-decode verification, trim persistence and honest fallback for unverified online media.
 - Generation cancellation and late-result isolation, stale-write protection, checkpoint recovery, shipped-process lifecycle checks and scoped temporary Keychain recovery.
 
+## What changed in Build 40
+
+Build 40 keeps version `0.1.5` and changes only how the native app survives a Keychain call that never returns. It is a candidate, not a released build.
+
+- A watchdog timeout is now described as a timeout. The previous message told the user to unlock the Mac, but a locked screen is only one way Security can stall. A read reports that it was abandoned without a result; a write reports that its result is **unconfirmed**, because an abandoned `SecItemUpdate` cannot be cancelled and may still land.
+- An abandoned operation retires the queue generation it occupied, so the next operation runs on a fresh serial queue instead of waiting behind a call that may never return.
+- **Work still queued on an abandoned generation never starts.** Draining it would put the retired queue back inside Security after newer operations already ran, where an older queued `SecItemUpdate` could land last and silently republish an older secret.
+- Concurrency is bounded rather than unbounded: past the abandoned-call budget a new request fails immediately instead of opening another thread that can block. A write is additionally refused while an abandoned write is unresolved, since only writes overwrite a value; reads stay available.
+- A late result from an abandoned call is dropped, never resumed into the caller, so it cannot resolve or overwrite a newer value.
+- `tasks.start` checks credential presence first, so a stalled Security call becomes a fast, credential-free refusal and the task is never dispatched to the local task process. `models.list` degrades a timed-out status to `unknown` instead of failing the whole listing, and returns to the real state once Security answers again.
+
 ## What changed in Build 39
 
 Build 39 keeps version `0.1.5` and changes only the readiness rule of the generation entry points. It is a candidate, not a released build.
@@ -22,7 +33,7 @@ Build 39 keeps version `0.1.5` and changes only the readiness rule of the genera
 
 ## What changed in Build 38
 
-Build 38 keeps version `0.1.5` and changed only the document-import fidelity of PDFs. It remains a candidate, not a released build; its verification state did not carry over to Build 39.
+Build 38 keeps version `0.1.5` and changed only the document-import fidelity of PDFs. It remains a candidate, not a released build; its verification state did not carry over to Build 39 or Build 40.
 
 - PDF imports now report **each** embedded attachment (`pdf_embedded_attachment`) and visible annotation (`pdf_unsupported_annotation`) as its own `kind:'object'` review placeholder with the same `待核对 … <a>查看原文件</a>（PDF:page:N/obj:M）` grammar the DOCX path already used, plus a matching `ImportIssue` carrying `severity:'review'`, `originalPath`, `sourceLocator` and `blockId`. Previously these objects disappeared behind a single document-level `pdf_text_layer_only` notice.
 - Payload isolation: an embedded file whose own bytes contain `endobj`/`N 0 obj` text is no longer parsed as part of the document object graph, so it can neither inject a phantom `/Widget` notice nor shadow a real object of the same number.

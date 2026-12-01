@@ -3,16 +3,16 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
 /**
- * Guards the Build39 identity tooling itself.
+ * Guards the Build40 identity tooling itself.
  *
  * These are static checks on purpose: the checker is an operator tool that needs real App/ZIP
  * bytes, so it cannot run inside the unit suite. What must never regress is the shape of the
  * guarantees it offers - the drift that once let a build note record the previous build's ZIP
- * hash, plus the Build38/Build39 laundering rule this build depends on.
+ * hash, plus the earlier-build laundering rule this build depends on.
  */
-const checker = () => readFileSync('scripts/build39-identity-check.mjs', 'utf8');
+const checker = () => readFileSync('scripts/build40-identity-check.mjs', 'utf8');
 
-test('Build39 identity checker verifies bytes rather than trusting prose', () => {
+test('Build40 identity checker verifies bytes rather than trusting prose', () => {
   const text = checker();
   // It must hash the real artifacts and compare against the manifest.
   assert.match(text, /createHash\('sha256'\)/);
@@ -32,36 +32,50 @@ test('Build39 identity checker verifies bytes rather than trusting prose', () =>
   assert.match(text, /process\.exitCode = failures\.length === 0 \? 0 : 1/);
 });
 
-test('Build39 identity is Build39, not a relabelled Build38', () => {
+test('Build40 identity is Build40, not a relabelled Build39', () => {
   const text = checker();
   // The candidate directory and the expected product identity both move with the build number.
-  assert.match(text, /artifacts\/candidate-build39-/);
-  assert.match(text, /build: '39'/);
-  assert.doesNotMatch(text, /artifacts\/candidate-build38-/,
-    'the Build39 checker must not read the Build38 candidate directory');
-  assert.doesNotMatch(text, /build: '38'/,
-    'the Build39 checker must not accept a Build38 product');
+  assert.match(text, /artifacts\/candidate-build40-/);
+  assert.match(text, /build: '40'/);
+  assert.doesNotMatch(text, /artifacts\/candidate-build39-/,
+    'the Build40 checker must not read the Build39 candidate directory');
+  assert.doesNotMatch(text, /build: '39'/,
+    'the Build40 checker must not accept a Build39 product');
 });
 
-test('Build39 checker refuses to launder Build38 evidence into Build39 acceptance', () => {
+test('Build40 checker refuses to launder earlier-build evidence into Build40 acceptance', () => {
   const text = checker();
-  // A sentence that names both builds must not claim Build39 passed, unless it explicitly denies it.
-  assert.match(text, /never presents Build38 evidence as Build39 acceptance/);
+  // A line that names Build38/Build39 must not claim Build40 passed, unless it explicitly denies it.
+  assert.match(text, /never presents earlier-build evidence as Build40 acceptance/);
+  assert.match(text, /Build\\s\*3\[89\]/,
+    'the laundering rule must cover both earlier builds, not only Build38');
   assert.match(text, /readback-only|不物理点击/,
     'the checker must require the readback-only statement for the guard evidence');
 });
 
-test('Build39 docs must not restate App or ZIP hashes', () => {
+test('Build40 checker refuses a note that overstates the controlled Keychain recovery', () => {
+  const text = checker();
+  // The recovery evidence comes from a controlled in-process backend: the real native queue and
+  // the real timeout policy run, but no actual SecItem call ever stalls. A note that presents it
+  // as proof of surviving a real Keychain stall would be an overclaim.
+  assert.match(text, /controlled != physical/,
+    'the checker must distinguish the controlled backend from an actual SecItem stall');
+  // Physical screen lock cannot be automated here, so the limitation must be stated.
+  assert.match(text, /physical lock not tested/,
+    'the checker must require the physical-lock limitation statement');
+});
+
+test('Build40 docs must not restate App or ZIP hashes', () => {
   // The checker enforces this at runtime; this keeps the rule visible if the docs are edited
   // without running the tool.
-  for (const file of ['docs/BUILD-Build39.md', 'docs/release-notes.md', 'docs/c01-pdf-unsupported-objects.md']) {
+  for (const file of ['docs/BUILD-Build40.md', 'docs/release-notes.md', 'docs/c01-pdf-unsupported-objects.md']) {
     const text = readFileSync(file, 'utf8');
     const hashes = text.match(/\b[0-9a-f]{64}\b/g) ?? [];
     assert.deepEqual(hashes, [], file + ' must reference CANDIDATE.json instead of copying hashes');
   }
 });
 
-test('Build39 identity checker is read-only and never launches the App', () => {
+test('Build40 identity checker is read-only and never launches the App', () => {
   const text = checker();
   assert.doesNotMatch(text, /writeFile|appendFile|rmSync|unlink|mkdir/,
     'the checker must not modify the candidate it verifies');
@@ -70,11 +84,11 @@ test('Build39 identity checker is read-only and never launches the App', () => {
   assert.doesNotMatch(text, /fetch\(|https?:\/\//, 'the checker must stay offline');
 });
 
-test('the build number is bumped at every real definition, not just the App plist', () => {
+test('the build number is bumped at every real definition (Build40), not just the App plist', () => {
   // A build number that only moves in native-build.sh silently produces a ZIP whose identity
   // disagrees with the producer and the shipped-lifecycle gate.
-  assert.match(readFileSync('scripts/native-build.sh', 'utf8'), /^APP_BUILD=39$/m);
-  assert.match(readFileSync('scripts/local-frozen-candidate.py', 'utf8'), /^BUILD = '39'$/m);
+  assert.match(readFileSync('scripts/native-build.sh', 'utf8'), /^APP_BUILD=40$/m);
+  assert.match(readFileSync('scripts/local-frozen-candidate.py', 'utf8'), /^BUILD = '40'$/m);
   const gate = readFileSync('apps/macos/Tests/MavisoIntegrationTest/ShippedLifecycleGate.swift', 'utf8');
-  assert.match(gate, /CFBundleVersion"\)\s+as\?\s+String == "39"/);
+  assert.match(gate, /CFBundleVersion"\)\s+as\?\s+String == "40"/);
 });
