@@ -49,8 +49,10 @@ test('Build40 checker refuses to launder earlier-build evidence into Build40 acc
   assert.match(text, /never presents earlier-build evidence as Build40 acceptance/);
   assert.match(text, /Build\\s\*3\[89\]/,
     'the laundering rule must cover both earlier builds, not only Build38');
-  assert.match(text, /readback-only|不物理点击/,
-    'the checker must require the readback-only statement for the guard evidence');
+  assert.match(text, /no generation button was physically clicked/,
+    'the checker must require the statement that no generation button was clicked');
+  assert.match(text, /zero-call claim backed/,
+    'the zero-model-call claim depends on that statement being enforced');
 });
 
 test('Build40 checker refuses a note that overstates the controlled Keychain recovery', () => {
