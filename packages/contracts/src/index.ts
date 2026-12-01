@@ -72,14 +72,26 @@ export function freezeSnapshot(doc:DocumentSnapshot):DocumentSnapshot {
   const freeze=(o:unknown):void=>{if(o&&typeof o==='object'){Object.freeze(o);for(const v of Object.values(o))freeze(v);}};
   freeze(result);return result;
 }
+/**
+ * The single readiness rule for a generation request: the brief facts that must
+ * hold before either entry point may offer generation. It stays document
+ * independent on purpose — the document-bound checks (must-keep blocks, visual
+ * references) live on in validateBrief — and callers hand it an effectiveBrief,
+ * so format, tone and duration already follow the chosen output.
+ */
+export function briefProblem(brief:GenerationBrief):string|undefined {
+  if(!brief.takeaway?.trim())return 'Takeaway is required';
+  if(!Number.isInteger(brief.targetPages)||brief.targetPages<1||brief.targetPages>40)return 'Target pages must be between 1 and 40';
+  if(brief.tone!==undefined&&!['professional','conversational','academic','inspirational'].includes(brief.tone))return 'Unsupported generation tone';
+  if(brief.accentColor&&!/^#[0-9a-f]{6}$/i.test(brief.accentColor))return 'Accent color must be a six-digit hex value';
+  if(brief.durationMinutes!==undefined&&(!Number.isFinite(brief.durationMinutes)||brief.durationMinutes<=0||brief.durationMinutes>240))return 'Duration must be 1–240 minutes';
+  if(!['pptx','docx','pdf','html','md'].includes(brief.format))return 'Unsupported output format';
+  return;
+}
 export function validateBrief(brief:GenerationBrief,doc:DocumentSnapshot):void {
   assertDocument(doc);
-  if(!brief.takeaway?.trim())throw new Error('Takeaway is required');
-  if(!Number.isInteger(brief.targetPages)||brief.targetPages<1||brief.targetPages>40)throw new Error('Target pages must be between 1 and 40');
-  if(brief.tone!==undefined&&!['professional','conversational','academic','inspirational'].includes(brief.tone))throw new Error('Unsupported generation tone');
-  if(brief.accentColor&&!/^#[0-9a-f]{6}$/i.test(brief.accentColor))throw new Error('Accent color must be a six-digit hex value');
-  if(brief.durationMinutes!==undefined&&(!Number.isFinite(brief.durationMinutes)||brief.durationMinutes<=0||brief.durationMinutes>240))throw new Error('Duration must be 1–240 minutes');
-  if(!['pptx','docx','pdf','html','md'].includes(brief.format))throw new Error('Unsupported output format');
+  const problem=briefProblem(brief);
+  if(problem)throw new Error(problem);
   const blocks=new Set(doc.sections.flatMap(s=>s.blocks.map(b=>b.id)));
   if(!Array.isArray(brief.requiredBlockIds)||brief.requiredBlockIds.some(id=>!blocks.has(id)))throw new Error('Required block is not in this document');
   const images=new Set(doc.media.filter(m=>m.kind==='image'&&m.relativePath&&m.state==='verified').map(m=>m.id));

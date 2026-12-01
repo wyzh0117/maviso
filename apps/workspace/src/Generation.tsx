@@ -1,5 +1,5 @@
 import { useRef,useState } from 'react';
-import type { DocumentSnapshot,GenerationBrief,GenerationPlan,GenerationResult,OutputFormat } from '../../../packages/contracts/src/index.ts';
+import { briefProblem,type DocumentSnapshot,type GenerationBrief,type GenerationPlan,type GenerationResult,type OutputFormat } from '../../../packages/contracts/src/index.ts';
 import { assetURL,selectedGenerationSnapshot } from './state.ts';
 import { Field,Icon,IconButton,Empty } from './ui.tsx';
 export const defaultBrief:GenerationBrief={format:'pptx',audience:'',takeaway:'',targetPages:8,tone:'professional',requiredBlockIds:[],mustKeep:'',exclude:'',visualDescription:'',contentBalance:'balanced',referenceImageIds:[],aspectRatio:'16:9',pageSize:'A4'};
@@ -21,6 +21,15 @@ export function effectiveBrief(brief:GenerationBrief,doc?:DocumentSnapshot):Gene
   requiredBlockIds:brief.requiredBlockIds.filter(id=>ids.has(id)),
   referenceImageIds:brief.referenceImageIds.filter(id=>images.has(id)).slice(0,1),
  };
+}
+export const briefRequirementText='核心结论必填；目标页数须为 1–40，PPTX 讲述时长须为 1–240 分钟，强调色须为六位十六进制。';
+/**
+ * One readiness rule for both generation entry points: the native title bar
+ * button and this pane's own button consult the same contract check on the
+ * effective brief, so the header can never offer a run this pane refuses.
+ */
+export function briefReady(brief:GenerationBrief,doc?:DocumentSnapshot):boolean {
+ return briefProblem(effectiveBrief(brief,doc))===undefined;
 }
 export function generationRequirements(doc:DocumentSnapshot|undefined,brief:GenerationBrief,modelName?:string):string{
  const adopted=doc&&selectedGenerationSnapshot(doc,[]);
@@ -48,9 +57,7 @@ export function BriefPane({doc,documentRef,brief,setBrief,importReference,genera
  const requestText=useRef<HTMLTextAreaElement>(null);
  const [copyStatus,setCopyStatus]=useState('');
  const pptx=selected.format==='pptx',paper=selected.format==='docx'||selected.format==='pdf';
- const briefValid=!!brief.takeaway.trim()&&Number.isInteger(brief.targetPages)&&brief.targetPages>=1&&brief.targetPages<=40
-  &&(!pptx||brief.durationMinutes===undefined||(Number.isFinite(brief.durationMinutes)&&brief.durationMinutes>=1&&brief.durationMinutes<=240))
-  &&(!brief.accentColor||/^#[0-9a-f]{6}$/i.test(brief.accentColor));
+ const briefValid=briefReady(brief,doc);
  async function copy(){
   const input=requestText.current;
   if(!input)return;
@@ -114,7 +121,7 @@ export function BriefPane({doc,documentRef,brief,setBrief,importReference,genera
     <button className="button" onClick={()=>void copy()}>复制生成要求</button>
     <small role="status">{copyStatus}</small>
    </details>
-   {!briefValid&&<div className="inline-warning" role="alert">核心结论必填；目标页数须为 1–40，PPTX 讲述时长须为 1–240 分钟，强调色须为六位十六进制。</div>}
+   {!briefValid&&<div className="inline-warning" role="alert">{briefRequirementText}</div>}
   </div>
   <div className="brief-footer">
    <small>提交整理稿 V{doc?.version??'—'}、已采用素材及选定参考图。</small>
