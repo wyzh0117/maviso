@@ -123,12 +123,15 @@ node scripts/build40-record-candidate.mjs
 
 | 项目 | 结果 |
 | --- | --- |
-| `tsc --noEmit` | 0 错误 |
-| 完整 Node 套件（项目打包 runtime 的 node v24.22.1） | 见 `artifacts/build40/node-suite.log` |
-| Swift 套件 `swift test --package-path apps/macos` | 158 测试，0 失败 |
-| `ServiceSecurityTests` 聚焦 | 21 测试，0 失败 |
-| `codesign --verify --deep --strict` | 通过（ad-hoc） |
-| 身份一致性检查 | 见第 8 节，全部通过 |
+| `tsc --noEmit` | 0 错误（`artifacts/build40/tsc.log` 为 0 字节） |
+| 完整 Node 套件（项目打包 runtime 的 node v24.22.1） | **676 测试 / 667 通过 / 0 失败 / 9 跳过**（`artifacts/build40/node-suite.log`） |
+| Swift 套件 `swift test --package-path apps/macos` | **158 测试，0 失败**（`artifacts/build40/swift-tests.log`） |
+| `ServiceSecurityTests` 聚焦 | **21 测试，0 失败**（`artifacts/build40/native-recovery/service-security-controlled.log`） |
+| `codesign --verify --deep --strict` 对解压后的 ZIP App | 通过（ad-hoc） |
+| 从 ZIP 解压的 App 可执行哈希 vs `candidate.appSHA256` | 逐字节一致 |
+| 身份一致性检查 | **25 项全部通过**（`artifacts/build40/identity-check.log`） |
+
+9 条跳过是套件里本来就 `skip` 的用例，不是本轮被过滤掉的；它们不计入通过数。
 
 环境说明：新 worktree 默认没有 `dist/runtime` 在 `PATH`、也没有 `MAVISO_FFMPEG_PATH` 等变量。
 未设置时会出现 `spawn soffice ENOENT` 与 `Required packaged media tool is unavailable` 一类
@@ -165,35 +168,66 @@ controlled test 入口驱动，**不依赖真实 API Key，也不依赖真实锁
 
 ### 7.2 覆盖的断言
 
-| 断言 | 期望 | 实测 |
+| 断言 | 期望 | 实测（`ServiceSecurityTests`，本机 21/0） |
 | --- | --- | --- |
-| 缓慢/阻塞 backend 超时后，新的读取仍能完成 | 新读取不被放弃的调用拖住 | 见 `artifacts/build40/native-recovery/` |
-| 迟到的旧写不覆盖新值 | 迟到结果被丢弃，值保持最新 | 同上 |
-| 凭据不可确认时 worker 不启动 | `processGeneration == nil` | 同上 |
-| 超时后 `credentialStates` 恢复 | 由 `unknown` 回到真实 `set` | 同上 |
+| 缓慢/阻塞 backend 超时后，新的读取仍能完成 | 新读取不被放弃的调用拖住 | 通过（`testTimeoutAbandonsTheBlockedCallAndTheNextOperationStillRuns`）：超时 <1s，第二次读 <1s 且返回正确值，`abandoned=1` |
+| 迟到的旧写不覆盖新值 | 迟到结果被丢弃，值保持最新 | 通过（`testLateResultFromAnAbandonedCallCannotResolveOrOverwriteTheNewValue`）：`lateDropped=1`，迟到返回后值仍是新值 |
+| 凭据不可确认时 worker 不启动 | `processGeneration == nil` | 通过（`testTasksStartNeverReachesTheWorkerWithoutAVerifiedCredential`）：两次拒绝 <2s，`worker.isRunning=false` |
+| 超时后 `credentialStates` 恢复 | 由 `unknown` 回到真实 `set` | 通过（`testModelListKeepsARecoveredCredentialStateAfterAKeychainTimeout` 与 `…ReportsUnknownWithoutFailing…`） |
+| 排队旧写不会压过新值 | 退休代际里的排队工作从不调用 Security | 通过（`testQueuedWorkOnAnAbandonedGenerationNeverCallsSecurity`）：写入序列为 `["blocked","newest-value"]` |
+| 背压而非越卡越开线程 | 预算耗尽立即拒绝 | 通过（`testAbandonedOperationBudgetIsBounded…`、`testOneAbandonedCallCannotLetEveryQueuedOperationStartBlockedCalls`）：`maximumConcurrentWrites==1` |
+| 未返回的写挡住新写但不挡读 | 只有顺序敏感的写被挡 | 通过（`testAnUnreturnedWriteBlocksNewWritesButNotReads`） |
+| 被放弃的写不谎称没写 | 文案为"未能确认结果" | 通过（`testAnAbandonedWriteReportsUnconfirmedInsteadOfClaimingNothingWasWritten`） |
 
 ### 7.3 原始日志与字节绑定
 
-原始日志在 `artifacts/build40/native-recovery/`，每条记录绑定当时的
-`CFBundleVersion`、`CFBundleShortVersionString` 与 App 可执行文件 SHA-256，
-因此不可能被误认成其他构建的证据。
+原始日志在 `artifacts/build40/native-recovery/`（索引：`artifacts/build40/EVIDENCE-INDEX.json`）。
+受控恢复的原始输出是 `service-security-controlled.log`（21 条用例，0 失败）。
+真实 App 的观察用 AX dump（`app-snapshot-0*.json`）加两张 PNG 记录，运行前已确认
+`CFBundleVersion=40`、`CFBundleShortVersionString=0.1.5`，且运行的是**从
+`dist/Maviso-macos26-arm64.zip` 解压出来的 App**，其可执行文件哈希与
+`candidate.appSHA256` 逐字节一致。
 
 ### 7.4 controlled native recovery 与 actual physical lock 的区别
 
 **这一点必须说清楚，否则就是夸大。** 上面的恢复验证使用的是**受控 backend**：真实的
-`KeychainOperationQueue`、真实的看门狗、真实的代际退休与迟到结果丢弃都是**真 native 代码**，
-但"阻塞"是测试注入的，**不是真实 SecItem 卡住**。所以它是 **controlled native recovery**，
+`KeychainOperationQueue`、真实的 8 秒看门狗、真实的代际退休、真实的迟到结果丢弃、
+真实的 `NativeHostServices` 与 worker 判定，都是**真 native 代码**；但"Security 卡住"
+是测试 backend 注入的，**不是真实 SecItem 卡住**。所以它是 **controlled native recovery**，
 **不是** actual physical lock 或 actual SecItem stall 的证据。
 
-物理锁屏在这个环境里**不能自动化**（锁屏会中断驱动 GUI 的会话，也无法从锁屏状态下读取
-无障碍树），因此**物理锁屏未触发、未测试**，标记为限制而不是通过。
+物理锁屏在这个环境里**不能自动化**：锁屏会中断驱动 GUI 的会话，也无法从锁屏状态下读取
+无障碍树，而本次又明确禁止为了制造阻塞去改系统锁屏或绕过权限。因此
+**物理锁屏未触发、未测试**，标记为限制而不是通过。
 
-### 7.5 真实 SecItem 的普通写读删
+### 7.5 真实 SecItem 的普通写读删（不是恢复验证）
 
-作为对真实系统钥匙串的补充，另用**专用临时测试条目**（每次运行随机 service，单条 account，
-`kSecAttrGeneric` 带 nonce）在真实 `SecItem` 上做了一次普通写入 / 读取 / 删除，并在结束时
-确认条目不存在。**写入的是合成占位值，不保存任何真实 key，也不打印任何密钥内容。**
-见第 7.3 节目录下的 cleanup 记录。
+这里要区分两件事：真实 `SecItem` 只能证明"普通路径可用"，**不能**证明"卡住后能恢复"。
+
+- **真实系统钥匙串上的普通路径**：一个独立的小程序（`keychain-scoped-secitem.swift`，
+  原地保留以便复现）在真实 `SecItem` 上做了 add → read → update → read → delete →
+  再读 → 再 delete 的完整往返，结果是 `readMatchesWritten`、`updateVisibleAfterRead`、
+  `absentAfterDelete`（`errSecItemNotFound`）、`secondDeleteNotFound` 全部成立。
+  service 每次随机、account 单条、`kSecAttrGeneric` 带 nonce，写入的是运行时生成的
+  **合成占位值**——不是真实 key，不读取任何真实凭据，也不打印密钥内容。
+  见 `native-recovery/secitem-temp-entry.json`。
+- **项目既有的 scoped real-SecItem fixture**（`--formal-keychain-fixture`）另外跑了
+  `normal`、`attempting-cleanup`（进程在记录成功前死掉的不变量）、
+  `collision-cleanup-refused`（**必须拒绝**删除不属于自己的条目）三个场景，并用
+  `scripts/native-keychain-recover.sh` 做了回收；`collision-cleanup-refused` 按设计
+  返回 `failed`，因为它本就不该被"清理成功"。
+- **清理证明**：本次运行创建的每个 scope service 事后都用 `security find-generic-password`
+  查过，全部不存在（`native-recovery/cleanup-proof.json`，`allAbsent: true`）。
+  默认钥匙串里另有一条 `app.maviso.formal.7b0afacd-…` 属于 **2026-11-28 的既有条目**
+  （account 指向 `maas.qianwenaiapi.com`，创建时间可查），**不是本轮创建**，本轮未触碰。
+
+### 7.6 真实 App 上直接看到的凭据状态
+
+用 agent-desktop 对 Build40 App 做了**只读回读**：设置面板显示「API Key 已设置」，
+展开后仍**没有**任何凭据输入框进入网页层（凭据走原生安全输入框）。这一步**没有读取、
+没有输入、没有发送**任何凭据，也没有触发任何模型请求；它证明的是这条
+`credentialStates` 路径在真实 App 里给出的是真实状态，而不是一直停在 `unknown`。
+截图见 `native-recovery/app-01-credential-state-set.png` 与 `app-02-credential-state-after-list.png`。
 
 ## 8. 身份一致性检查
 
@@ -222,16 +256,37 @@ G04 的 harness 与断言已经存在（`GenerationRaceGate.swift`、`release-ve
 `G04-REGENERATE/G04-IDENTITY/G04-CANCEL/G04-LATE-ISOLATION`）。本次**只做准备工作**，
 不生成任何 live 结果：
 
-- **plan**：`artifacts/build40/g04/` 下的计划文件写明要用哪个可执行、哪个 Resources、
-  请求上限与 clean-up 顺序；它是计划，不是结果。
-- **controlled late isolation**：迟到结果隔离部分走与第 7 节相同的受控入口，零模型调用。
-- **identity preparation**：把 Build40 的 App 路径、可执行哈希与 sourceCommit 记录成
-  gate 的输入绑定，使将来真实的 live gate 只能在这份已冻结的字节上运行。
+- **plan**：`artifacts/build40/g04/PLAN.json` 把 G04 拆成四个子项，逐项写明证据类别、
+  执行步骤与阻塞点。它明确标了 `status: prepared_not_run`——**是计划，不是结果**。
+  其中 `G04-IDENTITY` 与 `G04-LATE-ISOLATION` 可以完全受控；`G04-REGENERATE` 需要
+  一个真实模型产出的既有预览才能谈"本地重生成"，所以本轮不能做；`G04-CANCEL` 的受控
+  部分可做，但发布门还要求真实的 6 请求 HTTP 台账。
+- **controlled late isolation**：`artifacts/build40/g04/controlled-late-isolation.log`，
+  跑的是与第 7 节同一批受控用例中与"迟到隔离"直接相关的三条
+  （`testLateResultFromAnAbandonedCallCannotResolveOrOverwriteTheNewValue`、
+  `testQueuedWorkOnAnAbandonedGenerationNeverCallsSecurity`、
+  `testTimeoutAbandonsTheBlockedCallAndTheNextOperationStillRuns`），3 测试 0 失败，
+  **零模型调用**。它证明的是迟到结果被丢弃这条机制，不是 G04 通过。
+- **identity preparation**：`artifacts/build40/g04/IDENTITY-BINDING.json` 把
+  `sourceCommit` / `sourceTree` / `sourceSnapshotSHA256` / `appSHA256` /
+  `archiveSHA256` 与磁盘上真实可执行文件的哈希绑在一起（`matchesCandidate: true`），
+  使将来真实的 live gate 只能在这份已冻结的字节上运行，不能悄悄换成别的构建。
+  它同样标了 `liveGateNotRun: true`。
 
-真实 G04 live gate 需要向真实 Qwen 端点发请求，**必须另行最小授权**，本文件不包含、
-也不暗示它已经通过。
+真实 G04 live gate 需要向真实 Qwen 端点发请求（`maximumModelRequests = 6`，且要求
+临时真实 Keychain 条目在结束后被删除），**必须另行最小授权**。本文件不包含、
+也不暗示它已经通过；`release-verify.mjs` 里那三条 G04 断言目前**没有任何 Build40 的
+通过记录**。
 
 ## 10. 交接状态
 
-构建完成后 App 已退出，桌面与路径交回，供最终集中验收使用。构建期间未修改系统锁屏设置、
-未绕过任何权限、未推送、未触发 CI。
+构建完成后 App 已退出（`agent-desktop` 关窗后 `ps` 中 Maviso 进程数为 0），桌面与路径交回，
+供最终集中验收使用。构建期间：
+
+- **未修改系统锁屏设置**（锁屏始终未被触发，也未为制造阻塞去改它）；
+- **未绕过任何权限**（没有提权、没有改 TCC）；
+- **未推送、未触发 CI**（`github` remote 未使用）；
+- **未发起任何真实模型请求**，也未读取任何真实 API Key。
+
+证据索引：`artifacts/build40/EVIDENCE-INDEX.json`（本轮 37 个证据文件及其 SHA-256，
+已排除从 ZIP 解压出的 App 副本以免把产品字节重复计入）。
