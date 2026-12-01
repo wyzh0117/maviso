@@ -40,6 +40,11 @@ test('native header generation matches the in-page button for every incomplete r
  const settle=async(ms=160)=>ui.act(async()=>{await new Promise(resolve=>setTimeout(resolve,ms))});
  const field=(name:string)=>window.document.querySelector('[aria-label="'+name+'"]')??Array.from(window.document.querySelectorAll('label.field')).find(node=>node.querySelector('span')?.textContent===name)?.querySelector('input,textarea,select');
  const set=async(name:string,value:string)=>ui.act(async()=>{const node=field(name) as any;assert.ok(node,'field: '+name);if(node.tagName==='INPUT'&&!node.getAttribute('type'))node.setAttribute('type','text');const proto=node.tagName==='TEXTAREA'?window.HTMLTextAreaElement.prototype:window.HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value')?.set?.call(node,value);if(node.tagName==='INPUT'&&node.getAttribute('type')==='number')Object.defineProperty(node,'valueAsNumber',{value:Number(value),configurable:true});node.dispatchEvent(new window.Event('input',{bubbles:true}));node.dispatchEvent(new window.Event('change',{bubbles:true}));});
+ // linkedom exposes HTMLSelectElement.value as a getter, so the chosen option is assigned by defining
+ // the instance property, matching the established synthetic-workflow select helper.
+ const choose=async(name:string,value:string)=>ui.act(async()=>{const node=field(name) as any;assert.ok(node,'select: '+name);assert.equal(node.tagName,'SELECT','expected a select for '+name);
+  Object.defineProperty(node,'value',{value,configurable:true,writable:true});assert.equal(node.value,value,'select '+name+' took '+value);
+  node.dispatchEvent(new window.Event('input',{bubbles:true}));node.dispatchEvent(new window.Event('change',{bubbles:true}));});
  const footerButton=()=>Array.from(window.document.querySelectorAll('.brief-footer button')).find(node=>node.textContent?.includes('生成预览')) as any;
  const lastState=()=>calls.filter(call=>call.method==='host.state').at(-1)?.params as {canGenerate:boolean;canSave:boolean;stage:string;settings:boolean}|undefined;
  const parity=async(label:string)=>{
@@ -93,6 +98,18 @@ test('native header generation matches the in-page button for every incomplete r
  assert.equal(await parity('a 241-minute deck'),false);
  await set('讲述时长（分钟）','90');
  assert.equal(await parity('a deck duration inside the range'),true);
+ // effectiveBrief drops duration for non-deck formats: a deck-typed out-of-range duration must not
+ // block DOCX/PDF/HTML, and switching back to PPTX must block again on the same stored value.
+ await set('讲述时长（分钟）','241');
+ assert.equal(await parity('a 241-minute deck'),false);
+ for(const [format,label] of [['docx','Word'],['pdf','PDF'],['html','HTML']] as const){
+  await choose('输出格式',format);
+  assert.equal(await parity('a 241-minute duration carried into '+label),true,label+' ignores the PPTX-only duration');
+ }
+ await choose('输出格式','pptx');
+ assert.equal(await parity('the stored 241-minute duration once PPTX is chosen again'),false);
+ await set('讲述时长（分钟）','90');
+ assert.equal(await parity('a duration back inside the range'),true);
  await ui.act(async()=>{emit('host.action',{action:'settings'});await new Promise(resolve=>setTimeout(resolve,10))});
  await settle();
  // Model settings replace the whole workspace, so the pane button is not a live
