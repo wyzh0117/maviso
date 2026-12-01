@@ -123,7 +123,7 @@ node scripts/build40-record-candidate.mjs
 
 | 项目 | 结果 |
 | --- | --- |
-| `tsc --noEmit` | 0 错误（`artifacts/build40/tsc.log` 为 0 字节） |
+| `tsc --noEmit` | 0 错误（`artifacts/build40/tsc.log` 只有一行 `HEAD=` 记录；tsc 干净时不输出任何诊断） |
 | 完整 Node 套件（项目打包 runtime 的 node v24.22.1） | **676 测试 / 667 通过 / 0 失败 / 9 跳过**（`artifacts/build40/node-suite.log`） |
 | Swift 套件 `swift test --package-path apps/macos` | **158 测试，0 失败**（`artifacts/build40/swift-tests.log`） |
 | `ServiceSecurityTests` 聚焦 | **21 测试，0 失败**（`artifacts/build40/native-recovery/service-security-controlled.log`） |
