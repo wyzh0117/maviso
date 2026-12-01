@@ -209,6 +209,7 @@ func formalAcceptancePolicy(maximum:Int,origin:String,pathPrefix:String)->[Strin
 }
 
  func runFormalOnly(secret:String)async{
+  startFormalOnlyWatchdog(output:output)
   var scope:FormalKeychainScope?,service:NativeHostServices?,succeeded=false
   var gate:[String:Any]=["status":"failed","maximum":17,"http":[]]
   do{
@@ -218,7 +219,9 @@ func formalAcceptancePolicy(maximum:Int,origin:String,pathPrefix:String)->[Strin
    let owned=try FormalKeychainScope.create(directory:output,origin:modelTarget.origin);scope=owned
    let workerHome=output.appendingPathComponent("WorkerHome"),workerTemp=output.appendingPathComponent("WorkerTemp")
    for dir in [workerHome,workerTemp]{try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])}
-   let host=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialStore:owned.vault,credentialStorageDescription:"系统钥匙串（本轮专用临时条目）",credentialSaveAction:"保存到测试钥匙串",acceptancePolicy:formalAcceptancePolicy(maximum:17,origin:modelTarget.origin,pathPrefix:modelTarget.pathPrefix),workerEnvironment:["HOME":workerHome.path,"CFFIXED_USER_HOME":workerHome.path,"TMPDIR":workerTemp.path]);service=host
+   var workerEnvironment:[String:String]=["HOME":workerHome.path,"CFFIXED_USER_HOME":workerHome.path,"TMPDIR":workerTemp.path]
+   if arguments.contains("--formal-offline"),let digest=ProcessInfo.processInfo.environment["MAVISO_OFFLINE_PRODUCTION_SHA256"],digest.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil{workerEnvironment["MAVISO_OFFLINE_PRODUCTION_SHA256"]=digest}
+   let host=try NativeHostServices(applicationRoot:privateRoot,resourceRoot:resources,credentialStore:owned.vault,credentialStorageDescription:"系统钥匙串（本轮专用临时条目）",credentialSaveAction:"保存到测试钥匙串",acceptancePolicy:formalAcceptancePolicy(maximum:17,origin:modelTarget.origin,pathPrefix:modelTarget.pathPrefix),workerEnvironment:workerEnvironment);service=host
    controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:host,themePreferences:FormalTheme());controller.present()
    try await wait("actual candidate React workspace"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('.workspace-grid')")) as? Bool==true}
    gate=try await runFormalNativeGate(secret:secret,scope:owned,target:modelTarget);succeeded=true

@@ -22,6 +22,20 @@ func startPreflightWatchdog(output:URL,seconds:Double=180){
 }
 private func SubprocessEnvironmentForDiagnostics()->[String:String]{["PATH":"/usr/bin:/bin:/usr/sbin:/sbin","HOME":FileManager.default.homeDirectoryForCurrentUser.path,"TMPDIR":NSTemporaryDirectory(),"LANG":"en_US.UTF-8"]}
 
+/// Formal-only acceptance has the same finite ceiling as full acceptance but runs outside
+/// `run()`, so it needs its own watchdog. `DispatchQueue.global` keeps this independent of
+/// the main actor and main queue: the bug this guards against froze that queue while the
+/// NSApplication run loop stayed alive. The watchdog is a last resort; it only reports a
+/// sanitized last stage after the deadline and never masks a normal failure path.
+func startFormalOnlyWatchdog(output:URL,seconds:Double=720){
+    DispatchQueue.global(qos:.utility).asyncAfter(deadline:.now()+seconds){
+        let stage=String(((try? String(contentsOf:output.appendingPathComponent("runtime-stage.txt"),encoding:.utf8)) ?? "unknown").prefix(200))
+        let result:[String:Any]=["status":"failed","reason":"formal-only acceptance watchdog: native operation deadline","lastStage":stage,"deadlineSeconds":seconds]
+        if let data=try? JSONSerialization.data(withJSONObject:result,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("watchdog-results.json"))}
+        fputs("FAIL formal-only native acceptance exceeded its finite deadline; sanitized diagnostic saved.\n",stderr);fflush(stderr);exit(124)
+    }
+}
+
 /// Full acceptance has a hard ceiling even if a synchronous AppKit input stalls.
 /// No image, window enumeration, environment or credential inspection is allowed.
 func startFullAcceptanceWatchdog(output:URL,seconds:Double=720){

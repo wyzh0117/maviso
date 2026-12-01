@@ -14,7 +14,9 @@
  * Read-only: hashes files, reads the manifest, parses docs. Never writes, never builds, never
  * touches the network, never launches the App.
  *
- * Usage: node scripts/build39-identity-check.mjs [--json]
+ * Usage: node scripts/build40-identity-check.mjs [--json] [--candidate-dir artifacts/candidate-build40-<date>]
+ * The default candidate directory is the newest recorded Build40 freeze. Pass
+ * --candidate-dir only to re-verify a recorded historical freeze.
  */
 import {readFile, stat} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
@@ -22,7 +24,12 @@ import {resolve, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const CANDIDATE_DIR = resolve(ROOT, 'artifacts/candidate-build40-20261201');
+const CURRENT_CANDIDATE = 'artifacts/candidate-build40-20261202-final-r2';
+const candidateArg = process.argv.indexOf('--candidate-dir');
+if (candidateArg !== -1 && !process.argv[candidateArg + 1]) throw new Error('--candidate-dir requires a path');
+const CANDIDATE_DIR = resolve(ROOT, candidateArg === -1
+  ? CURRENT_CANDIDATE
+  : process.argv[candidateArg + 1]);
 const MANIFEST = resolve(CANDIDATE_DIR, 'CANDIDATE.json');
 const SNAPSHOT = resolve(CANDIDATE_DIR, 'source-snapshot.json');
 const APP = resolve(ROOT, 'dist/Maviso.app/Contents/MacOS/Maviso');
@@ -38,6 +45,12 @@ const hex = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const oid = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 
 async function main() {
+  // The checker must default to the freeze that is actually on disk. Pointing it at a
+  // superseded candidate silently verifies the wrong bytes against the wrong manifest.
+  const isCurrent = CANDIDATE_DIR === resolve(ROOT, CURRENT_CANDIDATE);
+  if (isCurrent) pass('candidate directory is the current Build40 freeze', CANDIDATE_DIR);
+  else if (candidateArg !== -1) pass('candidate directory is an explicit historical freeze', CANDIDATE_DIR);
+  else fail('candidate directory is the current Build40 freeze', 'unexpected default ' + CANDIDATE_DIR);
   let manifest;
   try {
     manifest = JSON.parse(await readFile(MANIFEST, 'utf8'));

@@ -43,6 +43,24 @@ test('Build40 identity is Build40, not a relabelled Build39', () => {
     'the Build40 checker must not accept a Build39 product');
 });
 
+test('Build40 identity tooling defaults to the current refreeze, not the superseded candidate', () => {
+  const text = checker();
+  // The previous hard-coded 20261201 directory made the documented identity command
+  // verify the wrong manifest against the rebuilt App and archive.
+  assert.match(text, /CURRENT_CANDIDATE = 'artifacts\/candidate-build40-20261202-final-r2'/,
+    'the default must be the candidate recorded after the clipboard/identity fix');
+  assert.match(text, /'--candidate-dir'/,
+    're-verifying a recorded historical freeze must be explicit');
+  assert.doesNotMatch(text, /artifacts\/candidate-build40-20261201/,
+    'the current tool must not point at the superseded candidate');
+
+  const note = readFileSync('docs/BUILD-Build40.md', 'utf8');
+  assert.match(note, /artifacts\/candidate-build40-20261202-final-r2/,
+    'the build note must name the current freeze');
+  assert.doesNotMatch(note, /artifacts\/candidate-build40-20261201/,
+    'the superseded candidate directory must not be presented as the build identity');
+});
+
 test('Build40 checker refuses to launder earlier-build evidence into Build40 acceptance', () => {
   const text = checker();
   // A line that names Build38/Build39 must not claim Build40 passed, unless it explicitly denies it.

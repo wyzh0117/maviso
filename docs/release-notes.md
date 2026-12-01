@@ -45,9 +45,13 @@ Scope limits that remain: the scan does not decode content streams, extract or e
 
 ## Verification
 
-This prerelease is produced from the exact source commit, App and archive verified by the strict local frozen-candidate verifier. It is **not** a GitHub Actions CI acceptance or release artifact, and `githubCiVerified` remains false. The release assets include the accepted ZIP, `SHA256SUMS`, the normalized native acceptance receipt and the signed `Maviso-update.json`. The updater manifest binds the bundle identity, version/build and archive SHA-256 to the client-pinned Ed25519 trust key.
+**Verification status: not accepted.** This build is a local frozen candidate, not a GitHub Actions CI acceptance or release artifact, and `githubCiVerified` remains false. The ZIP must not be described as CI-verified.
 
-Acceptance covers the complete Node and Swift suites, eleven independent secret-free native gates, the shipped lifecycle baseline, bounded real-Qwen formal and supplemental gates, temporary Keychain cleanup and generated OOXML/PDF/HTML validation. The local delivery report additionally records independent PowerPoint, Word, Preview and Safari opens. Raw logs, credentials, private home paths and temporary user documents are not release assets.
+For the current candidate the repository records only these categories, and only where their raw evidence exists under `artifacts/`: the local Node, TypeScript and Swift suites; the pasteboard snapshot/restore unit and source-contract tests; the App and trusted Release-harness rebuild; the candidate identity check; and, when present in `artifacts/build40-final-formal-offline/run-03-nonempty` and `run-04-empty`, formal-offline runs against an explicit synthetic provider. Those offline runs set `liveModelGate.status=not_run` and `realAPIRequests=0`; they are never real-model evidence and cannot make any product requirement pass.
+
+Not yet performed: the eleven secret-free native gates, the final shipped-lifecycle gate, the SA 72/80 scenario runs, real `qwen3.8-flash` formal-live (17 requests), the real invalid-key gate (1 request), the G04 supplemental gate (6 requests), real four-format export, the PowerPoint/Word/Preview/Safari open review, and the authoritative `scripts/release-verify.mjs --local-frozen-candidate` verifier. No requirement may be marked 通过 until that verifier returns `verified`.
+
+`Maviso-update.json` and `SHA256SUMS` are regenerated for the current archive at freeze time; the superseded Build37 manifest is retained under `artifacts/` rather than overwritten in place. Signing binds the archive identity to the client-pinned Ed25519 trust key; it does not certify acceptance. Raw logs, credentials, private home paths and temporary user documents are not release assets.
 
 ## Install and update
 

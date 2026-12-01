@@ -36,10 +36,10 @@ extension IntegrationVerifier {
         try await wait("public input focus acquired"){(try? await self.evaluate(self.controller.workspace,"(()=>{const e=\(target);return !!e&&document.activeElement===e})()")) as? Bool==true}
         _=NSApp.sendAction(NSSelectorFromString("selectAll:"),to:nil,from:nil)
         _=try await evaluate(self.controller.workspace,"(()=>{const e=\(target);if(e){e.focus();e.select()}})()")
-        let pasteboard=NSPasteboard.general,previous=pasteboard.pasteboardItems
+        let pasteboard=NSPasteboard.general,previous=snapshotPasteboardItems(pasteboard)
         pasteboard.clearContents()
         let pasted=pasteboard.setString(value,forType:.string) && NSApp.sendAction(NSSelectorFromString("paste:"),to:nil,from:nil)
-        defer{if let previous{pasteboard.clearContents();pasteboard.writeObjects(previous)}}
+        defer{pasteboard.clearContents();_=restorePasteboard(pasteboard,items:previous)}
         if pasted{await pause(100)}
         let committed=(try? await evaluate(self.controller.workspace,"(()=>{const e=\(target);return !!e&&e.value===\(expected)[0]})()")) as? Bool==true
         if !committed{
