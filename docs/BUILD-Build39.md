@@ -101,7 +101,7 @@ node scripts/build39-record-candidate.mjs
 | 完整 Node 套件 | 见 `artifacts/build39/node-suite.log`，0 失败 |
 | Swift 套件 | 147 测试，0 失败 |
 | `codesign --verify --deep --strict` | 通过 |
-| 生成入口 guard 真机零调用验证 | 见第 7 节；**未点击任何 enabled 的生成按钮** |
+| 生成入口 guard 真机零调用验证 | 15 个场景全部通过；见第 7 节。**未点击任何 enabled 的生成按钮** |
 
 环境说明：新 worktree 默认没有 `dist/runtime` 在 `PATH`、也没有 `MAVISO_FFMPEG_PATH` 等变量。
 未设置时会出现 `spawn soffice ENOENT` 与 `Required packaged media tool is unavailable` 一类
@@ -132,20 +132,34 @@ export MAVISO_YTDLP_PATH="$PWD/dist/runtime/bin/yt-dlp"
 「生成预览」的禁用状态，逐项比对。**只读状态，不发起生成**：合法的 enabled 按钮仅做 readback，
 不物理点击，避免误触真实计费调用。
 
-| 场景 | 期望 |
-| --- | --- |
-| 空 takeaway | 两个入口都 disabled |
-| 纯空格 takeaway | 两个入口都 disabled |
-| 目标页数 0 / 41 | 两个入口都 disabled |
-| 非法强调色 | 两个入口都 disabled |
-| PPTX 时长为 0 / 241 分钟 | 两个入口都 disabled |
-| DOCX/PDF/HTML 携带 241 分钟残留时长 | **不被时长禁用**（时长只约束 PPTX） |
-| 合法 brief | 两个入口都 enabled（只读回读，不点击） |
-| 生成中 `fileBusy` / 设置页 | 两个入口都 disabled |
-| 保存 / organize | 不受该 guard 影响 |
+| 场景 | 期望 | 实测 |
+| --- | --- | --- |
+| 空 takeaway | 两个入口都 disabled | 通过 |
+| 纯空格 takeaway | 两个入口都 disabled | 通过 |
+| 目标页数 0 / 41 | 两个入口都 disabled | 通过 |
+| 目标页数恢复 8 | 两个入口都 enabled | 通过（只读回读） |
+| 非法强调色 `#12345g` | 两个入口都 disabled | 通过 |
+| 六位十六进制强调色 | 两个入口都 enabled | 通过（只读回读） |
+| PPTX 时长为 0 / 241 分钟 | 两个入口都 disabled | 通过 |
+| DOCX/PDF/HTML 携带 241 分钟残留时长 | **不被时长禁用** | 通过（只读回读） |
+| 切回 PPTX | 存储的 241 分钟重新生效，两个入口 disabled | 通过 |
+| 时长恢复 90 分钟 | 两个入口都 enabled | 通过（只读回读） |
+| 打开模型设置 | 标题栏不提供生成入口 | 通过（disabled） |
+| 回到整理内容 | 标题栏主按钮变回「保存更改」且可用 | 通过（enabled，不受 guard 影响） |
+
+上表是 15 条剧本化断言（含正反交替），全部通过。两点必须说清楚：
+
+- **"不被时长禁用"不是空过。** 时长字段只在 PPTX 下渲染，所以 DOCX 里读不到它是**预期**而非证据。
+  真正的证据是同一条 241 分钟：在 PPTX 下两个入口 disabled → 切到 DOCX 后 enabled →
+  切回 PPTX 后又 disabled。值在格式切换过程中被保留，因此这条断言不可能因为"值被丢掉"而假通过。
+  构建脚本会在每次改动后**回读**字段值，值没落地就直接报错，不允许断言建立在陈旧状态上。
+- **enabled 只回读、不点击。** 合法的「生成成品/生成预览」全程只读取 `enabled` 状态，
+  没有一次物理点击，因此没有发起任何真实模型调用。
 
 截图与身份绑定见 `artifacts/candidate-build39-20261201/guard-ui/`，每张截图都记录当时的
-`CFBundleVersion`、sourceCommit 与 App 可执行文件哈希，使截图不可能被误认成其他构建的证据。
+`CFBundleVersion`、`CFBundleShortVersionString`、sourceCommit 与 App 可执行文件 SHA-256，
+使截图不可能被误认成其他构建的证据。运行用的是 ZIP 解压出来的 App（不是构建目录里的副本），
+解压后可执行文件哈希与 `CANDIDATE.json` 的 `candidate.appSHA256` 逐字节一致。
 
 ## 8. 身份一致性检查
 
