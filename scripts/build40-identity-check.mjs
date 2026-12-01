@@ -24,7 +24,7 @@ import {resolve, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const CURRENT_CANDIDATE = 'artifacts/candidate-build40-20261202-final-r2';
+const CURRENT_CANDIDATE = 'artifacts/candidate-build40-20261202-final-r3';
 const candidateArg = process.argv.indexOf('--candidate-dir');
 if (candidateArg !== -1 && !process.argv[candidateArg + 1]) throw new Error('--candidate-dir requires a path');
 const CANDIDATE_DIR = resolve(ROOT, candidateArg === -1

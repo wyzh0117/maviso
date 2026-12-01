@@ -8,8 +8,8 @@
 | --- | --- |
 | 版本 | `0.1.5`（未改版本号） |
 | 构建号 | `40`（Build39 → Build40） |
-| 身份清单 | `artifacts/candidate-build40-20261202-final-r2/CANDIDATE.json` |
-| 源码快照 | `artifacts/candidate-build40-20261202-final-r2/source-snapshot.json` |
+| 身份清单 | `artifacts/candidate-build40-20261202-final-r3/CANDIDATE.json` |
+| 源码快照 | `artifacts/candidate-build40-20261202-final-r3/source-snapshot.json` |
 | sourceCommit / sourceTree / sourceSnapshotSHA256 / sourceFileCount | 只从上述 `CANDIDATE.json` 读取 |
 | 分支 | `codex/maviso-v12` |
 
@@ -22,7 +22,7 @@
 
 Build40 的起点是 Keychain 恢复的两个提交：`2ef3ad8`（Recover from a Keychain call that never returns）与 `1048339`（Never start queued Keychain work on an abandoned generation）。上一版本文档把 Build40 写成"只携带上面两个提交"，这是**错误**的：`1048339` 之后还有候选身份/证据/预算/路径前缀等收口提交。
 
-本轮冻结的候选相对 `1048339` 共 **8 个提交**（`git rev-list --count 1048339..HEAD` 在冻结提交上为 8）：
+本轮冻结的候选相对 `1048339` 共 **9 个提交**（`git rev-list --count 1048339..HEAD` 在冻结提交上为 9）：
 
 1. 建立 Build40 候选身份并记录诚实验证状态；
 2. 要求"没有物理点击生成按钮"的零调用声明；
@@ -31,7 +31,8 @@ Build40 的起点是 Keychain 恢复的两个提交：`2ef3ad8`（Recover from a
 5. 明确恢复证据绑定的实际对象；
 6. 说明 tsc 日志实际包含什么；
 7. 把正式验收请求预算提升到 17 并完成空前缀修复；
-8. 本轮：剪贴板快照深拷贝、formal-only watchdog、Build40 身份台账跟随重冻结、offline staging/run 的 production digest 传递。
+8. 本轮第一段：剪贴板快照深拷贝、formal-only watchdog、Build40 身份台账跟随重冻结、offline staging/run 的 production digest 传递。
+9. 本轮第二段：让 `WorkerConnection` 把 `MAVISO_OFFLINE_PRODUCTION_SHA256` 复制进显式构造的 worker 环境（第一段只传到 `NativeHostServices`，worker 仍收不到），并把最终候选目录改为 `-r3`。
 
 合入方式为 **fast-forward**：隔离 worktree 的 `1048339` 直接快进到 `codex/maviso-v12`，两个 Keychain 修复提交的 SHA、作者与提交信息与隔离分支逐字节一致，未做 cherry-pick 重写。
 
@@ -69,7 +70,7 @@ Build40 原本的改动落在 `apps/macos/Sources/MavisoNative/KeychainVault.swi
 - 新增 `tests/native/pasteboard-restore.test.mjs` 与 `tests/native/offline-production-digest.test.mjs` 作为源码静态契约：前者禁止把旧实例写回、要求 snapshot 在 clear 之前且 restore 永不缺席；后者要求 `--formal-offline` 把 `MAVISO_OFFLINE_PRODUCTION_SHA256` 转发进 worker 环境。
 - `RuntimeDiagnostics.swift` 新增 `startFormalOnlyWatchdog`，使用 `DispatchQueue.global`（不依赖 main actor/main queue），在 `runFormalOnly` 第一次 `await` 之前启动；720 秒后仍未结束则写 sanitized `watchdog-results.json` 并 `exit(124)`。它是最后兜底，不替代正常失败路径，也不掩盖错误。
 - 离线 staging 改为逐文件检查：**每个 staged 文件的 link count 必须为 1，且 inode 不得与 production bundle 相同**；`cp -c` 克隆可接受，硬链接一律拒绝。staged worker 的 production 副本哈希在写入前后都与 `dist` 对应文件比对。
-- 离线运行环境由 `run-formal-offline.sh` 导出 `MAVISO_OFFLINE_PRODUCTION_SHA256`；`FormalLiveGate` 仅在 `--formal-offline` 且值为 64-hex 时转发给 worker，使 prelude 的 `productionDigestVerified` 为 true，并在运行后再次校验。
+- 离线运行环境由 `run-formal-offline.sh` 导出 `MAVISO_OFFLINE_PRODUCTION_SHA256`；`FormalLiveGate` 仅在 `--formal-offline` 且值为 64-hex 时把它传给 `NativeHostServices`，`WorkerConnection` 再把该白名单键复制进显式构造的 worker 环境，使 prelude 的 `productionDigestVerified` 为 true，并在运行后再次校验。仅导出到 harness 进程并不够：子进程环境由 `WorkerConnection` 重建，不会自动继承父进程变量。
 
 ## 3. 产物与哈希
 
@@ -77,8 +78,8 @@ Build40 原本的改动落在 `apps/macos/Sources/MavisoNative/KeychainVault.swi
 | --- | --- |
 | App 可执行文件 | `dist/Maviso.app/Contents/MacOS/Maviso` |
 | ZIP | `dist/Maviso-macos26-arm64.zip` |
-| 身份清单 | `artifacts/candidate-build40-20261202-final-r2/CANDIDATE.json` |
-| 源码快照 | `artifacts/candidate-build40-20261202-final-r2/source-snapshot.json` |
+| 身份清单 | `artifacts/candidate-build40-20261202-final-r3/CANDIDATE.json` |
+| 源码快照 | `artifacts/candidate-build40-20261202-final-r3/source-snapshot.json` |
 
 **哈希不写进本文件。** App/ZIP 的字节每次重新打包都会变，把 SHA-256 抄进文档必然在下次构建后过期。权威值只有一处：`CANDIDATE.json` 的 `candidate.appSHA256` 与 `candidate.archiveSHA256`，并可用 `node scripts/build40-identity-check.mjs` 现场核对磁盘字节。
 
@@ -89,12 +90,12 @@ Build40 原本的改动落在 `apps/macos/Sources/MavisoNative/KeychainVault.swi
 ## 4. 构建与冻结步骤
 
 ```sh
-export MAVISO_NATIVE_SCRATCH_PATH="$PWD/apps/macos/.build/b40-native-r2"
+export MAVISO_NATIVE_SCRATCH_PATH="$PWD/apps/macos/.build/b40-native-r3"
 CONFIGURATION=release \
-NATIVE_INTEGRATION_BUILD_ARTIFACTS="$PWD/artifacts/build40-final-native-r2" \
+NATIVE_INTEGRATION_BUILD_ARTIFACTS="$PWD/artifacts/build40-final-native-r3" \
   bash scripts/native-integration-test.sh --build-only
 
-node scripts/build40-record-candidate.mjs --out artifacts/candidate-build40-20261202-final-r2
+node scripts/build40-record-candidate.mjs --out artifacts/candidate-build40-20261202-final-r3
 node scripts/build40-identity-check.mjs --json
 ```
 
@@ -104,12 +105,12 @@ node scripts/build40-identity-check.mjs --json
 
 | 项目 | 结果 |
 | --- | --- |
-| `tsc --noEmit` | 0 错误（原始输出：`artifacts/build40-final-formal-offline/fix-evidence/regression-tsc.log`） |
-| 完整 Node 套件（项目打包 runtime 的 node v24.22.1） | **681 测试 / 672 通过 / 0 失败 / 9 跳过**（原始输出：`artifacts/build40-final-formal-offline/fix-evidence/regression-node.log`） |
-| Swift 套件 `swift test --package-path apps/macos`（debug 配置） | **161 测试，0 失败**（原始输出：`artifacts/build40-final-formal-offline/fix-evidence/regression-swift.log`） |
+| `tsc --noEmit` | 0 错误（原始输出：`artifacts/build40-final-formal-offline/fix-evidence/regression-tsc-r3.log`） |
+| 完整 Node 套件（项目打包 runtime 的 node v24.22.1） | **681 测试 / 672 通过 / 0 失败 / 9 跳过**（原始输出：`artifacts/build40-final-formal-offline/fix-evidence/regression-node-r3.log`） |
+| Swift 套件 `swift test --package-path apps/macos`（debug 配置） | **161 测试，0 失败**（原始输出：`artifacts/build40-final-formal-offline/fix-evidence/regression-swift-r3.log`） |
 | `PasteboardSnapshotTests` 聚焦 | RED：3 个用例 4 个失败（含真实的 `NSInvalidArgumentException`）；GREEN：3 测试 0 失败 |
 | 剪贴板与离线 digest 静态契约 | 3 个 Node 子测试全部通过 |
-| App 与 Release harness 构建、重定位 smoke | 由 `native-integration-test.sh --build-only` 记录，构建日志与 relocation 结果在 `artifacts/build40-final-native-r2/` |
+| App 与 Release harness 构建、重定位 smoke | 由 `native-integration-test.sh --build-only` 记录，构建日志与 relocation 结果在 `artifacts/build40-final-native-r3/` |
 | 候选身份一致性 | `node scripts/build40-identity-check.mjs` 退出码 0；原始 JSON 见 `artifacts/build40-final-formal-offline/fix-evidence/identity-check-r2.json` |
 | formal-offline synthetic 演练 | 两个全新目录（`run-03-nonempty`、`run-04-empty`）；结果只以各自 `results.json` 为准，权威复核见 `fix-and-refreeze-report.md` |
 
@@ -138,7 +139,7 @@ export MAVISO_YTDLP_PATH="$PWD/dist/runtime/bin/yt-dlp"
 
 ## 7. 上一候选的 App 级 Keychain 恢复证据（历史，不可迁移）
 
-以下证据属于**已被取代的上一 Build40 候选**（`candidate-build40-20261201`，sourceCommit `f7be324`），不是本轮 `candidate-build40-20261202-final-r2` 的证据。保留它们是为了可追溯，不是为了给本轮候选背书：
+以下证据属于**已被取代的上一 Build40 候选**（`candidate-build40-20261201`，sourceCommit `f7be324`），不是本轮 `candidate-build40-20261202-final-r3` 的证据。保留它们是为了可追溯，不是为了给本轮候选背书：
 
 - 受控恢复套件 21/0、真实 App 的只读凭据状态回读、scoped real-SecItem fixture 的正常/attempting-cleanup/collision-cleanup-refused 场景，以及清理证明，都记录在 `artifacts/build40/native-recovery/`。
 - 这些证据绑定的 App 可执行文件哈希属于上一候选的 `CANDIDATE.json`；本轮 App 已重新构建，字节不同，**不能复用**。
@@ -149,7 +150,7 @@ export MAVISO_YTDLP_PATH="$PWD/dist/runtime/bin/yt-dlp"
 ## 8. 身份一致性检查
 
 ```sh
-node scripts/build40-identity-check.mjs          # 当前默认：artifacts/candidate-build40-20261202-final-r2
+node scripts/build40-identity-check.mjs          # 当前默认：artifacts/candidate-build40-20261202-final-r3
 node scripts/build40-identity-check.mjs --json
 node scripts/build40-identity-check.mjs --candidate-dir artifacts/candidate-build40-<date>   # 仅复核历史冻结
 ```

@@ -18,4 +18,12 @@ test('formal-offline forwards the staged production worker digest into the worke
     'only a well-formed 64-hex digest may enter the worker environment');
   assert.match(gate, /workerEnvironment:workerEnvironment/,
     'the worker must receive the constructed environment, not a literal that drops the digest');
+
+  // The child environment is rebuilt explicitly, so forwarding into NativeHostServices alone
+  // still drops the key unless WorkerConnection copies the exact allowlisted variable.
+  const worker = readFileSync('apps/macos/Sources/MavisoNative/WorkerConnection.swift', 'utf8');
+  assert.match(worker, /if let offlineProductionDigest=childEnvironment\?\["MAVISO_OFFLINE_PRODUCTION_SHA256"\]\{environment\["MAVISO_OFFLINE_PRODUCTION_SHA256"\]=offlineProductionDigest\}/,
+    'WorkerConnection must copy the offline production digest into the explicit child environment');
+  assert.match(worker, /child\.environment=environment/,
+    'the constructed environment must still be the one handed to Process');
 });

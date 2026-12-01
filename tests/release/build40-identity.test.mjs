@@ -47,7 +47,7 @@ test('Build40 identity tooling defaults to the current refreeze, not the superse
   const text = checker();
   // The previous hard-coded 20261201 directory made the documented identity command
   // verify the wrong manifest against the rebuilt App and archive.
-  assert.match(text, /CURRENT_CANDIDATE = 'artifacts\/candidate-build40-20261202-final-r2'/,
+  assert.match(text, /CURRENT_CANDIDATE = 'artifacts\/candidate-build40-20261202-final-r3'/,
     'the default must be the candidate recorded after the clipboard/identity fix');
   assert.match(text, /'--candidate-dir'/,
     're-verifying a recorded historical freeze must be explicit');
@@ -55,7 +55,7 @@ test('Build40 identity tooling defaults to the current refreeze, not the superse
     'the current tool must not point at the superseded candidate');
 
   const note = readFileSync('docs/BUILD-Build40.md', 'utf8');
-  assert.match(note, /artifacts\/candidate-build40-20261202-final-r2/,
+  assert.match(note, /artifacts\/candidate-build40-20261202-final-r3/,
     'the build note must name the current freeze');
   assert.doesNotMatch(note, /artifacts\/candidate-build40-20261201/,
     'the superseded candidate directory must not be presented as the build identity');

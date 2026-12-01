@@ -32,6 +32,11 @@ public struct WorkerFailure:Error,LocalizedError {
         environment["TMPDIR"]=childEnvironment?["TMPDIR"] ?? NSTemporaryDirectory()
         if let fixedHome=childEnvironment?["CFFIXED_USER_HOME"]{environment["CFFIXED_USER_HOME"]=fixedHome}
         if childEnvironment?["MAVISO_ISOLATED_TEST_SLOW_WORKER_SHUTDOWN"]=="1"{environment["MAVISO_ISOLATED_TEST_SLOW_WORKER_SHUTDOWN"]="1"}
+        // Test-only: the formal-offline harness forwards the digest of the staged production
+        // worker so its prelude can refuse a byte mismatch at worker start. Production never
+        // supplies this key, and WorkerConnection still builds the child environment explicitly
+        // rather than inheriting arbitrary parent variables.
+        if let offlineProductionDigest=childEnvironment?["MAVISO_OFFLINE_PRODUCTION_SHA256"]{environment["MAVISO_OFFLINE_PRODUCTION_SHA256"]=offlineProductionDigest}
         child.environment=environment
         child.standardInput=stdin;child.standardOutput=stdout;child.standardError=stderr
         stdout.fileHandleForReading.readabilityHandler={ [weak self] handle in let data=handle.availableData;Task{@MainActor in guard self?.epoch==token else{return};self?.receive(data)} }
