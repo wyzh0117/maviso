@@ -227,10 +227,14 @@ controlled test 入口驱动，**不依赖真实 API Key，也不依赖真实锁
 展开后仍**没有**任何凭据输入框进入网页层（凭据走原生安全输入框）。这一步**没有读取、
 没有输入、没有发送**任何凭据，也没有触发任何模型请求；它证明的是这条
 `credentialStates` 路径在真实 App 里给出的是真实状态，而不是一直停在 `unknown`。
-这一步在最终 ZIP 上复核过一次（`final-app-credential-readback.json`、
+这一步在从 ZIP 解压出的 App 上复核过一次（`final-app-credential-readback.json`、
 `final-app-credential-state.png`），结论相同：`API Key 已设置` 且网页层没有密码字段。
 截图见 `native-recovery/app-01-credential-state-set.png`、
 `app-02-credential-state-after-list.png` 与 `final-app-credential-state.png`。
+
+> 关于绑定精度：**可执行文件**在每次重新打包后哈希都相同，但 **ZIP 容器本身的字节每次
+> 重打包都会变**（`ditto` 写入时间戳）。所以这里的证据绑的是"可执行文件哈希等于
+> `candidate.appSHA256`"，不是"某一个 ZIP 哈希"；任何声称按 ZIP 哈希绑定的说法都不可复现。
 
 ## 8. 身份一致性检查
 
