@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
 
 /**
  * Guards the Build40 identity tooling itself.
@@ -11,6 +15,45 @@ import {readFileSync} from 'node:fs';
  * hash, plus the earlier-build laundering rule this build depends on.
  */
 const checker = () => readFileSync('scripts/build40-identity-check.mjs', 'utf8');
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const CURRENT_CANDIDATE = 'artifacts/candidate-build40-20261202-final-r4';
+
+function runChecker(args) {
+  const result = spawnSync(process.execPath, ['scripts/build40-identity-check.mjs', '--json', ...args], {
+    cwd: process.cwd(), encoding: 'utf8',
+  });
+  let json;
+  try { json = JSON.parse(result.stdout); } catch { json = { checks: [], failures: [], ok: false }; }
+  return {status: result.status, json, stdout: result.stdout, stderr: result.stderr};
+}
+
+/** Minimal historical freeze fixture: fake App/ZIP bytes plus a self-consistent manifest. */
+function historicalFixture({withBytes = true} = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'maviso-identity-'));
+  const commit = 'a'.repeat(40), tree = 'b'.repeat(40);
+  const app = Buffer.from('MAVISO-HISTORICAL-APP-BYTES\n');
+  const zip = Buffer.from('MAVISO-HISTORICAL-ZIP-BYTES\n');
+  const snapshotDigest = createHash('sha256').update('MAVISO-SOURCE-SNAPSHOT\n1\n' + commit + '\n', 'ascii').digest('hex');
+  if (withBytes) {
+    mkdirSync(join(dir, 'Maviso.app', 'Contents', 'MacOS'), {recursive: true});
+    writeFileSync(join(dir, 'Maviso.app', 'Contents', 'MacOS', 'Maviso'), app);
+    writeFileSync(join(dir, 'Maviso-macos26-arm64.zip'), zip);
+  }
+  writeFileSync(join(dir, 'source-snapshot.json'), JSON.stringify({schemaVersion: 1, sourceCommit: commit, files: []}) + '\n');
+  writeFileSync(join(dir, 'CANDIDATE.json'), JSON.stringify({
+    candidate: {
+      appPath: 'Maviso.app/Contents/MacOS/Maviso', appSHA256: sha256(app), archiveSHA256: sha256(zip),
+      sourceCommit: commit, sourceSnapshotSHA256: snapshotDigest, sourceTree: tree, tag: 'v0.1.5',
+    },
+    generatedAt: '2026-12-02T00:00:00Z', mode: 'local-frozen-candidate', note: 'historical fixture',
+    product: {
+      version: '0.1.5', build: '40', proofOnly: false, notarized: false, signature: 'ad-hoc',
+      appSHA256: sha256(app), archiveSHA256: sha256(zip), zipAppExecutableSHA256: sha256(app),
+    },
+    schemaVersion: 1, sourceFileCount: 0, verificationState: 'NOT_YET_REAL_APP_VERIFIED',
+  }) + '\n');
+  return {dir, cleanup: () => rmSync(dir, {recursive: true, force: true})};
+}
 
 test('Build40 identity checker verifies bytes rather than trusting prose', () => {
   const text = checker();
@@ -47,18 +90,73 @@ test('Build40 identity tooling defaults to the current refreeze, not the superse
   const text = checker();
   // The previous hard-coded 20261201 directory made the documented identity command
   // verify the wrong manifest against the rebuilt App and archive.
-  assert.match(text, /CURRENT_CANDIDATE = 'artifacts\/candidate-build40-20261202-final-r3'/,
-    'the default must be the candidate recorded after the clipboard/identity fix');
+  assert.match(text, /CURRENT_CANDIDATE = 'artifacts\/candidate-build40-20261202-final-r4'/,
+    'the default must be the current refreeze after the r3 evidence-pointer fix');
   assert.match(text, /'--candidate-dir'/,
     're-verifying a recorded historical freeze must be explicit');
   assert.doesNotMatch(text, /artifacts\/candidate-build40-20261201/,
     'the current tool must not point at the superseded candidate');
 
   const note = readFileSync('docs/BUILD-Build40.md', 'utf8');
-  assert.match(note, /artifacts\/candidate-build40-20261202-final-r3/,
+  assert.match(note, /artifacts\/candidate-build40-20261202-final-r4/,
     'the build note must name the current freeze');
   assert.doesNotMatch(note, /artifacts\/candidate-build40-20261201/,
     'the superseded candidate directory must not be presented as the build identity');
+});
+
+
+test('historical --candidate-dir binds retained bytes instead of current dist', () => {
+  const fixture = historicalFixture();
+  try {
+    const result = runChecker(['--candidate-dir', fixture.dir]);
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.equal(result.json.ok, true);
+    assert.ok(result.json.checks.some(check => check.name === 'historical candidate bytes are explicitly bound'));
+    assert.equal(result.json.failures.length, 0);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('historical --candidate-dir fails closed when no recorded bytes are supplied', () => {
+  const fixture = historicalFixture({withBytes: false});
+  try {
+    const result = runChecker(['--candidate-dir', fixture.dir]);
+    assert.notEqual(result.status, 0);
+    assert.equal(result.json.ok, false);
+    assert.match(JSON.stringify(result.json.failures), /historical candidate bytes are available/);
+    assert.doesNotMatch(JSON.stringify(result.json.checks), /App executable bytes match the manifest/,
+      'a missing historical freeze must not fall back to hashing the current dist');
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('historical --candidate-dir refuses current dist bytes and partial --app/--zip pairs', () => {
+  const fixture = historicalFixture({withBytes: false});
+  try {
+    const distPaths = runChecker([
+      '--candidate-dir', fixture.dir,
+      '--app', 'dist/Maviso.app/Contents/MacOS/Maviso',
+      '--zip', 'dist/Maviso-macos26-arm64.zip',
+    ]);
+    assert.notEqual(distPaths.status, 0);
+    assert.match(JSON.stringify(distPaths.json.failures), /historical verification does not use current dist bytes/);
+
+    const partial = runChecker(['--candidate-dir', fixture.dir, '--app', 'dist/Maviso.app/Contents/MacOS/Maviso']);
+    assert.notEqual(partial.status, 0);
+    assert.match(JSON.stringify(partial.json.failures), /--app and --zip must be provided together/);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('default current candidate keeps the 26-check contract', {skip: !existsSync(join(CURRENT_CANDIDATE, 'CANDIDATE.json'))}, () => {
+  const result = runChecker([]);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.equal(result.json.ok, true);
+  assert.equal(result.json.checks.length, 26, 'the default current freeze must keep exactly 26 checks');
+  assert.equal(result.json.failures.length, 0);
 });
 
 test('Build40 checker refuses to launder earlier-build evidence into Build40 acceptance', () => {

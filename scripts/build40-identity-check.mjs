@@ -14,26 +14,38 @@
  * Read-only: hashes files, reads the manifest, parses docs. Never writes, never builds, never
  * touches the network, never launches the App.
  *
- * Usage: node scripts/build40-identity-check.mjs [--json] [--candidate-dir artifacts/candidate-build40-<date>]
- * The default candidate directory is the newest recorded Build40 freeze. Pass
- * --candidate-dir only to re-verify a recorded historical freeze.
+ * Usage: node scripts/build40-identity-check.mjs [--json]
+ *        node scripts/build40-identity-check.mjs --candidate-dir <recorded-dir> [--app <executable>] [--zip <archive>]
+ *
+ * The default candidate directory is the newest recorded Build40 freeze. A historical
+ * --candidate-dir never falls back to the current dist: it must either contain retained
+ * Maviso.app / Maviso-macos26-arm64.zip bytes or receive explicit --app and --zip paths.
  */
-import {readFile, stat} from 'node:fs/promises';
+import {lstat, readFile, stat} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
-import {resolve, dirname} from 'node:path';
+import {resolve, dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const CURRENT_CANDIDATE = 'artifacts/candidate-build40-20261202-final-r3';
-const candidateArg = process.argv.indexOf('--candidate-dir');
-if (candidateArg !== -1 && !process.argv[candidateArg + 1]) throw new Error('--candidate-dir requires a path');
-const CANDIDATE_DIR = resolve(ROOT, candidateArg === -1
-  ? CURRENT_CANDIDATE
-  : process.argv[candidateArg + 1]);
+const CURRENT_CANDIDATE = 'artifacts/candidate-build40-20261202-final-r4';
+
+function pathArgument(name) {
+  const index = process.argv.indexOf(name);
+  if (index === -1) return null;
+  if (!process.argv[index + 1]) throw new Error(name + ' requires a path');
+  return process.argv[index + 1];
+}
+
+const candidatePath = pathArgument('--candidate-dir');
+const explicitAppPath = pathArgument('--app');
+const explicitZipPath = pathArgument('--zip');
+const CANDIDATE_DIR = resolve(ROOT, candidatePath ?? CURRENT_CANDIDATE);
+const IS_CURRENT = CANDIDATE_DIR === resolve(ROOT, CURRENT_CANDIDATE);
+const HISTORICAL = candidatePath !== null && !IS_CURRENT;
 const MANIFEST = resolve(CANDIDATE_DIR, 'CANDIDATE.json');
 const SNAPSHOT = resolve(CANDIDATE_DIR, 'source-snapshot.json');
-const APP = resolve(ROOT, 'dist/Maviso.app/Contents/MacOS/Maviso');
-const ZIP = resolve(ROOT, 'dist/Maviso-macos26-arm64.zip');
+const DIST_APP = resolve(ROOT, 'dist/Maviso.app/Contents/MacOS/Maviso');
+const DIST_ZIP = resolve(ROOT, 'dist/Maviso-macos26-arm64.zip');
 const DOCS = ['docs/BUILD-Build40.md', 'docs/release-notes.md', 'docs/c01-pdf-unsupported-objects.md'];
 
 const failures = [];
@@ -41,16 +53,68 @@ const checks = [];
 const fail = (name, detail) => failures.push({name, detail});
 const pass = (name, detail) => checks.push({name, detail});
 const sha256 = async file => createHash('sha256').update(await readFile(file)).digest('hex');
+const regularFile = async file => {
+  try {
+    const info = await lstat(file);
+    if (info.isSymbolicLink()) return 'symlink';
+    if (!info.isFile()) return 'not a regular file';
+    return null;
+  } catch (error) {
+    return 'unreadable: ' + error.message;
+  }
+};
 const hex = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const oid = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 
 async function main() {
   // The checker must default to the freeze that is actually on disk. Pointing it at a
   // superseded candidate silently verifies the wrong bytes against the wrong manifest.
-  const isCurrent = CANDIDATE_DIR === resolve(ROOT, CURRENT_CANDIDATE);
-  if (isCurrent) pass('candidate directory is the current Build40 freeze', CANDIDATE_DIR);
-  else if (candidateArg !== -1) pass('candidate directory is an explicit historical freeze', CANDIDATE_DIR);
-  else fail('candidate directory is the current Build40 freeze', 'unexpected default ' + CANDIDATE_DIR);
+  if (IS_CURRENT) {
+    pass('candidate directory is the current Build40 freeze', CANDIDATE_DIR);
+    if (explicitAppPath || explicitZipPath) {
+      fail('current candidate uses the staged dist bytes', '--app/--zip are only for a historical --candidate-dir');
+      return report();
+    }
+  } else {
+    pass('candidate directory is an explicit historical freeze', CANDIDATE_DIR);
+    if (Boolean(explicitAppPath) !== Boolean(explicitZipPath)) {
+      fail('historical candidate bytes are explicitly supplied', '--app and --zip must be provided together');
+      return report();
+    }
+  }
+  let APP = DIST_APP;
+  let ZIP = DIST_ZIP;
+  if (HISTORICAL) {
+    if (explicitAppPath) {
+      APP = resolve(ROOT, explicitAppPath);
+      ZIP = resolve(ROOT, explicitZipPath);
+    } else {
+      const retainedApp = join(CANDIDATE_DIR, 'Maviso.app', 'Contents', 'MacOS', 'Maviso');
+      const retainedZip = join(CANDIDATE_DIR, 'Maviso-macos26-arm64.zip');
+      const appInfo = await regularFile(retainedApp);
+      const zipInfo = await regularFile(retainedZip);
+      if (appInfo || zipInfo) {
+        fail('historical candidate bytes are available', 'candidate dir retains no regular App/ZIP (' +
+          [appInfo, zipInfo].filter(Boolean).join('; ') +
+          '); pass --app and --zip with the recorded bytes. Current dist is never used for historical verification.');
+        return report();
+      }
+      APP = retainedApp;
+      ZIP = retainedZip;
+    }
+    if (APP === DIST_APP || ZIP === DIST_ZIP) {
+      fail('historical verification does not use current dist bytes', APP + ' / ' + ZIP);
+      return report();
+    }
+    for (const [label, file] of [['App executable', APP], ['archive', ZIP]]) {
+      const problem = await regularFile(file);
+      if (problem) {
+        fail('historical ' + label + ' is a regular non-symlink file', problem);
+        return report();
+      }
+    }
+    pass('historical candidate bytes are explicitly bound', APP + ' / ' + ZIP);
+  }
   let manifest;
   try {
     manifest = JSON.parse(await readFile(MANIFEST, 'utf8'));
