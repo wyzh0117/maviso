@@ -101,6 +101,57 @@ final class FormalExportSyncTests: XCTestCase {
         try sync.confirmAuxiliaryNotice()
     }
 
+    // The baseline notice read can fail independently of the current read. A nil baseline
+    // must remain unknown, not collapse to "", or a later stale notice becomes a false
+    // notice_changed_without_destination after the worker and file checks already passed.
+    func testUnknownBaselineNoticeStaysNeutralForEveryCurrentValue() throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let approved = try approvedDirectory(root)
+        let baseline = try FormalExportBaseline.capture(approvedDirectory: approved, noticeText: nil)
+        XCTAssertNil(baseline.noticeText, "a failed pre-click notice read must stay nil")
+        let sync = try FormalExportSync(approvedDirectory: approved, destinationName: destinationName,
+                                        requestID: requestID, files: files(payloads), baseline: baseline)
+
+        XCTAssertEqual(sync.poll(noticeText: oldNotice), .waiting(.newDestinationDirectory))
+        XCTAssertEqual(sync.observation?.noticeState, .unknown,
+                       "an unreadable baseline must stay neutral when the current notice is the stale one")
+        XCTAssertNoThrow(try sync.confirmAuxiliaryNotice())
+
+        XCTAssertEqual(sync.poll(noticeText: nil), .waiting(.newDestinationDirectory))
+        XCTAssertEqual(sync.observation?.noticeState, .unknown)
+        XCTAssertNoThrow(try sync.confirmAuxiliaryNotice())
+
+        XCTAssertEqual(sync.poll(noticeText: newNotice), .waiting(.newDestinationDirectory))
+        XCTAssertEqual(sync.observation?.noticeState, .unknown,
+                       "an unreadable baseline stays neutral for any later current value")
+        XCTAssertNoThrow(try sync.confirmAuxiliaryNotice())
+
+        // Prove nil is not the same as a successful read that returned an empty baseline.
+        // An empty baseline plus a non-empty stale notice remains a real change.
+        let emptyBaseline = FormalExportBaseline(existingDirectories: [], fileCounts: [:], noticeText: "")
+        let emptySync = try FormalExportSync(approvedDirectory: approved, destinationName: destinationName,
+                                             requestID: requestID, files: files(payloads), baseline: emptyBaseline)
+        XCTAssertEqual(emptySync.poll(noticeText: oldNotice), .waiting(.newDestinationDirectory))
+        XCTAssertEqual(emptySync.observation?.noticeState, .changedWithoutDestination)
+        XCTAssertThrowsError(try emptySync.confirmAuxiliaryNotice()) { error in
+            XCTAssertEqual((error as? FormalExportSyncFailure)?.category, .noticeChangedWithoutDestination)
+        }
+
+        // The completion gate itself is unchanged: files, two stable polls, worker receipt
+        // and the final SHA/count verification must still all pass with the old notice.
+        try write(payloads, to: approved.appendingPathComponent(destinationName))
+        XCTAssertEqual(sync.poll(noticeText: oldNotice), .waiting(.fileStability))
+        XCTAssertEqual(sync.poll(noticeText: oldNotice), .waiting(.workerReceipt))
+        try sync.recordWorkerReceipt(requestID: requestID, response: workerReceipt())
+        XCTAssertEqual(sync.poll(noticeText: oldNotice), .complete)
+        XCTAssertEqual(sync.observation?.noticeState, .unknown)
+        XCTAssertNoThrow(try sync.confirmAuxiliaryNotice())
+        let verified = try sync.verify()
+        XCTAssertEqual(verified.count, payloads.count)
+        XCTAssertEqual(verified.map(\.sha256), files(payloads).map(\.sha256))
+    }
+
     // Green counterpart of the RED assertion that a stable file set alone completed the
     // wait. Completion now also requires this request's resolved worker success receipt.
     func testStableFilesWaitForThisExportsWorkerReceipt() throws {

@@ -145,9 +145,12 @@ public enum FormalExportNoticeState: String, Sendable {
     case changedWithoutDestination = "changed_without_destination"
 
     init(baseline: String?, current: String?, destinationName: String) {
-        let baselineText = (baseline ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        // A failed auxiliary read (nil) or an absent notice is neutral evidence. It must
-        // never turn a destination that already passed into notice_changed_without_destination.
+        // A failed pre-click read is not the same as a successful read that returned "".
+        // Once the baseline is unknown, every later current value is neutral auxiliary
+        // evidence and must never turn a successful destination into a false change failure.
+        guard let rawBaseline = baseline else { self = .unknown; return }
+        let baselineText = rawBaseline.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A failed current read is also neutral evidence.
         guard let rawCurrent = current else { self = .unknown; return }
         let currentText = rawCurrent.trimmingCharacters(in: .whitespacesAndNewlines)
         if currentText.isEmpty { self = baselineText.isEmpty ? .absent : .unknown }

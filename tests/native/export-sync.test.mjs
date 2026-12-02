@@ -101,14 +101,20 @@ test('the format contract asserts 16/15/15/14 against the manifest and the actua
 
 test('a failed auxiliary notice read is unknown/neutral and the baseline fails closed', () => {
   assert.match(sync, /case unknown/);
+  assert.match(sync, /guard let rawBaseline = baseline else \{ self = \.unknown; return \}/);
   assert.match(sync, /guard let rawCurrent = current else \{ self = \.unknown; return \}/);
   assert.match(sync, /self = baselineText\.isEmpty \? \.absent : \.unknown/);
   assert.match(sync, /baselineUnreadable/);
   assert.match(sync, /guard isDirectory\.boolValue else \{ throw FormalExportSyncFailure\.baselineUnreadable\(\) \}/);
   assert.doesNotMatch(sync, /let children = try\? manager\.contentsOfDirectory/, 'baseline enumeration errors must not be swallowed');
   assert.ok(syncTests.includes('testAuxiliaryNoticeReadFailureAndEmptyNoticeAreNeutral'));
-  assert.ok(syncTests.includes('testBaselineCaptureFailsClosedWhenApprovedPathIsNotADirectory'));
+  assert.ok(syncTests.includes('testUnknownBaselineNoticeStaysNeutralForEveryCurrentValue'),
+            'the baseline-nil regression test must exist');
+  assert.ok(syncTests.includes('XCTAssertNil(baseline.noticeText'),
+            'the baseline-nil test must prove the read stayed nil');
   assert.ok(syncTests.includes('XCTAssertNoThrow(try sync.confirmAuxiliaryNotice())'));
+  assert.ok(syncTests.includes('let emptyBaseline = FormalExportBaseline'),
+            'nil must remain distinct from a successful empty baseline');
 });
 
 test('export-sync failures keep sanitized stage, wait object and missing category diagnostics', () => {
@@ -136,6 +142,7 @@ test('deterministic export-sync regression tests cover the RED scenario, receipt
     'testStaleNoticeDoesNotCompleteAndTheWaitObservesThisExportsNewFiles',
     'testChangedNoticeMustIdentifyThisExport',
     'testAuxiliaryNoticeReadFailureAndEmptyNoticeAreNeutral',
+    'testUnknownBaselineNoticeStaysNeutralForEveryCurrentValue',
     'testStableFilesWaitForThisExportsWorkerReceipt',
     'testWorkerReceiptMustMatchRequestDestinationAndFileCount',
     'testDestinationThatExistedBeforeTheClickIsRejectedInsteadOfReused',
