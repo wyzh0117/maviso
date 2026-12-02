@@ -15,6 +15,15 @@ final class FormalPlanDiagnosisArtifactTests:XCTestCase{
     }
     private func source(_ home:URL)->URL{home.appendingPathComponent(FormalPlanDiagnosisArtifact.fileName)}
     private func destination(_ output:URL)->URL{output.appendingPathComponent(FormalPlanDiagnosisArtifact.fileName)}
+    private func writeActualNodeDiagnosis(_ mode:String,home:URL)throws{
+        let repository=URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let probe=repository.appendingPathComponent("tests/fixtures/generation/plan-diagnosis-node-probe.ts")
+        let process=Process(),errors=Pipe();process.executableURL=URL(fileURLWithPath:"/usr/bin/env")
+        process.arguments=["node",probe.path,mode,home.path];process.standardError=errors
+        try process.run();process.waitUntilExit()
+        let detail=String(decoding:errors.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self)
+        XCTAssertEqual(process.terminationStatus,0,"offline Node \(mode) probe failed: \(detail)")
+    }
 
     func testCopiesSupportedDiagnosisAsPrivateOrdinaryFile()throws{
         let(root,output,home)=try workspace();defer{try? FileManager.default.removeItem(at:root)}
@@ -45,7 +54,8 @@ final class FormalPlanDiagnosisArtifactTests:XCTestCase{
     }
     func testRejectsMalformedOrUnsupportedDiagnosis()throws{
         let(root,output,home)=try workspace();defer{try? FileManager.default.removeItem(at:root)}
-        for data in [try diagnosis(code:"invalid_plan"),try diagnosis(schema:"other.schema"),try Data("not json".utf8)]{
+        let isolatedSurrogate=Data(#"{"schema":"maviso.formal.plan-rejection.v1","code":"unsupported_body","firstFailure":{"pageId":"\ud800","pageIndex":0,"itemIndex":0}}"#.utf8)
+        for data in [try diagnosis(code:"invalid_plan"),try diagnosis(schema:"other.schema"),Data("not json".utf8),isolatedSurrogate]{
             try data.write(to:source(home))
             XCTAssertThrowsError(try FormalPlanDiagnosisArtifact.copy(workerHome:home,output:output))
             XCTAssertFalse(FileManager.default.fileExists(atPath:destination(output).path))
@@ -64,6 +74,28 @@ final class FormalPlanDiagnosisArtifactTests:XCTestCase{
         let previous=Data("previous evidence".utf8);try previous.write(to:destination(output))
         XCTAssertThrowsError(try FormalPlanDiagnosisArtifact.copy(workerHome:home,output:output))
         XCTAssertEqual(try Data(contentsOf:destination(output)),previous)
+    }
+    func testCopiesActualNodeOrdinaryUnicodeDiagnosis()throws{
+        let(root,output,home)=try workspace();defer{try? FileManager.default.removeItem(at:root)}
+        try writeActualNodeDiagnosis("ordinary",home:home)
+        XCTAssertEqual(try FormalPlanDiagnosisArtifact.copy(workerHome:home,output:output),.copied)
+        let data=try Data(contentsOf:destination(output)),object=try XCTUnwrap(try JSONSerialization.jsonObject(with:data) as? [String:Any])
+        XCTAssertLessThanOrEqual(data.count,Int(FormalPlanDiagnosisArtifact.maximumBytes));XCTAssertNotEqual(object["truncated"] as? Bool,true)
+        let first=try XCTUnwrap(object["firstFailure"] as? [String:Any]),failures=try XCTUnwrap(object["allFailures"] as? [[String:Any]])
+        XCTAssertEqual(first["raw"] as? String,String(repeating:"a",count:599)+"😀tail")
+        XCTAssertEqual(failures.first?["raw"] as? String,String(repeating:"a",count:599)+"😀…[truncated]")
+        XCTAssertEqual(failures.first?["rawTruncated"] as? Bool,true)
+    }
+    func testCopiesActualNodeSlimUnicodeDiagnosisAtByteLimitFallback()throws{
+        let(root,output,home)=try workspace();defer{try? FileManager.default.removeItem(at:root)}
+        try writeActualNodeDiagnosis("slim",home:home)
+        XCTAssertEqual(try FormalPlanDiagnosisArtifact.copy(workerHome:home,output:output),.copied)
+        let data=try Data(contentsOf:destination(output)),object=try XCTUnwrap(try JSONSerialization.jsonObject(with:data) as? [String:Any])
+        XCTAssertLessThanOrEqual(data.count,Int(FormalPlanDiagnosisArtifact.maximumBytes));XCTAssertEqual(object["truncated"] as? Bool,true)
+        let truncation=try XCTUnwrap(object["truncation"] as? [String:Any]),originalBytes=try XCTUnwrap(truncation["originalBytes"] as? NSNumber)
+        XCTAssertGreaterThan(originalBytes.int64Value,Int64(FormalPlanDiagnosisArtifact.maximumBytes))
+        let first=try XCTUnwrap(object["firstFailure"] as? [String:Any]),raw=try XCTUnwrap(first["raw"] as? String)
+        XCTAssertTrue(raw.contains("😀"));XCTAssertEqual(first["rawTruncated"] as? Bool,true)
     }
     func testRejectsFIFOSourceWithoutWaitingForAWriter()throws{
         let(root,output,home)=try workspace();defer{try? FileManager.default.removeItem(at:root)}

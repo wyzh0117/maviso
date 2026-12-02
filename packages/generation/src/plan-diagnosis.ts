@@ -48,9 +48,35 @@ export interface PlanDiagnosisContext{
 }
 
 function record(value:unknown):value is Record<string,unknown>{return!!value&&typeof value==='object'&&!Array.isArray(value);}
-function text(value:unknown,max:number):string{return typeof value==='string'?value.slice(0,max):'';}
-function bounded(value:string,max:number):{text:string;truncated:boolean}{return value.length<=max?{text:value,truncated:false}:{text:value.slice(0,max)+'\u2026[truncated]',truncated:true};}
-function uniqueBounded(values:string[],maxItems:number,maxChars:number):string[]{const seen=new Set<string>(),result:string[]=[];for(const value of values){if(result.length>=maxItems)break;const trimmed=value.slice(0,maxChars);if(!seen.has(trimmed)){seen.add(trimmed);result.push(trimmed);}}return result;}
+const TRUNCATION_MARK='\u2026[truncated]';
+const graphemes=new Intl.Segmenter('en',{granularity:'grapheme'});
+
+/** Replace only unpaired surrogates; valid pairs and every other scalar stay unchanged. */
+export function wellFormedDiagnosisText(value:string):string{
+ let result='';for(let index=0;index<value.length;index++){
+  const code=value.charCodeAt(index);
+  if(code>=0xD800&&code<=0xDBFF){
+   const next=index+1<value.length?value.charCodeAt(index+1):0;
+   if(next>=0xDC00&&next<=0xDFFF){result+=value[index]+value[index+1];index++;}else result+='\uFFFD';
+  }else result+=code>=0xDC00&&code<=0xDFFF?'\uFFFD':value[index];
+ }
+ return result;
+}
+
+/** Bound by Unicode scalars without splitting a grapheme. The marker is added
+ * only for actual length truncation; U+FFFD replacement is not mislabeled. */
+export function boundDiagnosisText(value:string,maxScalars:number):{text:string;truncated:boolean}{
+ const safe=wellFormedDiagnosisText(value);let text='',count=0,truncated=false;
+ for(const part of graphemes.segment(safe)){
+  const length=Array.from(part.segment).length;
+  if(count+length>maxScalars){truncated=true;break;}
+  text+=part.segment;count+=length;
+ }
+ return {text:truncated?text+TRUNCATION_MARK:text,truncated};
+}
+function text(value:unknown,max:number):string{return typeof value==='string'?boundDiagnosisText(value,max).text:'';}
+function bounded(value:string,max:number):{text:string;truncated:boolean}{return boundDiagnosisText(value,max);}
+function uniqueBounded(values:string[],maxItems:number,maxChars:number):string[]{const seen=new Set<string>(),result:string[]=[];for(const value of values){if(result.length>=maxItems)break;const trimmed=bounded(value,maxChars).text;if(!seen.has(trimmed)){seen.add(trimmed);result.push(trimmed);}}return result;}
 
 function flagsFor(raw:string):RejectionFlags{
  return {
@@ -63,9 +89,14 @@ function flagsFor(raw:string):RejectionFlags{
  };
 }
 
-function windowFor(text:string,mismatch:number):string{
- const center=Math.max(0,Math.min(mismatch,text.length)),radius=Math.floor(MAX_WINDOW_CHARS/2),start=Math.max(0,center-radius),end=Math.min(text.length,center+radius);
- return (start>0?'\u2026':'')+text.slice(start,end)+(end<text.length?'\u2026':'');
+function windowFor(value:string,mismatch:number):string{
+ const text=wellFormedDiagnosisText(value),center=Math.max(0,Math.min(mismatch,text.length)),radius=Math.floor(MAX_WINDOW_CHARS/2),start=Math.max(0,center-radius),end=Math.min(text.length,center+radius);let window='';
+ for(const part of graphemes.segment(text)){
+  const segmentStart=part.index,segmentEnd=segmentStart+part.segment.length;
+  if(segmentEnd<=start)continue;if(segmentStart>=end)break;
+  if(segmentStart>=start&&segmentEnd<=end)window+=part.segment;
+ }
+ return (start>0?'\u2026':'')+window+(end<text.length?'\u2026':'');
 }
 
 function nearestEvidence(normalized:string,evidence:EvidencePart[]):NearestEvidence[]{
@@ -73,7 +104,7 @@ function nearestEvidence(normalized:string,evidence:EvidencePart[]):NearestEvide
   const evidence=part.text,minimum=Math.min(normalized.length,evidence.length);
   let commonPrefix=0;while(commonPrefix<minimum&&normalized[commonPrefix]===evidence[commonPrefix])commonPrefix++;
   let commonSuffix=0;while(commonSuffix<minimum-commonPrefix&&normalized[normalized.length-1-commonSuffix]===evidence[evidence.length-1-commonSuffix])commonSuffix++;
-  return {partIndex,kind:part.kind,id:part.id,field:part.field,normalizedLength:evidence.length,commonPrefix,commonSuffix,firstMismatch:commonPrefix,bodyWindow:windowFor(normalized,commonPrefix),evidenceWindow:windowFor(evidence,commonPrefix)};
+  return {partIndex,kind:text(part.kind,40),id:text(part.id,120),field:text(part.field,80),normalizedLength:evidence.length,commonPrefix,commonSuffix,firstMismatch:commonPrefix,bodyWindow:windowFor(normalized,commonPrefix),evidenceWindow:windowFor(evidence,commonPrefix)};
  });
  candidates.sort((left,right)=>(right.commonPrefix+right.commonSuffix)-(left.commonPrefix+left.commonSuffix)||left.partIndex-right.partIndex);
  return candidates.slice(0,MAX_EVIDENCE_CANDIDATES);

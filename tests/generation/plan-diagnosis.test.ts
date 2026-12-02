@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validatePlan,planGeneration,generate} from '../../packages/generation/src/index.ts';
-import type {PlanRejectionDiagnosis} from '../../packages/generation/src/plan-diagnosis.ts';
+import {diagnoseUnsupportedBody,type PlanRejectionDiagnosis} from '../../packages/generation/src/plan-diagnosis.ts';
 import {formalEvidenceRequest,formalEvidencePlan,formalPlanWithBody,FORMAL_DECODED_WEB_TITLE,FORMAL_ENTITY_WEB_TITLE,FORMAL_RAW_HTML_WEB_TITLE,FORMAL_PARAPHRASE,FORMAL_QUOTE,FORMAL_TABLE_TEXT} from '../fixtures/generation/formal-evidence.ts';
 
 const FORBIDDEN_KEYS=/^(?:messages?|headers?|authorization|api[-_]?key|credential|credentials|connection|connectionId|baseURL|baseUrl|secret)$/i;
@@ -21,6 +21,25 @@ function collectForbiddenKeys(value:unknown,path:string,found:string[]):void{
  if(Array.isArray(value)){value.forEach((entry,index)=>collectForbiddenKeys(entry,path+'['+index+']',found));return;}
  if(!value||typeof value!=='object')return;
  for(const [key,child] of Object.entries(value as Record<string,unknown>)){if(FORBIDDEN_KEYS.test(key))found.push(path?path+'.'+key:key);collectForbiddenKeys(child,path?path+'.'+key:key,found);}
+}
+
+function assertWellFormedStrings(value:unknown):void{
+ if(typeof value==='string'){
+  for(let index=0;index<value.length;index++){
+   const code=value.charCodeAt(index);
+   if(code>=0xD800&&code<=0xDBFF){assert.ok(index+1<value.length&&value.charCodeAt(index+1)>=0xDC00&&value.charCodeAt(index+1)<=0xDFFF,'high surrogate must have its pair');index++;}
+   else assert.ok(code<0xDC00||code>0xDFFF,'low surrogate must follow its pair');
+  }
+  return;
+ }
+ if(Array.isArray(value)){value.forEach(assertWellFormedStrings);return;}
+ if(value&&typeof value==='object')for(const [key,child] of Object.entries(value)){assertWellFormedStrings(key);assertWellFormedStrings(child);}
+}
+
+function diagnoseRaw(raw:string,evidence='adopted evidence'):PlanRejectionDiagnosis{
+ const request=formalEvidenceRequest();
+ const plan={title:'Synthetic',pages:[{id:'page',title:'Page',body:[raw],blockIds:[],mediaIds:[]} ]};
+ return diagnoseUnsupportedBody(plan,request,{evidence:[{kind:'source',id:'evidence',field:'text',text:evidence}],adoptedUrls:new Set(),supportedNumbers:new Set(),normalize:value=>value.normalize('NFKC'),numbersIn:()=>[],now:()=>new Date('2026-12-02T00:00:00Z')});
 }
 
 test('near-exact entity, raw HTML and paraphrase are rejected while decoded text and normalization pass',()=>{
@@ -166,4 +185,40 @@ test('production callers without a callback receive no diagnosis and the same re
  assert.equal(first.error.code,'unsupported_body');
  assert.equal(first.error.message,second.error.message);
  assert.equal(first.calls,1);
+});
+
+test('ordinary allFailures truncation retains the whole emoji at the 600-scalar boundary',async()=>{
+ const body='a'.repeat(599)+'😀'+'tail';let diagnosis:PlanRejectionDiagnosis|undefined;
+ const {error,calls}=await rejectWith(formalPlanWithBody(4,body),value=>{diagnosis=value;});
+ assert.equal(error.code,'unsupported_body');assert.equal(calls,1);
+ assert.equal(diagnosis!.firstFailure.raw,body);
+ assert.equal(diagnosis!.firstFailure.rawTruncated,false);
+ assert.equal(diagnosis!.allFailures[0].raw,'a'.repeat(599)+'😀…[truncated]');
+ assert.equal(diagnosis!.allFailures[0].rawTruncated,true);
+ assertWellFormedStrings(JSON.parse(JSON.stringify(diagnosis)));
+});
+
+test('nearest evidence windows cannot end in half of a surrogate pair',()=>{
+ const diagnosis=diagnoseRaw('unsupported body','x'.repeat(119)+'😀'+'tail');
+ assert.equal(diagnosis.firstFailure.nearestEvidence.length,1);
+ assert.ok(diagnosis.firstFailure.nearestEvidence[0].evidenceWindow.endsWith('…'));
+ assertWellFormedStrings(JSON.parse(JSON.stringify(diagnosis)));
+});
+
+test('grapheme truncation keeps combining sequences and isolated surrogates become replacements',()=>{
+ const combined=diagnoseRaw('a'.repeat(599)+'e\u0301'+'tail');
+ assert.equal(combined.allFailures[0].raw,'a'.repeat(599)+'…[truncated]','do not strand a combining mark or emit only its base');
+ assert.equal(combined.allFailures[0].rawTruncated,true);
+ const isolated=diagnoseRaw('left\uD800right\uDC00😀');
+ assert.equal(isolated.firstFailure.raw,'left\uFFFDright\uFFFD😀');
+ assert.equal(isolated.firstFailure.rawTruncated,false,'Unicode replacement is not misreported as length truncation');
+ assertWellFormedStrings(JSON.parse(JSON.stringify({combined,isolated})));
+});
+
+test('bounded URL lists retain a complete scalar at their truncation boundary',()=>{
+ const url='https://example.com/'+'a'.repeat(491)+'😀'+'tail';
+ const diagnosis=diagnoseRaw(url);
+ assert.equal(diagnosis.firstFailure.urlsNotAdopted.length,1);
+ assert.ok(diagnosis.firstFailure.urlsNotAdopted[0].includes('😀'));
+ assertWellFormedStrings(JSON.parse(JSON.stringify(diagnosis)));
 });

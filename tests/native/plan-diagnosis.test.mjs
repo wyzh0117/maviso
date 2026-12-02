@@ -40,6 +40,9 @@ test('the worker writes only inside a real formal HOME with the fixed bounded pa
  const service=readFileSync(servicePath,'utf8'),sink=readFileSync(sinkPath,'utf8');
  assert.match(service,/scope==='formal-keychain-ui-v1'/, 'formal scope must be checked exactly');
  assert.match(service,/onPlanRejected:this\.#formalAcceptance\?this\.#planDiagnosticSink:undefined/,'non-formal jobs must not even install the sink');
+ assert.match(service,/this\.#formalAcceptance=false;const nextFetch=/,'every initialization attempt must start without formal capability');
+ const recovery=service.indexOf('recovery=await store.recovery()'),activation=service.indexOf('this.#formalAcceptance=formalAcceptance');
+ assert.ok(recovery>=0&&activation>recovery,'formal capability must activate only after complete initialization');
  assert.match(service,/writePlanDiagnosisFile\(process\.env\.HOME,diagnosis\)/);
  assert.match(sink,/PLAN_DIAGNOSIS_FILE='plan-validation-diagnosis\.json'/);
  assert.match(sink,/MAX_PLAN_DIAGNOSIS_BYTES=GENERATION_MAX/);
