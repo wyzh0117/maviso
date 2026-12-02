@@ -55,3 +55,57 @@ test('formal-only acceptance arms a global watchdog that cannot be blocked by th
   // The deadline is a last resort, not the normal success path: the result still exits explicitly.
   assert.match(formal, /exit\(allPassed \? 0:1\)/);
 });
+
+test('the formal-only watchdog is an idle deadline, not a whole-run budget', () => {
+  const diagnostics = readFileSync('apps/macos/Tests/MavisoIntegrationTest/RuntimeDiagnostics.swift', 'utf8');
+  const main = readFileSync('apps/macos/Tests/MavisoIntegrationTest/main.swift', 'utf8');
+  const formalStart = diagnostics.indexOf('func startFormalOnlyWatchdog');
+  const watchdog = diagnostics.slice(formalStart, diagnostics.indexOf('func startFullAcceptanceWatchdog', formalStart));
+
+  // A fixed cumulative deadline aborted a healthy 11-request run at 720 s, before its
+  // remaining permitted work could finish. Progress must therefore refresh the deadline.
+  assert.match(watchdog, /idleSeconds:Double=600/, 'the idle deadline must be explicit');
+  assert.match(watchdog, /hardCeilingSeconds:Double=7200/, 'a finite absolute ceiling must remain');
+  assert.doesNotMatch(watchdog, /asyncAfter\(deadline:\.now\(\)\+seconds\)/,
+    'the old single fixed timer is what killed a legitimate run');
+  assert.match(diagnostics, /func progress\(\)/, 'the flow needs a progress entry point');
+  assert.match(main, /func mark\(_ stage:String\)\{[^}]*FormalOnlyWatchdog\.shared\.progress\(\)/,
+    'every recorded native stage must report progress');
+  assert.match(diagnostics, /reason .*idle deadline|no progress within the idle deadline/,
+    'a stalled stage must still produce a distinct sanitized diagnostic');
+});
+
+test('an interrupted credential-bearing run reports cleanup honestly', () => {
+  const script = readFileSync('scripts/native-integration-test.sh', 'utf8');
+  assert.match(script, /interrupted_but_cleaned/,
+    'a watchdog-interrupted run with confirmed Keychain absence must not be reported as failed');
+  assert.match(script, /recovered=recovery_state in \{'confirmed_absent','recovered_and_absent'\}/);
+  assert.match(script, /session_removed=not session\.exists\(\)/);
+  assert.match(script, /failed\\n' > "\$OUT\/session-credential-cleanup\.txt";status=1/,
+    'a genuinely uncleaned run must still fail');
+
+  // A watchdog exit(124) bypasses the in-process removal of the temporary public config, so
+  // the interrupted path must remove it itself -- otherwise interrupted_but_cleaned could
+  // never be reached and a real cleanup would still be reported as failed.
+  assert.match(script, /rm -rf -- "\$OUT\/private-test-session"/,
+    'the interrupted path must remove the temporary public config it did not get to remove');
+  assert.match(script, /\[\[ -L "\$OUT\/private-test-session" \|\| ! -d "\$OUT\/private-test-session" \]\]/,
+    'a symlinked or non-directory session root must never be deleted recursively');
+});
+
+test('the idle deadline stays clear of the longest legitimate generation wait', () => {
+  const diagnostics = readFileSync('apps/macos/Tests/MavisoIntegrationTest/RuntimeDiagnostics.swift', 'utf8');
+  const gate = readFileSync('apps/macos/Tests/MavisoIntegrationTest/FormalLiveGate.swift', 'utf8');
+  const idle = Number(/idleSeconds:Double=(\d+)/.exec(diagnostics)?.[1]);
+  const ceiling = Number(/hardCeilingSeconds:Double=(\d+)/.exec(diagnostics)?.[1]);
+  const generationWait = Number(/terminalSeconds:kind=="generate" \? (\d+)/.exec(gate)?.[1]);
+
+  assert.ok(Number.isFinite(idle) && Number.isFinite(generationWait),
+    'both the idle deadline and the generation wait must stay machine-readable');
+  assert.ok(idle > generationWait,
+    'a single generation job must be allowed to finish before the idle deadline can fire');
+  assert.ok(idle - generationWait >= 120,
+    'keep a real margin over the longest legitimate silent interval');
+  assert.ok(ceiling > idle && ceiling >= 4 * 1200,
+    'the absolute ceiling must be a finite, generously sized bound, not a second idle timer');
+});

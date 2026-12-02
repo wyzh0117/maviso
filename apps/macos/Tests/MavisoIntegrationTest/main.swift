@@ -63,7 +63,7 @@ struct AcceptanceModelTarget{
             else{await run()}
         }
     }
-    func mark(_ stage:String){print("STAGE \(stage)");try? Data(stage.utf8).write(to:output.appendingPathComponent("runtime-stage.txt"))}
+    func mark(_ stage:String){print("STAGE \(stage)");try? Data(stage.utf8).write(to:output.appendingPathComponent("runtime-stage.txt"));FormalOnlyWatchdog.shared.progress()}
     func record(_ name:String,_ pass:Bool,_ detail:String=""){let recordedName=arguments.contains("--formal-offline") ? "OFFLINE / "+name:name;checks.append(IntegrationCheck(name:recordedName,passed:pass,detail:detail));print("\(pass ? "PASS":"FAIL") \(recordedName): \(detail)")}
     func pause(_ milliseconds:UInt64=200)async{try? await Task.sleep(nanoseconds:milliseconds*1_000_000)}
     func evaluate(_ view:WKWebView,_ script:String)async throws->Any?{

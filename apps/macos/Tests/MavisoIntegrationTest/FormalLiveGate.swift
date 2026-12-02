@@ -225,6 +225,7 @@ func formalAcceptancePolicy(maximum:Int,origin:String,pathPrefix:String)->[Strin
    controller=WorkspaceWindowController(workspaceRoot:resources.appendingPathComponent("Workspace"),hostServices:host,themePreferences:FormalTheme());controller.present()
    try await wait("actual candidate React workspace"){(try? await self.evaluate(self.controller.workspace,"!!document.querySelector('.workspace-grid')")) as? Bool==true}
    gate=try await runFormalNativeGate(secret:secret,scope:owned,target:modelTarget);succeeded=true
+   FormalOnlyWatchdog.shared.progress()
    record("formal native flow",true,"Completed every bounded scenario through the actual native host; the dispatch ledger and budget validated inside the gate")
   }catch{
    gate["http"]=controller == nil ? []:(try? await actualHTTPRequests()) ?? []

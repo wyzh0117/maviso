@@ -69,19 +69,54 @@ cleanup(){
  fi
  if [[ "$ORIGINAL" == absent ]];then defaults delete com.apple.universalaccess reduceTransparency 2>/dev/null || true;else defaults write com.apple.universalaccess reduceTransparency -bool "$ORIGINAL" 2>/dev/null || true;fi
  if [[ -n "$NATIVE_SECRET" ]];then
-  if python3 - "$OUT/results.json" "$OUT/private-test-session" "$FORMAL_LIVE" <<'PY'
+  # An interrupted run (watchdog deadline, host termination) never reaches the in-process
+  # removal of the temporary public model config. That directory holds no credential, so it
+  # is removed here -- but only after refusing symlinks and anything outside this run root --
+  # and only then may the run be reported as interrupted-but-cleaned.
+  if [[ -e "$OUT/private-test-session" || -L "$OUT/private-test-session" ]];then
+   if [[ -L "$OUT/private-test-session" || ! -d "$OUT/private-test-session" ]];then
+    printf 'failed\n' > "$OUT/session-credential-cleanup.txt";status=1;cleanup_verdict=failed
+   else
+    rm -rf -- "$OUT/private-test-session" || { printf 'failed\n' > "$OUT/session-credential-cleanup.txt";status=1;cleanup_verdict=failed; }
+   fi
+  fi
+  if [[ "${cleanup_verdict:-}" != failed ]];then
+  cleanup_verdict="$(python3 - "$OUT/results.json" "$OUT/private-test-session" "$FORMAL_LIVE" <<'PY'
 import json,pathlib,sys
-result=json.loads(pathlib.Path(sys.argv[1]).read_text())
-gate=result.get('liveModelGate',{})
+results=pathlib.Path(sys.argv[1])
+recovery=results.with_name('keychain-recovery.txt')
+session=pathlib.Path(sys.argv[2])
 formal=sys.argv[3]=='1'
-assert gate.get('status')=='passed'
-assert gate.get('credentialStore')==('unique temporary real Keychain item' if formal else 'in-memory native test session')
-assert gate.get('credentialCleanup')==('deleted and absent' if formal else 'cleared')
-if not formal:assert gate.get('keychainPersistence')=='not used'
-assert not pathlib.Path(sys.argv[2]).exists(), 'temporary public model config and session root must be removed'
-assert pathlib.Path(sys.argv[1]).with_name('keychain-recovery.txt').read_text().strip() in {'confirmed_absent','recovered_and_absent'}, 'post-run Keychain absence was not confirmed'
+recovery_state=(recovery.read_text().strip() if recovery.is_file() else '')
+recovered=recovery_state in {'confirmed_absent','recovered_and_absent'}
+session_removed=not session.exists()
+if not results.is_file():
+    # An interrupted run (watchdog deadline, host termination) cannot write results.json.
+    # Its credential state must still be reported honestly: cleaned only when Keychain
+    # absence was positively confirmed and the temporary session root is gone.
+    print('interrupted_but_cleaned' if recovered and session_removed else 'failed')
+    raise SystemExit(0)
+try:
+    result=json.loads(results.read_text())
+except Exception:
+    print('failed')
+    raise SystemExit(0)
+gate=result.get('liveModelGate',{}) if isinstance(result,dict) else {}
+if not isinstance(gate,dict):gate={}
+ok=(gate.get('status')=='passed'
+    and gate.get('credentialStore')==('unique temporary real Keychain item' if formal else 'in-memory native test session')
+    and gate.get('credentialCleanup')==('deleted and absent' if formal else 'cleared')
+    and (formal or gate.get('keychainPersistence')=='not used')
+    and session_removed and recovered)
+print('cleared' if ok else 'failed')
 PY
-  then printf 'cleared; temporary credential storage cleaned; temporary public config removed\n' > "$OUT/session-credential-cleanup.txt";else printf 'failed\n' > "$OUT/session-credential-cleanup.txt";status=1;fi
+)"
+  fi
+  case "$cleanup_verdict" in
+   cleared)printf 'cleared; temporary credential storage cleaned; temporary public config removed\n' > "$OUT/session-credential-cleanup.txt";;
+   interrupted_but_cleaned)printf 'interrupted_but_cleaned; credential storage confirmed absent after an interrupted run; temporary public config removed\n' > "$OUT/session-credential-cleanup.txt";;
+   *)printf 'failed\n' > "$OUT/session-credential-cleanup.txt";status=1;;
+  esac
  else printf 'not_requested\n' > "$OUT/session-credential-cleanup.txt";fi
  # The only additional recipient of the env key is this explicitly secret-aware
  # literal scanner. Matching artifacts are deleted; neither key nor matching bytes print.
