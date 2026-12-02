@@ -4,7 +4,8 @@ import type {GenerationRequest} from '../../contracts/src/index.ts';
 import type {CapabilityStatus} from '../../models/src/index.ts';
 import {abort,fail} from './planning.ts';
 import {safeInput,sha256,prepareMedia} from './files.ts';
-export interface PlanningOptions {documentRoot?:string;ffmpegPath?:string;imageCapability?:CapabilityStatus}
+import type {PlanRejectionDiagnosis} from './plan-diagnosis.ts';
+export interface PlanningOptions {documentRoot?:string;ffmpegPath?:string;imageCapability?:CapabilityStatus;onPlanRejected?:(diagnosis:PlanRejectionDiagnosis)=>void}
 export interface ReferenceImage {id:string;sha256:string;mimeType:string;byteLength:number;width:number;height:number;dataURL:string}
 /** Only explicitly selected visual references may leave the machine as pixels. */
 export async function referenceImages(request:GenerationRequest,options:PlanningOptions,signal?:AbortSignal):Promise<ReferenceImage[]>{

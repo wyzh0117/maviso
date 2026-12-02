@@ -2,7 +2,7 @@ import path from 'node:path';
 import {promises as fs} from 'node:fs';
 import type {GenerationRequest,GenerationPlan,GenerationResult,OutputFile} from '../../contracts/src/index.ts';
 import type {ModelAdapter} from '../../models/src/index.ts';
-import {validatePlan,planGeneration,snapshotRequest,checkBinding,adopted,abort,fail} from './planning.ts';
+import {validatePlan,planGeneration,snapshotRequest,checkBinding,adopted,abort,fail,reportPlanRejection} from './planning.ts';
 import {materialize,provenance,escape,blockMediaIds} from './content.ts';
 import {prepareMedia,renderPDF,sha256,within} from './files.ts';
 import {designFor,writePPTX,writeDOCX,standardHTML,standardMarkdown,inspectPPTX,layoutPage} from './renderers.ts';
@@ -10,6 +10,7 @@ import {writeArranged} from './arranged.ts';
 import {styleGuide} from './style-guide.ts';
 export {validatePlan,planGeneration,GenerationError} from './planning.ts';
 export type {PlanningOptions} from './reference-images.ts';
+export type {PlanRejectionDiagnosis} from './plan-diagnosis.ts';
 import type {PlanningOptions} from './reference-images.ts';
 export interface RenderOptions extends PlanningOptions {documentRoot:string;outputDir:string;sofficePath?:string;ffmpegPath?:string;pdfRendererPath?:string;signal?:AbortSignal;onProgress?:(stage:string)=>void}
 async function ensureParent(root:string,destination:string):Promise<void>{const rel=path.relative(root,path.dirname(destination));let current=root;for(const segment of rel.split(path.sep).filter(Boolean)){current=path.join(current,segment);try{const stat=await fs.lstat(current);if(!stat.isDirectory()||stat.isSymbolicLink())fail('unsafe_output','Output path crosses a symlink or non-directory.');}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;await fs.mkdir(current);}}}
@@ -39,4 +40,4 @@ export async function renderGeneration(input:GenerationRequest,inputPlan:Generat
  if(styleGuideText!==undefined&&Buffer.byteLength(styleGuideText)>512*1024)styleGuideText=undefined;
  abort(options.signal);await fs.rename(stage,destination);published=true;return {requestId:request.id,inputVersion:request.snapshot.version,plan,outputs,previewPaths:rendered.previews.map(p=>relativeOutput+'/'+p),...(styleGuidePath?{styleGuidePath:relativeOutput+'/'+styleGuidePath,...(styleGuideText!==undefined?{styleGuideText}:{})}:{}),warnings};
  }finally{if(!published)await fs.rm(stage,{recursive:true,force:true});}}
-export async function generate(request:GenerationRequest,adapter:Pick<ModelAdapter,'complete'>,options:RenderOptions):Promise<GenerationResult>{const immutable=snapshotRequest(request);const edited=(immutable as GenerationRequest&{plan?:GenerationPlan}).plan;const plan=edited?validatePlan(edited,immutable):await planGeneration(immutable,adapter,options.signal,options);return await renderGeneration(immutable,plan,options);}
+export async function generate(request:GenerationRequest,adapter:Pick<ModelAdapter,'complete'>,options:RenderOptions):Promise<GenerationResult>{const immutable=snapshotRequest(request);const edited=(immutable as GenerationRequest&{plan?:GenerationPlan}).plan;let plan:GenerationPlan;if(edited){try{plan=validatePlan(edited,immutable);}catch(error){reportPlanRejection(error,edited,immutable,options);throw error;}}else plan=await planGeneration(immutable,adapter,options.signal,options);return await renderGeneration(immutable,plan,options);}

@@ -253,6 +253,9 @@ func formalAcceptancePolicy(maximum:Int,origin:String,pathPrefix:String)->[Strin
   // Clear any still-visible owned secure field before a diagnostic capture is even considered.
   for window in NSApp.windows where window.isVisible{for field in modelSecureFields(in:window){field.stringValue=""};if !modelSecureFields(in:window).isEmpty{(window.contentView.map{descendants($0)} ?? []).compactMap{$0 as? NSButton}.first{$0.title=="取消"}?.performClick(nil)}}
   let workerStopped=await service?.stopOwnedFormalWorker(timeout:5) ?? true
+  // Publish the bounded formal-only plan diagnosis before this run deletes private state.
+  // Absent or unsafe sources are ignored; a copy failure never changes the gate result.
+  _=try? FormalPlanDiagnosisArtifact.copy(workerHome:output.appendingPathComponent("WorkerHome"),output:output)
   controller?.shutdown();let cleanup=await scope?.cleanup() ?? true
   try? Data((cleanup ? "true\n":"false\n").utf8).write(to:output.appendingPathComponent("keychain-cleanup.txt"))
   record("owned temporary Keychain cleanup",cleanup);record("owned worker exit confirmed",workerStopped)
