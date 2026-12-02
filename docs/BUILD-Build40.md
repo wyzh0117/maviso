@@ -8,8 +8,8 @@
 | --- | --- |
 | 版本 | `0.1.5`（未改版本号） |
 | 构建号 | `40`（Build39 → Build40） |
-| 身份清单 | `artifacts/candidate-build40-20261202-final-r4/CANDIDATE.json` |
-| 源码快照 | `artifacts/candidate-build40-20261202-final-r4/source-snapshot.json` |
+| 身份清单 | `artifacts/candidate-build40-20261202-final-r5/CANDIDATE.json` |
+| 源码快照 | `artifacts/candidate-build40-20261202-final-r5/source-snapshot.json` |
 | sourceCommit / sourceTree / sourceSnapshotSHA256 / sourceFileCount | 只从上述 `CANDIDATE.json` 读取 |
 | 分支 | `codex/maviso-v12` |
 
@@ -22,7 +22,7 @@
 
 Build40 的起点是 Keychain 恢复的两个提交：`2ef3ad8`（Recover from a Keychain call that never returns）与 `1048339`（Never start queued Keychain work on an abandoned generation）。上一版本文档把 Build40 写成"只携带上面两个提交"，这是**错误**的：`1048339` 之后还有候选身份/证据/预算/路径前缀等收口提交。
 
-本轮最终候选相对 `1048339` 共 **10 个提交**（`git rev-list --count 1048339..HEAD` 在冻结提交上为 10）：
+本轮最终候选相对 `1048339` 共 **12 个提交**（`git rev-list --count 1048339..HEAD` 在冻结提交上为 12）：
 
 1. 建立 Build40 候选身份并记录诚实验证状态；
 2. 要求"没有物理点击生成按钮"的零调用声明；
@@ -34,6 +34,8 @@ Build40 的起点是 Keychain 恢复的两个提交：`2ef3ad8`（Recover from a
 8. 本轮第一段：剪贴板快照深拷贝、formal-only watchdog、Build40 身份台账跟随重冻结、offline staging/run 的 production digest 传递。
 9. 本轮第二段：让 `WorkerConnection` 把 `MAVISO_OFFLINE_PRODUCTION_SHA256` 复制进显式构造的 worker 环境（第一段只传到 `NativeHostServices`，worker 仍收不到），并建立中间候选 `-r3`。
 10. 本轮第三段（r4）：修正 r3 文档的证据指针（identity/offline 目录）、修复 identity checker 历史复核只切 manifest 却偷偷使用当前 dist 的问题（历史模式必须显式绑定留存字节或 `--app/--zip`，缺失即 fail-closed）、把默认候选与全部文档 retarget 到 `-r4`，并在独立证据目录重跑离线两组。
+11. 本轮第四段（watchdog/cleanup 修复）：把 formal-only watchdog 从固定累计 720 秒改成空闲截止（600 秒无 progress 才触发，7200 秒绝对上界），`mark()` 每记录一个 native 阶段就 `progress()`，`FormalLiveGate` 成功路径也上报；凭据清理判定改为 cleared / interrupted_but_cleaned / failed 三态，中断路径先拒绝符号链接再删本次运行自己的 `private-test-session`；补 `pasteboard-restore.test.mjs` 对 idle<terminal 与三态契约的机器可读绑定，并在本文档写下契约说明。
+12. 本轮第五段（r5）：把默认候选与全部 tracked 文档/脚本/测试的"当前候选"指针从 `-r4` retarget 到 `-r5`，在同一提交上重建 App 与可信 Release harness、记录 `-r5` 候选身份、重签 update manifest 并在全新目录重跑离线两组。
 
 合入方式为 **fast-forward**：隔离 worktree 的 `1048339` 直接快进到 `codex/maviso-v12`，两个 Keychain 修复提交的 SHA、作者与提交信息与隔离分支逐字节一致，未做 cherry-pick 重写。
 
@@ -81,24 +83,24 @@ Build40 原本的改动落在 `apps/macos/Sources/MavisoNative/KeychainVault.swi
 | --- | --- |
 | App 可执行文件 | `dist/Maviso.app/Contents/MacOS/Maviso` |
 | ZIP | `dist/Maviso-macos26-arm64.zip` |
-| 身份清单 | `artifacts/candidate-build40-20261202-final-r4/CANDIDATE.json` |
-| 源码快照 | `artifacts/candidate-build40-20261202-final-r4/source-snapshot.json` |
+| 身份清单 | `artifacts/candidate-build40-20261202-final-r5/CANDIDATE.json` |
+| 源码快照 | `artifacts/candidate-build40-20261202-final-r5/source-snapshot.json` |
 
 **哈希不写进本文件。** App/ZIP 的字节每次重新打包都会变，把 SHA-256 抄进文档必然在下次构建后过期。权威值只有一处：`CANDIDATE.json` 的 `candidate.appSHA256` 与 `candidate.archiveSHA256`，并可用 `node scripts/build40-identity-check.mjs` 现场核对磁盘字节。
 
 签名与分发状态：**ad-hoc 签名**，**未公证**，未发布，**未推送**，**未触发 CI**。`MavisoProofOnly=false`（非 proof 包）。`githubCiVerified=false`。
 
-更新资产：`dist/Maviso-update.json` 曾在重冻结前仍是 Build37 的旧清单（archive 指向旧 ZIP），且 `dist/SHA256SUMS` 缺失。重冻结/打包规则：**先把旧清单（Build37、r2、r3）移入 `artifacts/` 作为历史保留，再对当前 ZIP 重新签名并生成 `dist/SHA256SUMS`**；不得覆盖旧证据，也不得把旧 Build37/r3 清单当成本轮身份。
+更新资产：`dist/Maviso-update.json` 曾在重冻结前仍是 Build37 的旧清单（archive 指向旧 ZIP），且 `dist/SHA256SUMS` 缺失。重冻结/打包规则：**先把旧清单（Build37、r2、r3、r4）移入 `artifacts/` 作为历史保留，再对当前 ZIP 重新签名并生成 `dist/SHA256SUMS`**；不得覆盖旧证据，也不得把旧 Build37/r2/r3/r4 清单当成本轮身份。
 
 ## 4. 构建与冻结步骤
 
 ```sh
-export MAVISO_NATIVE_SCRATCH_PATH="$PWD/apps/macos/.build/b40-native-r3"
+export MAVISO_NATIVE_SCRATCH_PATH="$PWD/apps/macos/.build/b40-r5-native"
 CONFIGURATION=release \
-NATIVE_INTEGRATION_BUILD_ARTIFACTS="$PWD/artifacts/build40-final-native-r4" \
+NATIVE_INTEGRATION_BUILD_ARTIFACTS="$PWD/artifacts/build40-final-native-r5" \
   bash scripts/native-integration-test.sh --build-only
 
-node scripts/build40-record-candidate.mjs --out artifacts/candidate-build40-20261202-final-r4
+node scripts/build40-record-candidate.mjs --out artifacts/candidate-build40-20261202-final-r5
 node scripts/build40-identity-check.mjs --json
 ```
 
@@ -108,14 +110,14 @@ node scripts/build40-identity-check.mjs --json
 
 | 项目 | 结果 |
 | --- | --- |
-| `tsc --noEmit` | 0 错误（原始输出：`artifacts/build40-final-r4-formal-offline/evidence/regression-tsc.log`） |
-| 完整 Node 套件（项目打包 runtime 的 node v24.22.1） | **685 测试 / 0 失败**（原始输出：`artifacts/build40-final-r4-formal-offline/evidence/regression-node.log`；其中默认 current 回归用例需要已冻结的 r4 字节，冻结前为 skip、冻结后必须通过） |
-| Swift 套件 `swift test --package-path apps/macos`（debug 配置） | **161 测试，0 失败**（原始输出：`artifacts/build40-final-r4-formal-offline/evidence/regression-swift.log`） |
+| `tsc --noEmit` | 0 错误（原始输出：`artifacts/build40-final-r5-formal-offline/evidence/regression-tsc.log`） |
+| 完整 Node 套件（项目打包 runtime 的 node v24.22.1） | **688 测试 / 0 失败 / 9 skip**（原始输出：`artifacts/build40-final-r5-formal-offline/evidence/regression-node.log`；其中默认 current 回归用例需要已冻结的 r5 字节，冻结前为 skip、冻结后必须通过） |
+| Swift 套件 `swift test --package-path apps/macos`（debug 配置） | **161 测试，0 失败**（原始输出：`artifacts/build40-final-r5-formal-offline/evidence/regression-swift.log`） |
 | `PasteboardSnapshotTests` 聚焦 | RED：3 个用例 4 个失败（含真实的 `NSInvalidArgumentException`）；GREEN：3 测试 0 失败 |
 | 剪贴板与离线 digest 静态契约 | 3 个 Node 子测试全部通过 |
-| App 与 Release harness 构建、重定位 smoke | 由 `native-integration-test.sh --build-only` 记录，构建日志与 relocation 结果在 `artifacts/build40-final-native-r4/` |
-| 候选身份一致性 | `node scripts/build40-identity-check.mjs` 退出码 0；原始 JSON 见 `artifacts/build40-final-r4-formal-offline/evidence/identity-check-r4.json` |
-| formal-offline synthetic 演练 | 两个全新目录（`artifacts/build40-final-r4-formal-offline/run-01-nonempty`、`artifacts/build40-final-r4-formal-offline/run-02-empty`）；结果只以各自 `results.json` 为准，权威复核见 `artifacts/build40-final-r4-formal-offline/refreeze-report.md` |
+| App 与 Release harness 构建、重定位 smoke | 由 `native-integration-test.sh --build-only` 记录，构建日志与 relocation 结果在 `artifacts/build40-final-native-r5/` |
+| 候选身份一致性 | `node scripts/build40-identity-check.mjs` 退出码 0；原始 JSON 见 `artifacts/build40-final-r5-formal-offline/evidence/identity-check-r5.json` |
+| formal-offline synthetic 演练 | 两个全新目录（`artifacts/build40-final-r5-formal-offline/run-01-nonempty`、`artifacts/build40-final-r5-formal-offline/run-02-empty`）；结果只以各自 `results.json` 为准，权威复核见 `artifacts/build40-final-r5-formal-offline/refreeze-report.md` |
 
 跳过项只包括套件原有的 skip 与需要已冻结候选字节的默认 current 回归用例；它们不计入通过数。
 
@@ -134,7 +136,7 @@ export MAVISO_YTDLP_PATH="$PWD/dist/runtime/bin/yt-dlp"
 
 - **没有任何本轮候选的完整 App 级验收结果。** C01–C08、G01–G06、O01–O04 全部仍未验证；Build38/Build39/旧 Build40 的通过状态不能迁移到本轮候选。
 - **真实模型生成（Qwen 正式门 17、invalid-key 1、G04 补充 6）未运行。** 本轮没有任何物理点击任何一处生成按钮；零模型调用的结论依赖这一条。
-- **r4 没有运行 11 门 secret-free native gates、SA 72/80 场景、四格式真实导出、PowerPoint/Word/Preview/Safari 外部打开。** r3 诊断轮曾单独执行 11 门（11/11、319/319 checks），但执行报告明确 `releaseBinding=not_valid_for_r4`，不得复用为 r4 证据（`artifacts/build40-final-native-gates-r3/execution-report.md`）。
+- **r5 没有运行 11 门 secret-free native gates、SA 72/80 场景、四格式真实导出、PowerPoint/Word/Preview/Safari 外部打开。** r3 诊断轮曾单独执行 11 门（11/11、319/319 checks），但执行报告明确 `releaseBinding=not_valid_for_r4`，不得复用为 r4 或 r5 证据（`artifacts/build40-final-native-gates-r3/execution-report.md`）。
 - **权威本机冻结候选 verifier 未运行**：`scripts/release-verify.mjs --local-frozen-candidate` 没有 `verified` 回执，因此不能写"验收通过"。
 - **GitHub CI 未通过**（`githubCiVerified=false`）：此前 Actions 受账单/支付限额阻断，不能宣称 CI 已恢复。
 - **物理锁屏没有测。**
@@ -142,7 +144,7 @@ export MAVISO_YTDLP_PATH="$PWD/dist/runtime/bin/yt-dlp"
 
 ## 7. 上一候选的 App 级 Keychain 恢复证据（历史，不可迁移）
 
-以下证据属于**已被取代的上一 Build40 候选**（`candidate-build40-20261201`，sourceCommit `f7be324`），不是本轮 `candidate-build40-20261202-final-r4` 的证据。保留它们是为了可追溯，不是为了给本轮候选背书：
+以下证据属于**已被取代的上一 Build40 候选**（`candidate-build40-20261201`，sourceCommit `f7be324`），不是本轮 `candidate-build40-20261202-final-r5` 的证据。保留它们是为了可追溯，不是为了给本轮候选背书：
 
 - 受控恢复套件 21/0、真实 App 的只读凭据状态回读、scoped real-SecItem fixture 的正常/attempting-cleanup/collision-cleanup-refused 场景，以及清理证明，都记录在 `artifacts/build40/native-recovery/`。
 - 这些证据绑定的 App 可执行文件哈希属于上一候选的 `CANDIDATE.json`；本轮 App 已重新构建，字节不同，**不能复用**。
@@ -153,7 +155,7 @@ export MAVISO_YTDLP_PATH="$PWD/dist/runtime/bin/yt-dlp"
 ## 8. 身份一致性检查
 
 ```sh
-node scripts/build40-identity-check.mjs          # 当前默认：artifacts/candidate-build40-20261202-final-r4
+node scripts/build40-identity-check.mjs          # 当前默认：artifacts/candidate-build40-20261202-final-r5
 node scripts/build40-identity-check.mjs --json
 node scripts/build40-identity-check.mjs --candidate-dir artifacts/candidate-build40-<date> \
   --app <retained-exe> --zip <retained-zip>   # 仅复核历史冻结的留存字节
@@ -161,7 +163,7 @@ node scripts/build40-identity-check.mjs --candidate-dir artifacts/candidate-buil
 
 只读、离线、不启动 App。它会：
 
-1. 默认模式确认候选目录是本轮 r4 重冻结目录，并只哈希当前 `dist` 的 App 与 ZIP；
+1. 默认模式确认候选目录是本轮 r5 重冻结目录，并只哈希当前 `dist` 的 App 与 ZIP；
 2. 历史模式（显式 `--candidate-dir` 且不是当前目录）**绝不回退到当前 `dist`**：必须提供候选目录内留存的 `Maviso.app/Contents/MacOS/Maviso` 与 `Maviso-macos26-arm64.zip`，或用 `--app`/`--zip` 显式指定留存字节；两者缺失、只给一个、或指向当前 `dist` 路径时明确 fail-closed；
 3. 重新计算被绑定候选的 App 可执行文件与 ZIP 的 SHA-256，与 `CANDIDATE.json` 比对；
 4. 读取 `source-snapshot.json`，**重算** `MAVISO-SOURCE-SNAPSHOT` 摘要与文件数；
@@ -172,7 +174,7 @@ node scripts/build40-identity-check.mjs --candidate-dir artifacts/candidate-buil
 9. 确认文档里没有把 Build38 / Build39 的证据写成 Build40 的通过；
 10. 确认本文档声明了 controlled ≠ actual SecItem、物理锁屏未测，以及没有物理点击生成按钮。
 
-任一项不满足即以非零码退出。本轮冻结后的原始输出保存在 `artifacts/build40-final-r4-formal-offline/evidence/identity-check-r4.json`；失败即视为身份不一致，必须先修正再继续。
+任一项不满足即以非零码退出。本轮冻结后的原始输出保存在 `artifacts/build40-final-r5-formal-offline/evidence/identity-check-r5.json`；失败即视为身份不一致，必须先修正再继续。
 
 ## 9. G04 native gate（未执行，上一候选的准备材料）
 
@@ -180,8 +182,8 @@ G04 的 harness 与断言已经存在（`GenerationRaceGate.swift`、`release-ve
 
 ## 10. 交接状态与限制
 
-- 本轮重新构建 App 与可信 Release harness 后，构建进程与临时 Keychain 都已清理；具体进程/Keychain/哈希复核见 `artifacts/build40-final-r4-formal-offline/refreeze-report.md`。
+- 本轮重新构建 App 与可信 Release harness 后，构建进程与临时 Keychain 都已清理；具体进程/Keychain/哈希复核见 `artifacts/build40-final-r5-formal-offline/refreeze-report.md`。
 - 未推送、未触发 CI、未创建 tag、未发布。
 - 未修改系统锁屏设置，未绕过任何权限。
 - 未发起任何真实模型请求，也未读取任何真实 API Key。离线演练只使用显式 synthetic provider 与 `OFFLINE_INVALID_` 合成占位凭据。
-- 证据索引：r4 的全部新证据在 `artifacts/build40-final-r4-formal-offline/`（regression、identity 在 `evidence/`；离线在 `run-01-nonempty` / `run-02-empty`）；历史 r3/r2 证据与 run-01/run-02-diagnostic 保留在 `artifacts/build40-final-formal-offline/` 不动。r3 的 11 门诊断在 `artifacts/build40-final-native-gates-r3/`，只作诊断，不是 r4 证据。
+- 证据索引：r5 的全部新证据在 `artifacts/build40-final-r5-formal-offline/`（regression、identity 在 `evidence/`；离线在 `run-01-nonempty` / `run-02-empty`）；历史 r4 证据在 `artifacts/build40-final-r4-formal-offline/`，r3/r2 证据与 run-01/run-02-diagnostic 在 `artifacts/build40-final-formal-offline/`，均保持不动。r3 的 11 门诊断在 `artifacts/build40-final-native-gates-r3/`，只作诊断，不是 r4 或 r5 证据。
