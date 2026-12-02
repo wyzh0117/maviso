@@ -212,6 +212,12 @@ test('rejects missing live acceptance, failed checks, leaked archive and undelet
  overCeiling.results.liveModelGate.httpOutcomes=overCeilingHTTP.map((entry,index)=>({...entry,phase:'response_headers',httpStatus:200,errorCategory:null,elapsedMs:index+1})) as HTTPOutcome[];
  assert.throws(()=>verifyReleaseEvidence(overCeiling),/Invalid bounded HTTP ledger/,'an eighteenth formal request must exceed the real ceiling');
 });
+test('release refuses a failed acceptance or failed live gate even with perfect cleanup evidence',()=>{
+ const failedAcceptance=fixture();failedAcceptance.results.status='failed';
+ assert.throws(()=>verifyReleaseEvidence(failedAcceptance),/Native acceptance did not pass/,'a failed final result cannot be rescued by perfect Keychain cleanup');
+ const failedGate=fixture();failedGate.results.liveModelGate.status='failed';
+ assert.throws(()=>verifyReleaseEvidence(failedGate),/Bounded real model acceptance missing/,'a failed live gate cannot be hidden behind a passed final result');
+});
 test('rejects incomplete model discovery, mismatched outcomes and unverified credential or worker cleanup',()=>{
  for(const change of [(x:Evidence)=>x.results.liveModelGate.http.shift(),(x:Evidence)=>x.results.liveModelGate.httpOutcomes=[],(x:Evidence)=>x.results.liveModelGate.httpOutcomes[2].count=4,(x:Evidence)=>x.results.liveModelGate.credentialStore='in-memory native test session',(x:Evidence)=>x.results.liveModelGate.credentialCleanup='cleanup_pending',(x:Evidence)=>x.results.liveModelGate.workerStopped=false,(x:Evidence)=>x.results.liveModelGate.keychainSuccessfulUpdates=0,(x:Evidence)=>x.keychainRecovery='failed',(x:Evidence)=>x.keychainRecoveries['generation-race']='failed',(x:Evidence)=>x.results.liveModelGate.httpOutcomes[13].httpStatus=200,(x:Evidence)=>x.results.liveModelGate.httpOutcomes[12].errorCategory='network']){const f=fixture();change(f);assert.throws(()=>verifyReleaseEvidence(f));}
 });

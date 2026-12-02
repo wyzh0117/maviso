@@ -81,15 +81,20 @@ cleanup(){
    fi
   fi
   if [[ "${cleanup_verdict:-}" != failed ]];then
+  # cleanup-verdict-classifier-begin (stable extraction marker; tests/native/cleanup-verdict.test.mjs)
   cleanup_verdict="$(python3 - "$OUT/results.json" "$OUT/private-test-session" "$FORMAL_LIVE" <<'PY'
 import json,pathlib,sys
 results=pathlib.Path(sys.argv[1])
 recovery=results.with_name('keychain-recovery.txt')
 session=pathlib.Path(sys.argv[2])
 formal=sys.argv[3]=='1'
-recovery_state=(recovery.read_text().strip() if recovery.is_file() else '')
+def plain_text(path):
+    if not path.is_file() or path.is_symlink():return ''
+    try:return path.read_text().strip()
+    except Exception:return ''
+recovery_state=plain_text(recovery)
 recovered=recovery_state in {'confirmed_absent','recovered_and_absent'}
-session_removed=not session.exists()
+session_removed=not session.exists() and not session.is_symlink()
 if not results.is_file():
     # An interrupted run (watchdog deadline, host termination) cannot write results.json.
     # Its credential state must still be reported honestly: cleaned only when Keychain
@@ -101,22 +106,43 @@ try:
 except Exception:
     print('failed')
     raise SystemExit(0)
-gate=result.get('liveModelGate',{}) if isinstance(result,dict) else {}
+if not isinstance(result,dict):
+    print('failed')
+    raise SystemExit(0)
+gate=result.get('liveModelGate',{})
 if not isinstance(gate,dict):gate={}
-ok=(gate.get('status')=='passed'
-    and gate.get('credentialStore')==('unique temporary real Keychain item' if formal else 'in-memory native test session')
-    and gate.get('credentialCleanup')==('deleted and absent' if formal else 'cleared')
+run_status=result.get('status')
+expected_store=('unique temporary real Keychain item' if formal else 'in-memory native test session')
+expected_credentialCleanup=('deleted and absent' if formal else 'cleared')
+keychain_cleanup_ok=(not formal) or plain_text(results.with_name('keychain-cleanup.txt'))=='true'
+worker_ok=(not formal) or (gate.get('workerStopped') is True and result.get('ownedWorkerStopped') is True)
+cleanup_ok=(gate.get('credentialStore')==expected_store
+    and gate.get('credentialCleanup')==expected_credentialCleanup
     and (formal or gate.get('keychainPersistence')=='not used')
-    and session_removed and recovered)
-print('cleared' if ok else 'failed')
+    and session_removed and recovered
+    and keychain_cleanup_ok and worker_ok)
+if run_status=='passed':
+    # Success requires both the acceptance run and its live gate to pass, plus every
+    # independently recorded cleanup evidence. A passed gate alone is insufficient.
+    print('cleared' if gate.get('status')=='passed' and cleanup_ok else 'failed')
+elif run_status=='failed':
+    # The acceptance run may fail before or after the live gate. Report the distinct
+    # cleanup fact without claiming acceptance success; the shell mapping keeps it nonzero.
+    print('failed_but_cleaned' if cleanup_ok else 'failed')
+else:
+    print('failed')
 PY
 )"
+  # cleanup-verdict-classifier-end
   fi
+  # cleanup-verdict-mapping-begin (stable extraction marker; tests/native/cleanup-verdict.test.mjs)
   case "$cleanup_verdict" in
    cleared)printf 'cleared; temporary credential storage cleaned; temporary public config removed\n' > "$OUT/session-credential-cleanup.txt";;
+   failed_but_cleaned)printf 'failed_but_cleaned; acceptance failed but temporary credential storage is confirmed cleaned; temporary public config removed\n' > "$OUT/session-credential-cleanup.txt";status=1;;
    interrupted_but_cleaned)printf 'interrupted_but_cleaned; credential storage confirmed absent after an interrupted run; temporary public config removed\n' > "$OUT/session-credential-cleanup.txt";;
    *)printf 'failed\n' > "$OUT/session-credential-cleanup.txt";status=1;;
   esac
+  # cleanup-verdict-mapping-end
  else printf 'not_requested\n' > "$OUT/session-credential-cleanup.txt";fi
  # The only additional recipient of the env key is this explicitly secret-aware
  # literal scanner. Matching artifacts are deleted; neither key nor matching bytes print.

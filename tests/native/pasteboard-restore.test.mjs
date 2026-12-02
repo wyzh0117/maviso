@@ -83,6 +83,24 @@ test('an interrupted credential-bearing run reports cleanup honestly', () => {
   assert.match(script, /session_removed=not session\.exists\(\)/);
   assert.match(script, /failed\\n' > "\$OUT\/session-credential-cleanup\.txt";status=1/,
     'a genuinely uncleaned run must still fail');
+  assert.match(script, /failed_but_cleaned/,
+    'a failed acceptance with confirmed cleanup must have its own verdict');
+  assert.match(script, /run_status=result\.get\('status'\)/,
+    'the verdict must branch on the final result status, not only the live gate');
+  assert.match(script, /if run_status=='passed'[\s\S]*gate\.get\('status'\)=='passed' and cleanup_ok/,
+    'cleared requires both a passed result and a passed live gate');
+  assert.match(script, /elif run_status=='failed'[\s\S]*failed_but_cleaned/,
+    'a failed result may report cleanup only as failed_but_cleaned');
+  assert.match(script, /failed_but_cleaned\)printf[^\n]*status=1/,
+    'failed_but_cleaned must force a nonzero launcher status');
+  assert.match(script, /keychain-cleanup\.txt'\)\)=='true'/,
+    'formal cleared/failed_but_cleaned evidence must include a plain keychain-cleanup marker');
+  assert.match(script, /gate\.get\('workerStopped'\) is True and result\.get\('ownedWorkerStopped'\) is True/,
+    'both worker-stop records are required before cleanup can be claimed');
+  assert.match(script, /def plain_text\(path\):[\s\S]*path\.is_symlink\(\)/,
+    'recovery and cleanup markers must not be followed through symlinks');
+  assert.match(script, /recovery_state=plain_text\(recovery\)/,
+    'the recovery marker must be read only through the plain-text guard');
 
   // A watchdog exit(124) bypasses the in-process removal of the temporary public config, so
   // the interrupted path must remove it itself -- otherwise interrupted_but_cleaned could
