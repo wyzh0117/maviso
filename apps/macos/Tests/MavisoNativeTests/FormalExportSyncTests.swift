@@ -5,7 +5,8 @@ import MavisoAcceptanceSupport
 final class FormalExportSyncTests: XCTestCase {
     private let oldNotice = "已导出到 Maviso-aaaaaaaa"
     private let newNotice = "已导出到 Maviso-bbbbbbbb"
-    private let destinationName = "Maviso-bbbbbbbb"
+    private let requestID = "bbbbbbbb-1111-2222-3333-444444444444"
+    private var destinationName: String { "Maviso-" + String(requestID.prefix(8)) }
     private let payloads: [(String, String)] = [
         ("document.pptx", "approved pptx bytes"),
         ("style-guide.md", "PPTX SHA-256 binds the exported file"),
@@ -18,6 +19,11 @@ final class FormalExportSyncTests: XCTestCase {
 
     private func files(_ payloads: [(String, String)]) -> [FormalExportFile] {
         payloads.map { FormalExportFile(relativePath: $0.0, sha256: digest($0.1)) }
+    }
+
+    private func syntheticFiles(_ count: Int) -> [FormalExportFile] {
+        (0..<count).map { FormalExportFile(relativePath: String(format: "file-%02d.bin", $0),
+                                          sha256: digest("synthetic-\($0)")) }
     }
 
     private func temporaryRoot() throws -> URL {
@@ -41,6 +47,10 @@ final class FormalExportSyncTests: XCTestCase {
         }
     }
 
+    private func workerReceipt(files: Any? = nil, pathLabel: String? = nil) -> [String: Any] {
+        ["pathLabel": pathLabel ?? destinationName, "files": files ?? payloads.count]
+    }
+
     /// Seeds one previous export folder exactly like the r5 run-01 scene: the persistent
     /// notice still says the previous export succeeded while a new request is starting.
     private func seededScene() throws -> (root: URL, approved: URL, sync: FormalExportSync) {
@@ -49,7 +59,7 @@ final class FormalExportSyncTests: XCTestCase {
         try write([("arranged.html", "previous export bytes")], to: approved.appendingPathComponent("Maviso-aaaaaaaa"))
         let baseline = try FormalExportBaseline.capture(approvedDirectory: approved, noticeText: oldNotice)
         let sync = try FormalExportSync(approvedDirectory: approved, destinationName: destinationName,
-                                        files: files(payloads), baseline: baseline)
+                                        requestID: requestID, files: files(payloads), baseline: baseline)
         return (root, approved, sync)
     }
 
@@ -60,11 +70,91 @@ final class FormalExportSyncTests: XCTestCase {
         try write([("arranged.html", "previous export bytes")], to: approved.appendingPathComponent("Maviso-aaaaaaaa"))
         let baseline = try FormalExportBaseline.capture(approvedDirectory: approved, noticeText: oldNotice)
         let sync = try FormalExportSync(approvedDirectory: approved, destinationName: destinationName,
-                                        files: files(payloads), baseline: baseline)
+                                        requestID: requestID, files: files(payloads), baseline: baseline)
         try write(payloads, to: approved.appendingPathComponent(destinationName))
         XCTAssertEqual(sync.poll(noticeText: oldNotice), .waiting(.fileStability))
+        XCTAssertEqual(sync.poll(noticeText: oldNotice), .waiting(.workerReceipt))
+        try sync.recordWorkerReceipt(requestID: requestID, response: workerReceipt())
         XCTAssertEqual(sync.poll(noticeText: oldNotice), .complete)
         return (root, approved, sync)
+    }
+
+    // A failed auxiliary notice read (nil) or an absent/empty notice is neutral evidence.
+    // It must never turn an already successful destination into notice_changed_without_destination.
+    func testAuxiliaryNoticeReadFailureAndEmptyNoticeAreNeutral() throws {
+        let (root, _, sync) = try completedSync()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        sync.observeNotice(nil)
+        XCTAssertEqual(sync.observation?.noticeState, .unknown,
+                       "a failed auxiliary notice read must be neutral, not changed_without_destination")
+        XCTAssertNoThrow(try sync.confirmAuxiliaryNotice())
+        XCTAssertEqual(sync.poll(noticeText: nil), .complete,
+                       "a nil notice must not block an export whose worker receipt and files already passed")
+
+        sync.observeNotice("")
+        XCTAssertEqual(sync.observation?.noticeState, .unknown)
+        XCTAssertNoThrow(try sync.confirmAuxiliaryNotice())
+
+        XCTAssertEqual(sync.poll(noticeText: newNotice), .complete)
+        XCTAssertEqual(sync.observation?.noticeState, .associatedWithDestination)
+        try sync.confirmAuxiliaryNotice()
+    }
+
+    // Green counterpart of the RED assertion that a stable file set alone completed the
+    // wait. Completion now also requires this request's resolved worker success receipt.
+    func testStableFilesWaitForThisExportsWorkerReceipt() throws {
+        let (root, approved, sync) = try seededScene()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write(payloads, to: approved.appendingPathComponent(destinationName))
+
+        XCTAssertEqual(sync.poll(noticeText: oldNotice), .waiting(.fileStability))
+        XCTAssertEqual(sync.poll(noticeText: oldNotice), .waiting(.workerReceipt))
+        XCTAssertNil(sync.workerReceipt)
+        let missing = sync.timeoutFailure()
+        XCTAssertEqual(missing.waitObject, .workerReceipt)
+        XCTAssertEqual(missing.category, .workerReceiptMissing)
+        XCTAssertThrowsError(try sync.verify()) { error in
+            XCTAssertEqual((error as? FormalExportSyncFailure)?.category, .workerReceiptMissing)
+        }
+
+        try sync.recordWorkerReceipt(requestID: requestID, response: workerReceipt())
+        XCTAssertEqual(sync.workerReceipt, FormalExportWorkerReceipt(requestID: requestID,
+                                                                     destinationName: destinationName,
+                                                                     fileCount: payloads.count))
+        XCTAssertEqual(sync.poll(noticeText: oldNotice), .complete)
+        XCTAssertEqual(try sync.verify().map(\.relativePath), payloads.map(\.0))
+    }
+
+    func testWorkerReceiptMustMatchRequestDestinationAndFileCount() throws {
+        let (root, approved, sync) = try seededScene()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write(payloads, to: approved.appendingPathComponent(destinationName))
+        XCTAssertEqual(sync.poll(noticeText: oldNotice), .waiting(.fileStability))
+        XCTAssertEqual(sync.poll(noticeText: oldNotice), .waiting(.workerReceipt))
+
+        XCTAssertThrowsError(try sync.recordWorkerReceipt(requestID: "cccccccc-1111-2222-3333-444444444444",
+                                                          response: workerReceipt())) { error in
+            XCTAssertEqual((error as? FormalExportSyncFailure)?.category, .workerReceiptMismatch)
+        }
+        XCTAssertThrowsError(try sync.recordWorkerReceipt(requestID: requestID,
+                                                          response: workerReceipt(pathLabel: "Maviso-aaaaaaaa"))) { error in
+            XCTAssertEqual((error as? FormalExportSyncFailure)?.category, .workerReceiptMismatch)
+        }
+        XCTAssertThrowsError(try sync.recordWorkerReceipt(requestID: requestID,
+                                                          response: workerReceipt(files: payloads.count + 1))) { error in
+            XCTAssertEqual((error as? FormalExportSyncFailure)?.category, .workerReceiptMismatch)
+        }
+        XCTAssertThrowsError(try sync.recordWorkerReceipt(requestID: requestID, response: [:])) { error in
+            XCTAssertEqual((error as? FormalExportSyncFailure)?.category, .workerReceiptMismatch)
+        }
+        XCTAssertNil(sync.workerReceipt, "no rejected receipt may complete the export")
+        XCTAssertEqual(sync.poll(noticeText: oldNotice), .waiting(.workerReceipt))
+
+        // Worker JSON numbers can bridge as NSNumber; the accepted receipt still matches exactly.
+        try sync.recordWorkerReceipt(requestID: requestID,
+                                     response: ["pathLabel": destinationName, "files": NSNumber(value: payloads.count)])
+        XCTAssertEqual(sync.poll(noticeText: oldNotice), .complete)
     }
 
     // RED: the pre-fix harness treated any notice containing "导出" as completion. The
@@ -96,6 +186,8 @@ final class FormalExportSyncTests: XCTestCase {
         try write(Array(payloads.dropFirst()), to: destination)
         XCTAssertEqual(sync.poll(noticeText: oldNotice), .waiting(.fileStability),
                        "files that appeared only on this poll are not yet observed as stable")
+        XCTAssertEqual(sync.poll(noticeText: oldNotice), .waiting(.workerReceipt))
+        try sync.recordWorkerReceipt(requestID: requestID, response: workerReceipt())
         XCTAssertEqual(sync.poll(noticeText: oldNotice), .complete)
 
         try sync.confirmAuxiliaryNotice()
@@ -134,11 +226,25 @@ final class FormalExportSyncTests: XCTestCase {
         try write(payloads, to: approved.appendingPathComponent(destinationName))
         let baseline = try FormalExportBaseline.capture(approvedDirectory: approved, noticeText: oldNotice)
         XCTAssertThrowsError(try FormalExportSync(approvedDirectory: approved, destinationName: destinationName,
-                                                  files: files(payloads), baseline: baseline)) { error in
+                                                  requestID: requestID, files: files(payloads), baseline: baseline)) { error in
             let failure = error as? FormalExportSyncFailure
             XCTAssertEqual(failure?.stage, .baseline)
             XCTAssertEqual(failure?.waitObject, .newDestinationDirectory)
             XCTAssertEqual(failure?.category, .destinationExistedBeforeExport)
+        }
+    }
+
+    func testDestinationNameMustBeDerivedFromThisRequest() throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let approved = try approvedDirectory(root)
+        let baseline = try FormalExportBaseline.capture(approvedDirectory: approved, noticeText: oldNotice)
+        XCTAssertThrowsError(try FormalExportSync(approvedDirectory: approved, destinationName: "Maviso-aaaaaaaa",
+                                                  requestID: requestID, files: files(payloads), baseline: baseline)) { error in
+            XCTAssertEqual((error as? FormalExportSyncFailure)?.category, .manifestInvalid)
+        }
+        XCTAssertThrowsError(try FormalExportFormatContract(format: "md")) { error in
+            XCTAssertEqual((error as? FormalExportSyncFailure)?.category, .manifestInvalid)
         }
     }
 
@@ -205,10 +311,12 @@ final class FormalExportSyncTests: XCTestCase {
             try Data(payloads[2].1.utf8).write(to: outside)
             let baseline = try FormalExportBaseline.capture(approvedDirectory: approved, noticeText: oldNotice)
             let sync = try FormalExportSync(approvedDirectory: approved, destinationName: destinationName,
-                                            files: files(payloads), baseline: baseline)
+                                            requestID: requestID, files: files(payloads), baseline: baseline)
             let destination = approved.appendingPathComponent(destinationName, isDirectory: true)
             try write(payloads, to: destination)
             XCTAssertEqual(sync.poll(noticeText: oldNotice), .waiting(.fileStability))
+            XCTAssertEqual(sync.poll(noticeText: oldNotice), .waiting(.workerReceipt))
+            try sync.recordWorkerReceipt(requestID: requestID, response: workerReceipt())
             XCTAssertEqual(sync.poll(noticeText: oldNotice), .complete)
             let escaped = destination.appendingPathComponent(payloads[2].0)
             try FileManager.default.removeItem(at: escaped)
@@ -216,6 +324,18 @@ final class FormalExportSyncTests: XCTestCase {
             XCTAssertThrowsError(try sync.verify()) { error in
                 XCTAssertEqual((error as? FormalExportSyncFailure)?.category, .pathOutsideDestination)
             }
+        }
+    }
+
+    func testVerificationRejectsExtraFilesInTheDestination() throws {
+        let (root, _, sync) = try completedSync()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("not part of the validated output".utf8)
+            .write(to: sync.destinationDirectory.appendingPathComponent("unexpected.txt"))
+        XCTAssertThrowsError(try sync.verify()) { error in
+            guard let failure = error as? FormalExportSyncFailure else { return XCTFail("wrong error type") }
+            XCTAssertEqual(failure.category, .unexpectedFile)
+            XCTAssertEqual(failure.actualFileCount, payloads.count + 1)
         }
     }
 
@@ -240,12 +360,60 @@ final class FormalExportSyncTests: XCTestCase {
                 XCTAssertEqual((error as? FormalExportSyncFailure)?.category, .manifestInvalid)
             }
         }
+        XCTAssertThrowsError(try FormalExportFile.manifest(from: entries, requestID: "abc/12345")) { error in
+            XCTAssertEqual((error as? FormalExportSyncFailure)?.category, .manifestInvalid)
+        }
+    }
+
+    // The format counts are an external contract, not a function of the manifest length.
+    // Missing, extra, duplicate and unknown-format manifests must fail deterministically.
+    func testFormatContractsRequireExactManifestCounts() throws {
+        let expected: [(String, Int)] = [("pptx", 16), ("docx", 15), ("pdf", 15), ("html", 14)]
+        for (format, count) in expected {
+            XCTAssertEqual(FormalExportFormatContract.expectedFileCount(for: format), count)
+            let contract = try FormalExportFormatContract(format: format)
+            XCTAssertEqual(contract.expectedFileCount, count)
+            XCTAssertEqual(try contract.validateManifest(syntheticFiles(count)).count, count)
+        }
+
+        for (format, delta) in [("pptx", -1), ("docx", 1), ("pdf", -1), ("html", 1)] {
+            let contract = try FormalExportFormatContract(format: format)
+            let count = contract.expectedFileCount + delta
+            XCTAssertThrowsError(try contract.validateManifest(syntheticFiles(count))) { error in
+                XCTAssertEqual((error as? FormalExportSyncFailure)?.category, .fileCountMismatch)
+            }
+        }
+
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let approved = try approvedDirectory(root)
+        let baseline = try FormalExportBaseline.capture(approvedDirectory: approved, noticeText: oldNotice)
+        XCTAssertThrowsError(try FormalExportSync(approvedDirectory: approved, destinationName: destinationName,
+                                                  requestID: requestID, files: syntheticFiles(15), baseline: baseline,
+                                                  expectedFileCount: 16)) { error in
+            XCTAssertEqual((error as? FormalExportSyncFailure)?.category, .fileCountMismatch)
+        }
+
+        XCTAssertThrowsError(try FormalExportFormatContract(format: "unknown")) { error in
+            XCTAssertEqual((error as? FormalExportSyncFailure)?.category, .manifestInvalid)
+        }
+    }
+
+    func testBaselineCaptureFailsClosedWhenApprovedPathIsNotADirectory() throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let notDirectory = root.appendingPathComponent("approved-generated-export")
+        try Data("a file cannot contain the previous export folders".utf8).write(to: notDirectory)
+        XCTAssertThrowsError(try FormalExportBaseline.capture(approvedDirectory: notDirectory, noticeText: oldNotice)) { error in
+            XCTAssertEqual((error as? FormalExportSyncFailure)?.category, .baselineUnreadable)
+        }
     }
 
     func testCustomNSErrorBridgeKeepsANonZeroCodeAndPathFreeStructuredDiagnostic() throws {
         let failure = FormalExportSyncFailure(stage: .wait, waitObject: .expectedFileSet, category: .fileMissing,
                                              timedOut: true, expectedFileCount: 16, presentFileCount: 15,
-                                             stableFileCount: 15, elapsedMilliseconds: 60_001, noticeState: .unchanged)
+                                             stableFileCount: 15, elapsedMilliseconds: 60_001, noticeState: .unchanged,
+                                             actualFileCount: 15)
         let native = failure as NSError
         XCTAssertEqual(native.domain, FormalExportSyncFailure.domain)
         XCTAssertEqual(native.code, 4)
@@ -255,6 +423,7 @@ final class FormalExportSyncTests: XCTestCase {
         XCTAssertEqual(native.userInfo["failureCategory"] as? String, "missing_file")
         XCTAssertEqual(native.userInfo["timedOut"] as? Bool, true)
         XCTAssertEqual(native.userInfo["expectedFileCount"] as? Int, 16)
+        XCTAssertEqual(native.userInfo["actualFileCount"] as? Int, 15)
         let text = String(data: try JSONSerialization.data(withJSONObject: failure.diagnostic), encoding: .utf8) ?? ""
         XCTAssertFalse(text.contains("/"))
         XCTAssertFalse(text.contains("Maviso-"))

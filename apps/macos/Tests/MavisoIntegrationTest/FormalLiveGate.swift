@@ -275,14 +275,27 @@ func formalAcceptancePolicy(maximum:Int,origin:String,pathPrefix:String)->[Strin
  func runFormalNativeGate(secret:String,scope:FormalKeychainScope,target:AcceptanceModelTarget)async throws->[String:Any]{
     func formalExportActual(_ result:[String:Any],format:String)async throws{
         guard let requestID=result["requestId"] as? String,let entries=result["outputs"] as? [[String:Any]],!entries.isEmpty else{throw HostError.invalid("Missing validated output manifest")}
-        let files=try FormalExportFile.manifest(from:entries,requestID:requestID)
+        let contract=try FormalExportFormatContract(format:format)
+        let files=try contract.validateManifest(try FormalExportFile.manifest(from:entries,requestID:requestID))
         let approved=output.appendingPathComponent("approved-generated-export",isDirectory:true)
         try FileManager.default.createDirectory(at:approved,withIntermediateDirectories:true)
         // Capture this export's starting point before the click: the request-scoped folder
         // must be new relative to this baseline, and the previous notice is only auxiliary.
         let noticeBefore=(try? await evaluate(controller.workspace,"document.querySelector('.notice')?.textContent??''")) as? String
         let baseline=try FormalExportBaseline.capture(approvedDirectory:approved,noticeText:noticeBefore)
-        let sync=try FormalExportSync(approvedDirectory:approved,destinationName:"Maviso-"+String(requestID.prefix(8)),files:files,baseline:baseline)
+        let destinationName="Maviso-"+String(requestID.prefix(8))
+        let sync=try FormalExportSync(approvedDirectory:approved,destinationName:destinationName,requestID:requestID, files:files, baseline:baseline,expectedFileCount:contract.expectedFileCount)
+        // Bind PASS to this request's worker success return, observed at the existing
+        // WorkspaceWindowController acceptance response seam before the page receives it.
+        // An old notice, a pre-existing folder or a merely stable file set is not enough.
+        let previousResponseObserver=controller.acceptanceResponseObserver
+        var receiptFailure:FormalExportSyncFailure?
+        controller.acceptanceResponseObserver={request,value in
+            guard request.method=="outputs.save",let id=request.params["requestId"] as? String,id==requestID else{return}
+            do{try sync.recordWorkerReceipt(requestID:id,response:value)}
+            catch{receiptFailure=error as? FormalExportSyncFailure}
+        }
+        defer{controller.acceptanceResponseObserver=previousResponseObserver}
         try await clickElement("Array.from(document.querySelectorAll('.preview-toolbar button')).find(e=>e.textContent==='导出文件')")
         try await wait("actual native export directory picker"){NSApp.windows.contains{$0 is NSOpenPanel && $0.isVisible}}
         guard let panel=NSApp.windows.compactMap({$0 as? NSOpenPanel}).first(where:{$0.isVisible}),panel.canChooseDirectories,!panel.canChooseFiles else{throw HostError.invalid("Export did not request explicit directory consent")}
@@ -290,6 +303,7 @@ func formalAcceptancePolicy(maximum:Int,origin:String,pathPrefix:String)->[Strin
         guard panel.urls.contains(where:{AcceptancePath.matches($0,approved)}) else{throw HostError.denied("Export picker returned a different directory")}
         do{
             try await wait("native export complete",seconds:60){
+                if receiptFailure != nil{return true}
                 let notice=(try? await self.evaluate(self.controller.workspace,"document.querySelector('.notice')?.textContent??''")) as? String
                 return sync.poll(noticeText:notice).isComplete
             }
@@ -297,6 +311,7 @@ func formalAcceptancePolicy(maximum:Int,origin:String,pathPrefix:String)->[Strin
             if (error as? HostError)?.errorDescription?.hasPrefix("Timed out: ")==true{throw sync.timeoutFailure()}
             throw error
         }
+        if let receiptFailure{throw receiptFailure}
         try sync.confirmAuxiliaryNotice()
         let verified=try sync.verify()
         // Auxiliary only: a notice that changed while this export was in flight must name
@@ -312,7 +327,7 @@ func formalAcceptancePolicy(maximum:Int,origin:String,pathPrefix:String)->[Strin
             styleBound=styleText.contains("PPTX SHA-256") && styleText.contains("`"+pptx.sha256+"`")
         }
         guard styleBound || format != "pptx" else{throw HostError.denied("PPTX style guide is not bound to the current exported PPTX SHA-256")}
-        record("live actual UI export preserves validated \(format.uppercased()) bytes",hasFormat && hasStyle,"\(verified.count) ordinary files verified in explicitly approved directory (export notice: \(sync.observation?.noticeState.rawValue ?? "absent"))")
+        record("live actual UI export preserves validated \(format.uppercased()) bytes",hasFormat && hasStyle,"\(verified.count)/\(contract.expectedFileCount) ordinary files independently enumerated and verified in the explicitly approved directory (worker receipt: request-scoped success, export notice: \(sync.observation?.noticeState.rawValue ?? "absent"))")
         if format=="pptx"{record("live PPTX style guide binds the current exported PPTX SHA-256",styleBound)}
         try JSONSerialization.data(withJSONObject:verified.map{["relativePath":$0.relativePath,"sha256":$0.sha256]},options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("native-export-hashes-\(format)-\(String(requestID.prefix(8))).json"))
         try await capture("live-native-\(format)-export-complete")

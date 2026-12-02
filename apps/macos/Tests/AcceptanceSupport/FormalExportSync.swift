@@ -12,8 +12,9 @@ public struct FormalExportFile: Equatable, Sendable {
     /// Validates the validated-output manifest returned by the generation job and
     /// projects it onto the relative paths the worker writes below the export folder.
     public static func manifest(from entries: [[String: Any]], requestID: String) throws -> [FormalExportFile] {
-        guard !requestID.isEmpty, requestID.count <= 128, !requestID.contains("/"), !requestID.contains("\\"),
-              !requestID.contains("\0") else { throw FormalExportSyncFailure.manifestInvalid() }
+        guard requestID.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil else {
+            throw FormalExportSyncFailure.manifestInvalid()
+        }
         let prefix = "outputs/" + requestID + "/"
         var files: [FormalExportFile] = []
         var seen: Set<String> = []
@@ -28,6 +29,35 @@ public struct FormalExportFile: Equatable, Sendable {
             files.append(FormalExportFile(relativePath: relative, sha256: sha256))
         }
         guard !files.isEmpty else { throw FormalExportSyncFailure.manifestInvalid() }
+        return files
+    }
+}
+
+/// The validated outputs for the six-page formal plans are fixed by format. These
+/// counts are the independent contract: they are asserted against the manifest and
+/// then against the files actually enumerated in the export folder, so a manifest
+/// cannot prove itself by its own length.
+public struct FormalExportFormatContract: Equatable, Sendable {
+    public static let expectedFileCounts: [String: Int] = ["pptx": 16, "docx": 15, "pdf": 15, "html": 14]
+    public let format: String
+    public let expectedFileCount: Int
+
+    public init(format: String) throws {
+        guard let count = Self.expectedFileCounts[format] else { throw FormalExportSyncFailure.manifestInvalid() }
+        self.format = format
+        self.expectedFileCount = count
+    }
+
+    public static func expectedFileCount(for format: String) -> Int? { expectedFileCounts[format] }
+
+    /// Asserts the manifest length against the format contract before any bytes are trusted.
+    @discardableResult
+    public func validateManifest(_ files: [FormalExportFile]) throws -> [FormalExportFile] {
+        guard files.count == expectedFileCount else {
+            throw FormalExportSyncFailure(stage: .manifest, waitObject: .verification, category: .fileCountMismatch,
+                                          timedOut: false, expectedFileCount: expectedFileCount,
+                                          presentFileCount: files.count)
+        }
         return files
     }
 }
@@ -51,17 +81,24 @@ public struct FormalExportBaseline: Sendable {
         var isDirectory: ObjCBool = false
         var directories: Set<String> = []
         var counts: [String: Int] = [:]
-        if manager.fileExists(atPath: approvedDirectory.path, isDirectory: &isDirectory), isDirectory.boolValue,
-           let children = try? manager.contentsOfDirectory(at: approvedDirectory, includingPropertiesForKeys: [.isDirectoryKey], options: []) {
+        if manager.fileExists(atPath: approvedDirectory.path, isDirectory: &isDirectory) {
+            guard isDirectory.boolValue else { throw FormalExportSyncFailure.baselineUnreadable() }
+            let children: [URL]
+            do { children = try manager.contentsOfDirectory(at: approvedDirectory, includingPropertiesForKeys: [.isDirectoryKey], options: []) }
+            catch { throw FormalExportSyncFailure.baselineUnreadable() }
             for child in children {
-                guard let values = try? child.resourceValues(forKeys: [.isDirectoryKey]), values.isDirectory == true else { continue }
+                let values: URLResourceValues
+                do { values = try child.resourceValues(forKeys: [.isDirectoryKey]) }
+                catch { throw FormalExportSyncFailure.baselineUnreadable() }
+                guard values.isDirectory == true else { continue }
                 directories.insert(child.lastPathComponent)
-                let ordinaryFiles = (try? manager.contentsOfDirectory(atPath: child.path))?
-                    .filter { name in
-                        var childIsDirectory: ObjCBool = false
-                        return manager.fileExists(atPath: child.appendingPathComponent(name).path, isDirectory: &childIsDirectory) && !childIsDirectory.boolValue
-                    }.count ?? 0
-                counts[child.lastPathComponent] = ordinaryFiles
+                let names: [String]
+                do { names = try manager.contentsOfDirectory(atPath: child.path) }
+                catch { throw FormalExportSyncFailure.baselineUnreadable() }
+                counts[child.lastPathComponent] = names.filter { name in
+                    var childIsDirectory: ObjCBool = false
+                    return manager.fileExists(atPath: child.appendingPathComponent(name).path, isDirectory: &childIsDirectory) && !childIsDirectory.boolValue
+                }.count
             }
         }
         return FormalExportBaseline(existingDirectories: directories, fileCounts: counts, noticeText: noticeText)
@@ -79,6 +116,7 @@ public enum FormalExportWaitObject: String, Sendable {
     case newDestinationDirectory = "new_export_directory"
     case expectedFileSet = "expected_files"
     case fileStability = "file_stability"
+    case workerReceipt = "worker_receipt"
     case exportNotice = "export_notice"
     case verification = "verification"
 }
@@ -92,18 +130,27 @@ public enum FormalExportFailureCategory: String, Sendable {
     case hashMismatch = "hash_mismatch"
     case pathOutsideDestination = "path_outside_destination"
     case noticeChangedWithoutDestination = "notice_changed_without_destination"
+    case workerReceiptMissing = "worker_receipt_missing"
+    case workerReceiptMismatch = "worker_receipt_mismatch"
+    case fileCountMismatch = "file_count_mismatch"
+    case unexpectedFile = "unexpected_file"
+    case baselineUnreadable = "baseline_unreadable"
 }
 
 public enum FormalExportNoticeState: String, Sendable {
     case absent
+    case unknown
     case unchanged
     case associatedWithDestination = "associated_with_destination"
     case changedWithoutDestination = "changed_without_destination"
 
     init(baseline: String?, current: String?, destinationName: String) {
         let baselineText = (baseline ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let currentText = (current ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if baselineText.isEmpty, currentText.isEmpty { self = .absent }
+        // A failed auxiliary read (nil) or an absent notice is neutral evidence. It must
+        // never turn a destination that already passed into notice_changed_without_destination.
+        guard let rawCurrent = current else { self = .unknown; return }
+        let currentText = rawCurrent.trimmingCharacters(in: .whitespacesAndNewlines)
+        if currentText.isEmpty { self = baselineText.isEmpty ? .absent : .unknown }
         else if currentText == baselineText { self = .unchanged }
         else if currentText.contains(destinationName) { self = .associatedWithDestination }
         else { self = .changedWithoutDestination }
@@ -139,10 +186,12 @@ public struct FormalExportSyncFailure: Error, LocalizedError, CustomNSError, Sen
     public let stableFileCount: Int
     public let elapsedMilliseconds: Int
     public let noticeState: FormalExportNoticeState
+    public let actualFileCount: Int
 
     public init(stage: FormalExportStage, waitObject: FormalExportWaitObject, category: FormalExportFailureCategory,
                 timedOut: Bool, expectedFileCount: Int = 0, presentFileCount: Int = 0, stableFileCount: Int = 0,
-                elapsedMilliseconds: Int = 0, noticeState: FormalExportNoticeState = .absent) {
+                elapsedMilliseconds: Int = 0, noticeState: FormalExportNoticeState = .absent,
+                actualFileCount: Int = 0) {
         self.stage = stage
         self.waitObject = waitObject
         self.category = category
@@ -152,10 +201,15 @@ public struct FormalExportSyncFailure: Error, LocalizedError, CustomNSError, Sen
         self.stableFileCount = stableFileCount
         self.elapsedMilliseconds = elapsedMilliseconds
         self.noticeState = noticeState
+        self.actualFileCount = actualFileCount
     }
 
     public static func manifestInvalid() -> FormalExportSyncFailure {
         FormalExportSyncFailure(stage: .manifest, waitObject: .verification, category: .manifestInvalid, timedOut: false)
+    }
+
+    public static func baselineUnreadable() -> FormalExportSyncFailure {
+        FormalExportSyncFailure(stage: .baseline, waitObject: .verification, category: .baselineUnreadable, timedOut: false)
     }
 
     /// Deliberately excludes absolute paths, file names and notice text: only the
@@ -163,7 +217,7 @@ public struct FormalExportSyncFailure: Error, LocalizedError, CustomNSError, Sen
     public var errorDescription: String? {
         "Export sync failed at \(stage.rawValue) (wait: \(waitObject.rawValue), category: \(category.rawValue), "
             + "timedOut: \(timedOut), expectedFiles: \(expectedFileCount), presentFiles: \(presentFileCount), "
-            + "stableFiles: \(stableFileCount))"
+            + "stableFiles: \(stableFileCount), actualFiles: \(actualFileCount))"
     }
 
     public static var errorDomain: String { domain }
@@ -178,16 +232,49 @@ public struct FormalExportSyncFailure: Error, LocalizedError, CustomNSError, Sen
         case .hashMismatch: return 6
         case .pathOutsideDestination: return 7
         case .noticeChangedWithoutDestination: return 8
+        case .workerReceiptMissing: return 9
+        case .workerReceiptMismatch: return 10
+        case .fileCountMismatch: return 11
+        case .unexpectedFile: return 12
+        case .baselineUnreadable: return 13
         }
     }
 
     public var diagnostic: [String: Any] {
         ["stage": stage.rawValue, "waitObject": waitObject.rawValue, "failureCategory": category.rawValue,
          "timedOut": timedOut, "expectedFileCount": expectedFileCount, "presentFileCount": presentFileCount,
-         "stableFileCount": stableFileCount, "elapsedMs": elapsedMilliseconds, "noticeState": noticeState.rawValue]
+         "stableFileCount": stableFileCount, "actualFileCount": actualFileCount,
+         "elapsedMs": elapsedMilliseconds, "noticeState": noticeState.rawValue]
     }
 
     public var errorUserInfo: [String: Any] { diagnostic }
+}
+
+public struct FormalExportWorkerReceipt: Equatable, Sendable {
+    public let requestID: String
+    public let destinationName: String
+    public let fileCount: Int
+
+    public init(requestID: String, destinationName: String, fileCount: Int) {
+        self.requestID = requestID
+        self.destinationName = destinationName
+        self.fileCount = fileCount
+    }
+
+    /// Parses the resolved `outputs.save` bridge result: the worker returns
+    /// {pathLabel: basename(destination), files: validatedOutputCount} only after every
+    /// copy and digest check succeeded. A missing, cancelled or failed request has no
+    /// such result, so it can never fabricate a success receipt.
+    public static func parse(response: Any?, requestID: String) -> FormalExportWorkerReceipt? {
+        guard let body = response as? [String: Any], let pathLabel = body["pathLabel"] as? String,
+              !pathLabel.isEmpty else { return nil }
+        let count: Int
+        if let value = body["files"] as? Int { count = value }
+        else if let value = body["files"] as? NSNumber { count = value.intValue }
+        else { return nil }
+        guard count >= 0 else { return nil }
+        return FormalExportWorkerReceipt(requestID: requestID, destinationName: pathLabel, fileCount: count)
+    }
 }
 
 public struct FormalExportVerification: Sendable {
@@ -206,9 +293,12 @@ public final class FormalExportSync {
     public let approvedDirectory: URL
     public let destinationDirectory: URL
     public let destinationName: String
+    public let requestID: String
+    public let expectedFileCount: Int
     public let files: [FormalExportFile]
     public let baseline: FormalExportBaseline
     public private(set) var observation: FormalExportObservation?
+    public private(set) var workerReceipt: FormalExportWorkerReceipt?
     public private(set) var completion: FormalExportCompletion = .waiting(.newDestinationDirectory)
     private var lastSignatures: [String: FileSignature] = [:]
     private let startedAt = ProcessInfo.processInfo.systemUptime
@@ -218,13 +308,23 @@ public final class FormalExportSync {
         let modified: Date?
     }
 
-    public init(approvedDirectory: URL, destinationName: String, files: [FormalExportFile], baseline: FormalExportBaseline) throws {
+    public init(approvedDirectory: URL, destinationName: String, requestID: String,
+                files: [FormalExportFile], baseline: FormalExportBaseline,
+                expectedFileCount: Int? = nil) throws {
         let approved = approvedDirectory.standardizedFileURL
         let destination = approved.appendingPathComponent(destinationName, isDirectory: true).standardizedFileURL
-        guard destinationName.range(of: "^Maviso-[0-9A-Za-z]{1,32}$", options: .regularExpression) != nil,
+        guard requestID.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil,
+              destinationName == "Maviso-" + String(requestID.prefix(8)),
+              destinationName.range(of: "^Maviso-[0-9A-Za-z]{1,32}$", options: .regularExpression) != nil,
               destination.path.hasPrefix(approved.path + "/"), !files.isEmpty else {
             throw FormalExportSyncFailure(stage: .baseline, waitObject: .newDestinationDirectory,
                                           category: .manifestInvalid, timedOut: false)
+        }
+        let contractCount = expectedFileCount ?? files.count
+        guard files.count == contractCount else {
+            throw FormalExportSyncFailure(stage: .manifest, waitObject: .verification, category: .fileCountMismatch,
+                                          timedOut: false, expectedFileCount: contractCount,
+                                          presentFileCount: files.count)
         }
         guard !baseline.existingDirectories.contains(destinationName) else {
             throw FormalExportSyncFailure(stage: .baseline, waitObject: .newDestinationDirectory,
@@ -236,16 +336,33 @@ public final class FormalExportSync {
         self.approvedDirectory = approved
         self.destinationDirectory = destination
         self.destinationName = destinationName
+        self.requestID = requestID
+        self.expectedFileCount = contractCount
         self.files = files
         self.baseline = baseline
     }
 
     public var isComplete: Bool { completion.isComplete }
 
+    /// Records the only worker success evidence this harness is allowed to trust: the
+    /// resolved outputs.save bridge result for this requestId. The response observer sees
+    /// the worker's return value before it is delivered to the page, so a failed, cancelled
+    /// or mismatched save has no receipt and can never complete the wait.
+    public func recordWorkerReceipt(requestID: String, response: Any?) throws {
+        guard requestID == self.requestID,
+              let receipt = FormalExportWorkerReceipt.parse(response: response, requestID: requestID),
+              receipt.destinationName == destinationName,
+              receipt.fileCount == files.count else {
+            throw failure(stage: .wait, waitObject: .workerReceipt, category: .workerReceiptMismatch, timedOut: false)
+        }
+        workerReceipt = receipt
+    }
+
     /// One bounded-wait poll. The caller owns the deadline; this method only records the
     /// current stage, so a timeout can explain exactly which object was still missing.
     /// Completion is the baseline-diff new folder plus its expected files observed as
-    /// readable and unchanged across two polls. The old notice is never a completion signal.
+    /// readable and unchanged across two polls plus this request's worker success receipt.
+    /// The old notice is never a completion signal.
     @discardableResult
     public func poll(noticeText: String?) -> FormalExportCompletion {
         let noticeState = FormalExportNoticeState(baseline: baseline.noticeText, current: noticeText, destinationName: destinationName)
@@ -276,6 +393,8 @@ public final class FormalExportSync {
             completion = .waiting(.expectedFileSet)
         } else if stableFileCount < files.count {
             completion = .waiting(.fileStability)
+        } else if workerReceipt == nil {
+            completion = .waiting(.workerReceipt)
         } else {
             completion = .complete
         }
@@ -341,7 +460,52 @@ public final class FormalExportSync {
                 throw failure(stage: .verify, waitObject: .verification, category: .fileMissing, timedOut: false)
             }
         }
+        // Independent actual-export check: enumerate the folder itself instead of trusting
+        // the manifest length. A missing expected file is caught above; any extra regular
+        // file or symlink is rejected here, and the resulting count must equal the format contract.
+        let actualPaths = try enumerateActualFilePaths()
+        let expectedPaths = Set(files.map(\.relativePath))
+        guard actualPaths.allSatisfy(expectedPaths.contains) else {
+            throw failure(stage: .verify, waitObject: .verification, category: .unexpectedFile, timedOut: false,
+                          actualFileCount: actualPaths.count)
+        }
+        guard actualPaths.count == expectedFileCount else {
+            throw failure(stage: .verify, waitObject: .verification, category: .fileCountMismatch, timedOut: false,
+                          actualFileCount: actualPaths.count)
+        }
         return verified
+    }
+
+    private func enumerateActualFilePaths() throws -> [String] {
+        guard let enumerator = FileManager.default.enumerator(
+            at: destinationDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
+            options: []
+        ) else {
+            throw failure(stage: .verify, waitObject: .verification, category: .fileMissing, timedOut: false)
+        }
+        var paths: [String] = []
+        for case let url as URL in enumerator {
+            let values: URLResourceValues
+            do {
+                values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+            } catch {
+                throw failure(stage: .verify, waitObject: .verification, category: .fileMissing, timedOut: false,
+                              actualFileCount: paths.count)
+            }
+            if values.isDirectory == true { continue }
+            guard values.isRegularFile == true, values.isSymbolicLink != true else {
+                throw failure(stage: .verify, waitObject: .verification, category: .unexpectedFile, timedOut: false,
+                              actualFileCount: paths.count + 1)
+            }
+            let standardized = url.standardizedFileURL.path
+            guard standardized.hasPrefix(destinationDirectory.path + "/") else {
+                throw failure(stage: .verify, waitObject: .verification, category: .pathOutsideDestination, timedOut: false,
+                              actualFileCount: paths.count)
+            }
+            paths.append(String(standardized.dropFirst(destinationDirectory.path.count + 1)))
+        }
+        return paths
     }
 
     public func timeoutFailure() -> FormalExportSyncFailure {
@@ -356,6 +520,9 @@ public final class FormalExportSync {
         } else if (observation?.stableFileCount ?? 0) < files.count {
             waitObject = .fileStability
             category = .fileUnstable
+        } else if workerReceipt == nil {
+            waitObject = .workerReceipt
+            category = .workerReceiptMissing
         } else {
             waitObject = .verification
             category = .fileUnstable
@@ -368,18 +535,21 @@ public final class FormalExportSync {
         case .newDestinationDirectory: return .directoryMissing
         case .expectedFileSet: return .fileMissing
         case .fileStability: return .fileUnstable
+        case .workerReceipt: return .workerReceiptMissing
         case .exportNotice: return .noticeChangedWithoutDestination
         case .verification: return .fileMissing
         }
     }
 
     private func failure(stage: FormalExportStage, waitObject: FormalExportWaitObject,
-                         category: FormalExportFailureCategory, timedOut: Bool) -> FormalExportSyncFailure {
+                         category: FormalExportFailureCategory, timedOut: Bool,
+                         actualFileCount: Int = 0) -> FormalExportSyncFailure {
         FormalExportSyncFailure(stage: stage, waitObject: waitObject, category: category, timedOut: timedOut,
-                                expectedFileCount: files.count,
+                                expectedFileCount: expectedFileCount,
                                 presentFileCount: observation?.presentFileCount ?? 0,
                                 stableFileCount: observation?.stableFileCount ?? 0,
                                 elapsedMilliseconds: Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000),
-                                noticeState: observation?.noticeState ?? .absent)
+                                noticeState: observation?.noticeState ?? .absent,
+                                actualFileCount: actualFileCount)
     }
 }
