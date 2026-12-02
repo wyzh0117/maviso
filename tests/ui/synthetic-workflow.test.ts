@@ -33,7 +33,7 @@ async function harness(t:TestContext,options:{imageCapable?:boolean}={}) {
   if(String(body.messages?.[0]?.content).includes('Plan a document')) {
    const content=body.messages[1].content as any[],parts=Array.isArray(content)?content:[],payloadText=Array.isArray(content)?parts.find(part=>part.type==='text'&&part.text.startsWith('{'))?.text:content;
    state.plannerContent=Array.isArray(content)?parts:[{type:'text',text:content}];
-   const data=JSON.parse(payloadText), blocks=data.sections.flatMap((s:any)=>s.blocks).filter((b:any)=>b.mediaId||b.html.replace(/<[^>]*>/g,'').trim()),plan:any={title:'Synthetic output',pages:[{id:'page-one',title:'Synthetic solar notes',body:[],blockIds:blocks.map((b:any)=>b.id),sourceIds:[...new Set(blocks.flatMap((b:any)=>b.sourceId?[b.sourceId]:[]))],mediaIds:[],layout:'text'}]};
+   const data=JSON.parse(payloadText), blocks=data.sections.flatMap((s:any)=>s.blocks).filter((b:any)=>b.mediaId||String(b.evidenceText??'').trim()),plan:any={title:'Synthetic output',pages:[{id:'page-one',title:'Synthetic solar notes',body:[],blockIds:blocks.map((b:any)=>b.id),sourceIds:[...new Set(blocks.flatMap((b:any)=>b.sourceId?[b.sourceId]:[]))],mediaIds:[],layout:'text'}]};
    if(parts.some(part=>part.type==='image_url'))plan.visualDesign={backgroundColor:'#FFFFFF',textColor:'#111111',accentColor:'#2563EB',rationale:'Synthetic fixture colors derived from the selected test image.'};
    return reply(JSON.stringify(plan));
   }
