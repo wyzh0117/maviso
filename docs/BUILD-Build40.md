@@ -77,6 +77,25 @@ Build40 原本的改动落在 `apps/macos/Sources/MavisoNative/KeychainVault.swi
 - 离线 staging 改为逐文件检查：**每个 staged 文件的 link count 必须为 1，且 inode 不得与 production bundle 相同**；`cp -c` 克隆可接受，硬链接一律拒绝。staged worker 的 production 副本哈希在写入前后都与 `dist` 对应文件比对。
 - 离线运行环境由 `run-formal-offline.sh` 导出 `MAVISO_OFFLINE_PRODUCTION_SHA256`；`FormalLiveGate` 仅在 `--formal-offline` 且值为 64-hex 时把它传给 `NativeHostServices`，`WorkerConnection` 再把该白名单键复制进显式构造的 worker 环境，使 prelude 的 `productionDigestVerified` 为 true，并在运行后再次校验。仅导出到 harness 进程并不够：子进程环境由 `WorkerConnection` 重建，不会自动继承父进程变量。
 
+### 2.7 r5 run-01 的导出完成同步竞态：是 harness 缺陷，不是产品导出失败
+
+**判定。** `run-01-nonempty` 第 19 项检查的失败是 **harness 的完成判定缺陷**，既不是产品导出失败，也不是"重跑就会消失的随机环境抖动"。`run-03-repro` 在同一候选、同一流程上 31/31 通过，只说明它在这一次时序里赢得了竞态，不能证明缺陷不存在。run-01 现场与 run-03 通过记录都保留；run-03 不当作 run-01 的修复。
+
+**根因。** 旧 `FormalLiveGate.formalExportActual` 用 `document.querySelector('.notice')?.textContent.includes('导出')` 作为"导出完成"。`.notice` 在 `apps/workspace/src/Workspace.tsx` 中是常驻节点，成功提示会保留到下一次 `report()` 覆盖它，点击"导出文件"不会清空。于是从第二次导出起，上一次的"已导出到 …"提示立即满足谓词，`wait` 在首个 100 ms 轮询就返回，随后对目标目录的 16/15/14 文件校验**没有任何等待**。run-01 第 3 次导出在 worker 创建目录之前约 0.6 秒读取文件并抛出 `HostError`（桥接成 NSError 后只剩 `errorCode=0`）；worker 之后仍把目录与 16 个文件完整写出，而它失败时会删除整个 destination，这反证产品导出成功。`workers/tasks/src/documents.ts` 的 `exportOutputs` 与 `NativeHostServices.swift` 的 `outputs.save` 本来就是异步的。
+
+**修复（只改 harness/测试支持代码，不改产品）。**
+- 新增 `apps/macos/Tests/AcceptanceSupport/FormalExportSync.swift`。在点击"导出文件"**之前**捕获基线：本次 `requestId` 派生的目标目录名、`approved-generated-export` 已有导出目录及其普通文件计数、当前 `.notice` 文本；若目标目录已存在于基线中，直接以 `destination_existed_before_export` 拒绝复用旧目录。
+- 用**既有** `wait("native export complete", seconds: 60)` 做有界等待；每个 100 ms 轮询要求：本次新目录出现、manifest 中每个预期文件是普通可读文件且大小大于 0、并且同一文件的 `(size, mtime)` 在相邻两次轮询中保持一致（可读稳定状态）。达到稳定后才逐文件重算 SHA-256，并保留原有的路径包含、16/15/14 文件格式、PPTX style-guide 绑定当前 PPTX 哈希等全部断言。**没有固定 sleep、没有盲目重试、没有放宽文件或哈希断言**。
+- UI notice 仅作辅助：未变化的旧 notice 不构成完成信号；若 notice 在本次导出期间发生变化，则必须包含本次目标目录名，否则以 `notice_changed_without_destination` 失败。完成判据始终是"本次新目录 + 预期文件稳定"。
+- 失败诊断：`FormalExportSyncFailure` 以 `CustomNSError` 桥接，带非零 `errorCode` 与结构化 `diagnostic`（`stage`、`waitObject`、`failureCategory`、`timedOut`、预期/已出现/稳定文件计数、`noticeState`），不写路径、文件名、notice 原文或凭据。`native-failure.json` 在导出同步失败时得到 `category=export_sync_failure` 与 `exportSyncFailure`；`HostError` 只通过固定消息白名单映射成 `hostReason`。60 秒有界超时仍保留，并区分 `new_export_directory` / `expected_files` / `file_stability` 三类等待对象。
+- 不改变 17 请求预算、corrected retry、`formal-keychain-ui-v1` scope/origin/path-prefix，以及 600 秒空闲 / 7200 秒硬上界的 formal-only watchdog。
+
+**RED/GREEN 与验证。** 先把旧判定原样抽成可测试状态，再新增 7 个确定性 Swift 测试：旧 notice 仍在而新目录尚未出现时，RED 为 **7 个用例 / 22 个失败**（核心断言是 `complete` 而非 `waiting(new_export_directory)`）；GREEN 为 **7/0**。修复后的全量 `swift test` 为 **168 测试 / 0 失败**；新增 6 个子测试的 Node 静态契约（基线顺序、稳定等待、哈希/style、诊断、17 预算与 watchdog）与相关既有静态契约合计 **23/0**；`tsc --noEmit` 0 错误；Release harness 在独立 scratch 编译成功。RED/GREEN 原始日志、机制、测试计数与残余风险见 `artifacts/build40-final-r5-formal-offline/export-race-fix-report.md`。
+
+**本轮收尾复核。** 中断现场按原样审查后，未发现需要改写的功能性缺陷；实现与测试保留，文档只补充复核记录。为复核确定性，本轮用旧 notice 谓词对当前 7 个用例做独立注入 RED（`notice.contains("导出")` 即 `complete`）：**7 用例 / 18 失败**，核心仍是旧 notice 让新导出提前 `complete`，且目录未创建时旧即读路径报 `fileMissing` 而非 `directoryMissing`（`export-race-final-red-legacy-notice.log`）；恢复实现后同一组用例 GREEN **7/0**（`export-race-final-green.log`）。原始 7/22 RED 日志保留。最终全量 `swift test` **168/0**、Node 静态契约 **23/0**（新增 6）、`tsc --noEmit` 0 错误、Release harness 独立 scratch 编译成功、候选身份检查 26/0；日志路径见 §5。**本轮仍未重跑完整 offline/native/SA，也未重建 App 或 r5 可信 harness。**
+
+**边界。** 本次**没有**重建 App、没有重建 r5 可信 Release harness、没有重跑完整 offline/native/SA，也没有移动候选指针（仍为 `-r5`）。因此现有 r5 证据仍绑定旧 harness；修复后的 harness 需由 lead 在独立审查后另行重建与验证。
+
 ## 3. 产物与哈希
 
 | 产物 | 路径 |
@@ -112,12 +131,17 @@ node scripts/build40-identity-check.mjs --json
 | --- | --- |
 | `tsc --noEmit` | 0 错误（原始输出：`artifacts/build40-final-r5-formal-offline/evidence/regression-tsc.log`） |
 | 完整 Node 套件（项目打包 runtime 的 node v24.22.1） | **688 测试 / 0 失败 / 9 skip**（原始输出：`artifacts/build40-final-r5-formal-offline/evidence/regression-node.log`；其中默认 current 回归用例需要已冻结的 r5 字节，冻结前为 skip、冻结后必须通过） |
-| Swift 套件 `swift test --package-path apps/macos`（debug 配置） | **161 测试，0 失败**（原始输出：`artifacts/build40-final-r5-formal-offline/evidence/regression-swift.log`） |
+| Swift 套件 `swift test --package-path apps/macos`（r5 冻结时，debug 配置） | **161 测试，0 失败**（该 r5 原始日志 `artifacts/build40-final-r5-formal-offline/evidence/regression-swift.log` 已被本轮修复后的 168 测试全量运行覆盖，见 §2.7） |
+| 导出同步竞态 RED（旧判定原样抽取 + 本轮旧谓词注入复核） | 原始 **7 用例 / 22 失败**（`artifacts/build40-final-r5-formal-offline/export-race-red.log`）；本轮复核 **7 用例 / 18 失败**（`export-race-final-red-legacy-notice.log`），核心断言同为旧 notice 让新导出提前 `complete`，且目录未创建时旧即读路径报 `fileMissing` 而非 `directoryMissing` |
+| 导出同步竞态 GREEN + 修复后 Swift 全量（post-r5） | 聚焦 **7/0**（`export-race-final-green.log`）；全量 **168/0**（`evidence/export-race-final-swift-post-review.log`） |
+| 导出同步静态契约（Node，post-r5） | 新增 6 子测试（`evidence/export-race-final-node-export-sync.log`）；连同 bounded-waits、live-gate-source、panel-confirmation 合计 **23/0**（`evidence/export-race-final-node.log`） |
+| `tsc --noEmit`（post-r5） | 0 错误（`evidence/export-race-final-tsc.log`） |
+| Release harness 编译（post-r5，独立 scratch） | `swift build -c release -Xswiftc -enable-testing` 成功（`evidence/export-race-final-release-build.log`）；**未替换** r5 可信 harness |
 | `PasteboardSnapshotTests` 聚焦 | RED：3 个用例 4 个失败（含真实的 `NSInvalidArgumentException`）；GREEN：3 测试 0 失败 |
 | 剪贴板与离线 digest 静态契约 | 3 个 Node 子测试全部通过 |
 | App 与 Release harness 构建、重定位 smoke | 由 `native-integration-test.sh --build-only` 记录，构建日志与 relocation 结果在 `artifacts/build40-final-native-r5/` |
-| 候选身份一致性 | `node scripts/build40-identity-check.mjs` 退出码 0；原始 JSON 见 `artifacts/build40-final-r5-formal-offline/evidence/identity-check-r5.json` |
-| formal-offline synthetic 演练 | 两个全新目录（`artifacts/build40-final-r5-formal-offline/run-01-nonempty`、`artifacts/build40-final-r5-formal-offline/run-02-empty`）；结果只以各自 `results.json` 为准，权威复核见 `artifacts/build40-final-r5-formal-offline/refreeze-report.md` |
+| 候选身份一致性 | `node scripts/build40-identity-check.mjs` 退出码 0；r5 原始 JSON 见 `artifacts/build40-final-r5-formal-offline/evidence/identity-check-r5.json`，本轮复核 26 checks / 0 failures 见 `evidence/export-race-final-identity.json` |
+| formal-offline synthetic 演练 | r5 证据为 `run-01-nonempty`（11:19 失败：harness 导出完成同步竞态，产品导出随后成功，见 §2.7）与 `run-03-repro`（31/31、17 dispatches 通过）；`run-02-empty` 未运行。结果只以各自 `results.json` 为准，权威复核见 `artifacts/build40-final-r5-formal-offline/repro-report.md` |
 
 跳过项只包括套件原有的 skip 与需要已冻结候选字节的默认 current 回归用例；它们不计入通过数。
 
@@ -137,6 +161,7 @@ export MAVISO_YTDLP_PATH="$PWD/dist/runtime/bin/yt-dlp"
 - **没有任何本轮候选的完整 App 级验收结果。** C01–C08、G01–G06、O01–O04 全部仍未验证；Build38/Build39/旧 Build40 的通过状态不能迁移到本轮候选。
 - **真实模型生成（Qwen 正式门 17、invalid-key 1、G04 补充 6）未运行。** 本轮没有任何物理点击任何一处生成按钮；零模型调用的结论依赖这一条。
 - **r5 没有运行 11 门 secret-free native gates、SA 72/80 场景、四格式真实导出、PowerPoint/Word/Preview/Safari 外部打开。** r3 诊断轮曾单独执行 11 门（11/11、319/319 checks），但执行报告明确 `releaseBinding=not_valid_for_r4`，不得复用为 r4 或 r5 证据（`artifacts/build40-final-native-gates-r3/execution-report.md`）。
+- **修复后的导出同步 harness 尚未端到端重跑 formal-offline。** 本次只有聚焦/全量单元测试、静态契约、`tsc` 与独立 scratch 的 Release 编译；r5 的 `run-03-repro` 通过绑定的是旧 harness 字节。修复后的可信 Release harness 需重建后另行验证，不能把本次单元/静态结果写成一次完整离线通过。r5 的 `run-01-nonempty` 仍保留为 harness 竞态失败记录。
 - **权威本机冻结候选 verifier 未运行**：`scripts/release-verify.mjs --local-frozen-candidate` 没有 `verified` 回执，因此不能写"验收通过"。
 - **GitHub CI 未通过**（`githubCiVerified=false`）：此前 Actions 受账单/支付限额阻断，不能宣称 CI 已恢复。
 - **物理锁屏没有测。**
@@ -186,4 +211,4 @@ G04 的 harness 与断言已经存在（`GenerationRaceGate.swift`、`release-ve
 - 未推送、未触发 CI、未创建 tag、未发布。
 - 未修改系统锁屏设置，未绕过任何权限。
 - 未发起任何真实模型请求，也未读取任何真实 API Key。离线演练只使用显式 synthetic provider 与 `OFFLINE_INVALID_` 合成占位凭据。
-- 证据索引：r5 的全部新证据在 `artifacts/build40-final-r5-formal-offline/`（regression、identity 在 `evidence/`；离线在 `run-01-nonempty` / `run-02-empty`）；历史 r4 证据在 `artifacts/build40-final-r4-formal-offline/`，r3/r2 证据与 run-01/run-02-diagnostic 在 `artifacts/build40-final-formal-offline/`，均保持不动。r3 的 11 门诊断在 `artifacts/build40-final-native-gates-r3/`，只作诊断，不是 r4 或 r5 证据。
+- 证据索引：r5 的全部新证据在 `artifacts/build40-final-r5-formal-offline/`（regression、identity 在 `evidence/`；离线在 `run-01-nonempty` 与 `run-03-repro`；导出同步修复的 RED/GREEN、静态契约、`tsc` 与 Release 编译日志在同一目录及 `evidence/`，机制与残余风险见 `export-race-fix-report.md`）；历史 r4 证据在 `artifacts/build40-final-r4-formal-offline/`，r3/r2 证据与 run-01/run-02-diagnostic 在 `artifacts/build40-final-formal-offline/`，均保持不动。r3 的 11 门诊断在 `artifacts/build40-final-native-gates-r3/`，只作诊断，不是 r4 或 r5 证据。

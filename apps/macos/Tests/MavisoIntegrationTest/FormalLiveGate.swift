@@ -180,8 +180,23 @@ extension IntegrationVerifier {
  func formalNativeFailure(_ error:Error)->[String:Any]{
   let native=error as NSError
   var result:[String:Any]=["category":"native_or_script_failure","errorCode":native.code,"errorDomain":["WKErrorDomain","NSCocoaErrorDomain"].contains(native.domain) ? native.domain:"native_error"]
-  if (error as? HostError)?.errorDescription=="Public input native setter evaluation failed"{result["hostReason"]="public_input_setter_evaluation_failed"}
-  let permittedWaits:Set<String>=["actual candidate React workspace","native model settings visible","native secure API key field is visible","model catalog in the actual UI","owned native credential update field","owned credential storage operation completed","credential update UI completion","public input focus acquired","public input value committed","generation brief visible","organizer editor visible","native smoke generate task start","native smoke task terminal"]
+  if let export=error as? FormalExportSyncFailure{
+   result["category"]="export_sync_failure"
+   result["exportSyncFailure"]=export.diagnostic
+  }
+  // HostError messages are fixed harness strings; map only an explicit allowlist so a
+  // failure keeps a recognizable reason without ever writing a path or credential.
+  let sanitizedHostReasons:[String:String]=[
+   "Public input native setter evaluation failed":"public_input_setter_evaluation_failed",
+   "Missing validated output manifest":"export_manifest_missing",
+   "Export did not request explicit directory consent":"export_directory_consent_missing",
+   "Export picker returned a different directory":"export_picker_directory_mismatch",
+   "PPTX style guide is not bound to the current exported PPTX SHA-256":"style_binding_mismatch",
+   "Export file is not inside approved destination":"export_file_outside_destination",
+   "Exported file differs from validated output":"export_hash_mismatch"
+  ]
+  if let message=(error as? HostError)?.errorDescription,let reason=sanitizedHostReasons[message]{result["hostReason"]=reason}
+  let permittedWaits:Set<String>=["actual candidate React workspace","native model settings visible","native secure API key field is visible","model catalog in the actual UI","owned native credential update field","owned credential storage operation completed","credential update UI completion","public input focus acquired","public input value committed","generation brief visible","organizer editor visible","native smoke generate task start","native smoke task terminal","native export complete"]
   if let message=(error as? HostError)?.errorDescription,message.hasPrefix("Timed out: "){
    result["category"]="native_wait_timeout";let name=String(message.dropFirst(11));result["waitStage"]=permittedWaits.contains(name) ? name:"other_bounded_native_wait"
   }
@@ -259,37 +274,47 @@ func formalAcceptancePolicy(maximum:Int,origin:String,pathPrefix:String)->[Strin
  }
  func runFormalNativeGate(secret:String,scope:FormalKeychainScope,target:AcceptanceModelTarget)async throws->[String:Any]{
     func formalExportActual(_ result:[String:Any],format:String)async throws{
-        guard let requestID=result["requestId"] as? String,let files=result["outputs"] as? [[String:Any]],!files.isEmpty else{throw HostError.invalid("Missing validated output manifest")}
+        guard let requestID=result["requestId"] as? String,let entries=result["outputs"] as? [[String:Any]],!entries.isEmpty else{throw HostError.invalid("Missing validated output manifest")}
+        let files=try FormalExportFile.manifest(from:entries,requestID:requestID)
         let approved=output.appendingPathComponent("approved-generated-export",isDirectory:true)
         try FileManager.default.createDirectory(at:approved,withIntermediateDirectories:true)
+        // Capture this export's starting point before the click: the request-scoped folder
+        // must be new relative to this baseline, and the previous notice is only auxiliary.
+        let noticeBefore=(try? await evaluate(controller.workspace,"document.querySelector('.notice')?.textContent??''")) as? String
+        let baseline=try FormalExportBaseline.capture(approvedDirectory:approved,noticeText:noticeBefore)
+        let sync=try FormalExportSync(approvedDirectory:approved,destinationName:"Maviso-"+String(requestID.prefix(8)),files:files,baseline:baseline)
         try await clickElement("Array.from(document.querySelectorAll('.preview-toolbar button')).find(e=>e.textContent==='导出文件')")
         try await wait("actual native export directory picker"){NSApp.windows.contains{$0 is NSOpenPanel && $0.isVisible}}
         guard let panel=NSApp.windows.compactMap({$0 as? NSOpenPanel}).first(where:{$0.isVisible}),panel.canChooseDirectories,!panel.canChooseFiles else{throw HostError.invalid("Export did not request explicit directory consent")}
         try await formalOperatorPicker(panel,expected:approved,directory:true)
         guard panel.urls.contains(where:{AcceptancePath.matches($0,approved)}) else{throw HostError.denied("Export picker returned a different directory")}
-        try await wait("native export complete",seconds:60){(try? await self.evaluate(self.controller.workspace,"document.querySelector('.notice')?.textContent.includes('导出')")) as? Bool==true}
-        let destination=approved.appendingPathComponent("Maviso-"+String(requestID.prefix(8))).resolvingSymlinksInPath(),prefix="outputs/"+requestID+"/"
-        var verified:[[String:Any]]=[]
-        for entry in files{
-            guard let path=entry["relativePath"] as? String,path.hasPrefix(prefix),let expected=entry["sha256"] as? String else{throw HostError.invalid("Invalid output manifest path/hash")}
-            let relative=String(path.dropFirst(prefix.count)),file=destination.appendingPathComponent(relative).resolvingSymlinksInPath().standardizedFileURL
-            guard file.path.hasPrefix(destination.path+"/"),(try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile)==true else{throw HostError.denied("Export file is not inside approved destination")}
-            let actual=SHA256.hash(data:try Data(contentsOf:file)).map{String(format:"%02x",$0)}.joined()
-            guard actual==expected else{throw HostError.invalid("Exported file differs from validated output")}
-            verified.append(["relativePath":relative,"sha256":actual])
+        do{
+            try await wait("native export complete",seconds:60){
+                let notice=(try? await self.evaluate(self.controller.workspace,"document.querySelector('.notice')?.textContent??''")) as? String
+                return sync.poll(noticeText:notice).isComplete
+            }
+        }catch{
+            if (error as? HostError)?.errorDescription?.hasPrefix("Timed out: ")==true{throw sync.timeoutFailure()}
+            throw error
         }
-        let paths=verified.compactMap{$0["relativePath"] as? String}
+        try sync.confirmAuxiliaryNotice()
+        let verified=try sync.verify()
+        // Auxiliary only: a notice that changed while this export was in flight must name
+        // this export; a still-visible previous export notice is not evidence of completion.
+        let noticeAfter=(try? await evaluate(controller.workspace,"document.querySelector('.notice')?.textContent??''")) as? String
+        sync.observeNotice(noticeAfter)
+        try sync.confirmAuxiliaryNotice()
+        let paths=verified.map{$0.relativePath}
         let hasFormat=paths.contains{$0.hasSuffix("."+format)},hasStyle=format=="pptx" ? paths.contains{$0.hasSuffix("style-guide.md")}:true
         var styleBound=false
-        if format=="pptx",let pptx=verified.first(where:{($0["relativePath"] as? String ?? "").hasSuffix(".pptx")}),let style=verified.first(where:{($0["relativePath"] as? String ?? "").hasSuffix("style-guide.md")}),let hash=pptx["sha256"] as? String{
-            let styleFile=destination.appendingPathComponent(style["relativePath"] as! String)
-            let styleText=try String(contentsOf:styleFile,encoding:.utf8)
-            styleBound=styleText.contains("PPTX SHA-256") && styleText.contains("`"+hash+"`")
+        if format=="pptx",let pptx=verified.first(where:{$0.relativePath.hasSuffix(".pptx")}),let style=verified.first(where:{$0.relativePath.hasSuffix("style-guide.md")}){
+            let styleText=try String(contentsOf:style.fileURL,encoding:.utf8)
+            styleBound=styleText.contains("PPTX SHA-256") && styleText.contains("`"+pptx.sha256+"`")
         }
         guard styleBound || format != "pptx" else{throw HostError.denied("PPTX style guide is not bound to the current exported PPTX SHA-256")}
-        record("live actual UI export preserves validated \(format.uppercased()) bytes",hasFormat && hasStyle,"\(verified.count) ordinary files verified in explicitly approved directory")
+        record("live actual UI export preserves validated \(format.uppercased()) bytes",hasFormat && hasStyle,"\(verified.count) ordinary files verified in explicitly approved directory (export notice: \(sync.observation?.noticeState.rawValue ?? "absent"))")
         if format=="pptx"{record("live PPTX style guide binds the current exported PPTX SHA-256",styleBound)}
-        try JSONSerialization.data(withJSONObject:verified,options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("native-export-hashes-\(format)-\(String(requestID.prefix(8))).json"))
+        try JSONSerialization.data(withJSONObject:verified.map{["relativePath":$0.relativePath,"sha256":$0.sha256]},options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("native-export-hashes-\(format)-\(String(requestID.prefix(8))).json"))
         try await capture("live-native-\(format)-export-complete")
     }
     func formalGenerate(_ format:String)async throws->[String:Any]{
