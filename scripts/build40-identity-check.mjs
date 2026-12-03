@@ -27,7 +27,7 @@ import {resolve, dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const CURRENT_CANDIDATE = 'artifacts/candidate-build40-20261204-final-r12';
+const CURRENT_CANDIDATE = 'artifacts/candidate-build40-20261204-final-r13';
 
 function pathArgument(name) {
   const index = process.argv.indexOf(name);
