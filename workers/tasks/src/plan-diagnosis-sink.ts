@@ -1,7 +1,5 @@
-import {randomUUID} from 'node:crypto';
-import {closeSync,chmodSync,fchmodSync,fsyncSync,lstatSync,openSync,renameSync,rmSync,writeSync} from 'node:fs';
-import {join} from 'node:path';
-import {MAX_PLAN_DIAGNOSIS_BYTES as GENERATION_MAX,PLAN_REJECTION_SCHEMA,boundDiagnosisText,wellFormedDiagnosisText} from '../../../packages/generation/src/plan-diagnosis.ts';
+import {unicodeSafeDiagnosisJSON,writeBoundedDiagnosisJSON} from './diagnosis-file-sink.ts';
+import {MAX_PLAN_DIAGNOSIS_BYTES as GENERATION_MAX,PLAN_REJECTION_SCHEMA,boundDiagnosisText} from '../../../packages/generation/src/plan-diagnosis.ts';
 
 export const PLAN_DIAGNOSIS_FILE='plan-validation-diagnosis.json';
 export const MAX_PLAN_DIAGNOSIS_BYTES=GENERATION_MAX;
@@ -15,12 +13,7 @@ function boundedField(source:Record<string,unknown>,key:string,max:number):{text
  const value=source[key],result=typeof value==='string'?bounded(value,max):undefined;
  return {text:result?.text,truncated:result?bool(source[key+'Truncated'])===true||result.truncated:true};
 }
-function unicodeSafeJSON(value:unknown):unknown{
- if(typeof value==='string')return wellFormedDiagnosisText(value);
- if(Array.isArray(value))return value.map(unicodeSafeJSON);
- if(record(value)){const result:Record<string,unknown>=Object.create(null);for(const [key,child] of Object.entries(value))result[wellFormedDiagnosisText(key)]=unicodeSafeJSON(child);return result;}
- return value;
-}
+function unicodeSafeJSON(value:unknown):unknown{return unicodeSafeDiagnosisJSON(value);}
 
 function slimDiagnosis(diagnosis:unknown,originalBytes:number):Record<string,unknown>{
  const source=record(diagnosis)?diagnosis:{},first=record(source.firstFailure)?source.firstFailure:undefined,failures=Array.isArray(source.allFailures)?source.allFailures.filter(record):[],flags=first&&record(first.flags)?first.flags:{};
@@ -82,26 +75,6 @@ export function serializePlanDiagnosis(diagnosis:unknown):{json:string;truncated
  * decides whether this run is formal; failures are swallowed and never alter
  * validation, job state or retry behavior. */
 export function writePlanDiagnosisFile(home:string|undefined,diagnosis:unknown):boolean{
- if(typeof home!=='string'||!home)return false;
  if(!record(diagnosis)||diagnosis.schema!==PLAN_REJECTION_SCHEMA||diagnosis.code!=='unsupported_body'||!record(diagnosis.firstFailure))return false;
- let temp:string|undefined;
- try{
-  const homeStat=lstatSync(home);
-  if(!homeStat.isDirectory()||homeStat.isSymbolicLink())return false;
-  const target=join(home,PLAN_DIAGNOSIS_FILE);
-  try{const existing=lstatSync(target);if(existing.isSymbolicLink()||!existing.isFile())return false;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')return false;}
-  const serialized=serializePlanDiagnosis(diagnosis),bytes=Buffer.from(serialized.json,'utf8');
-  if(bytes.length>MAX_PLAN_DIAGNOSIS_BYTES)return false;
-  temp=join(home,'.'+PLAN_DIAGNOSIS_FILE+'.'+process.pid+'.'+randomUUID()+'.tmp');
-  const fd=openSync(temp,'wx',0o600);
-  try{let offset=0;while(offset<bytes.length)offset+=writeSync(fd,bytes,offset,bytes.length-offset);fchmodSync(fd,0o600);fsyncSync(fd);}finally{closeSync(fd);}
-  const written=lstatSync(temp);
-  if(!written.isFile()||written.isSymbolicLink()||written.size>MAX_PLAN_DIAGNOSIS_BYTES)return false;
-  chmodSync(temp,0o600);renameSync(temp,target);
-  const final=lstatSync(target);
-  if(!final.isFile()||final.isSymbolicLink()||final.size>MAX_PLAN_DIAGNOSIS_BYTES){try{rmSync(target,{force:true})}catch{}return false;}
-  chmodSync(target,0o600);
-  return true;
- }catch{return false;}
- finally{if(temp){try{rmSync(temp,{force:true})}catch{}}}
+ try{const serialized=serializePlanDiagnosis(diagnosis);return writeBoundedDiagnosisJSON(home,PLAN_DIAGNOSIS_FILE,serialized.json,MAX_PLAN_DIAGNOSIS_BYTES,false);}catch{return false;}
 }

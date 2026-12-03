@@ -263,6 +263,7 @@ func formalAcceptancePolicy(maximum:Int,origin:String,pathPrefix:String)->[Strin
   // Publish the bounded formal-only plan diagnosis before this run deletes private state.
   // Absent or unsafe sources are ignored; a copy failure never changes the gate result.
   _=try? FormalPlanDiagnosisArtifact.copy(workerHome:output.appendingPathComponent("WorkerHome"),output:output)
+  _=try? FormalContentOverflowArtifact.copy(workerHome:output.appendingPathComponent("WorkerHome"),output:output)
   controller?.shutdown();let cleanup=await scope?.cleanup() ?? true
   try? Data((cleanup ? "true\n":"false\n").utf8).write(to:output.appendingPathComponent("keychain-cleanup.txt"))
   record("owned temporary Keychain cleanup",cleanup);record("owned worker exit confirmed",workerStopped)

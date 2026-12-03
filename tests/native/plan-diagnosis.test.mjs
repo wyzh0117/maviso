@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs';
 const gatePath='apps/macos/Tests/MavisoIntegrationTest/FormalLiveGate.swift';
 const artifactPath='apps/macos/Tests/AcceptanceSupport/FormalPlanDiagnosisArtifact.swift';
 const sinkPath='workers/tasks/src/plan-diagnosis-sink.ts';
+const sharedSinkPath='workers/tasks/src/diagnosis-file-sink.ts';
 const servicePath='workers/tasks/src/service.ts';
 const planningPath='packages/generation/src/planning.ts';
 const indexPath='packages/generation/src/index.ts';
@@ -37,7 +38,7 @@ test('the copy helper rejects links, oversized or malformed sources and preserve
  assert.match(source,/source changed during the bounded copy/);
 });
 test('the worker writes only inside a real formal HOME with the fixed bounded path',()=>{
- const service=readFileSync(servicePath,'utf8'),sink=readFileSync(sinkPath,'utf8');
+ const service=readFileSync(servicePath,'utf8'),sink=readFileSync(sinkPath,'utf8'),sharedSink=readFileSync(sharedSinkPath,'utf8');
  assert.match(service,/scope==='formal-keychain-ui-v1'/, 'formal scope must be checked exactly');
  assert.match(service,/onPlanRejected:this\.#formalAcceptance\?this\.#planDiagnosticSink:undefined/,'non-formal jobs must not even install the sink');
  assert.match(service,/this\.#formalAcceptance=false;const nextFetch=/,'every initialization attempt must start without formal capability');
@@ -46,7 +47,7 @@ test('the worker writes only inside a real formal HOME with the fixed bounded pa
  assert.match(service,/writePlanDiagnosisFile\(process\.env\.HOME,diagnosis\)/);
  assert.match(sink,/PLAN_DIAGNOSIS_FILE='plan-validation-diagnosis\.json'/);
  assert.match(sink,/MAX_PLAN_DIAGNOSIS_BYTES=GENERATION_MAX/);
- assert.match(sink,/isDirectory\(\)\|\|homeStat\.isSymbolicLink\(\)/);
+ assert.match(sharedSink,/isDirectory\(\)\|\|homeStat\.isSymbolicLink\(\)/);
 });
 test('diagnosis collection is inside the rejection catch, preserves the original error and never retries',()=>{
  const source=readFileSync(planningPath,'utf8'),helper=source.slice(source.indexOf('export function reportPlanRejection'),source.indexOf('export async function planGeneration')),index=readFileSync(indexPath,'utf8');

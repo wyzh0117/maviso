@@ -1,0 +1,130 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,readdir,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {GenerationError,renderGeneration} from '../../packages/generation/src/index.ts';
+import {designFor,layoutPage,textHeight} from '../../packages/generation/src/renderers.ts';
+import {materialize} from '../../packages/generation/src/content.ts';
+import {validatePlan} from '../../packages/generation/src/planning.ts';
+import type {ContentOverflowDiagnosis} from '../../packages/generation/src/content-overflow-diagnosis.ts';
+import {samplePlan,sampleRequest} from '../fixtures/generation/sample.ts';
+import {renderGenerationForTests} from '../fixtures/generation/rendering.ts';
+import type {GenerationPlan,GenerationRequest} from '../../packages/contracts/src/index.ts';
+
+function textFixture(text:string,pages=1):{request:GenerationRequest;plan:GenerationPlan}{
+ const request=sampleRequest();request.brief.targetPages=pages;request.brief.requiredBlockIds=[];
+ request.snapshot.sections[0].blocks[0].html='<p>'+text+'</p>';
+ const base=samplePlan().pages[0];
+ const plan=samplePlan();plan.pages=Array.from({length:pages},(_,index)=>({...base,id:'page-'+index,title:index===0?'首页':'续页',body:[text,text],blockIds:[],sourceIds:[],mediaIds:[]}));
+ return{request,plan};
+}
+async function root(t:any){const directory=await mkdtemp(join(tmpdir(),'maviso-content-overflow-'));t.after(()=>rm(directory,{recursive:true,force:true}));return directory;}
+async function capture(t:any,request:GenerationRequest,plan:GenerationPlan,callback?:(value:ContentOverflowDiagnosis)=>void){
+ const directory=await root(t);let diagnosis:ContentOverflowDiagnosis|undefined;let original:unknown;
+ try{await renderGeneration(request,plan,{documentRoot:directory,outputDir:'output',onContentOverflow:value=>{diagnosis=value;callback?.(value);}});}catch(error){original=error;}
+ assert.ok(original instanceof GenerationError);assert.equal(original.code,'content_overflow');
+ assert.equal(original.message,'Page page-0 content cannot fit without overflow. Increase target pages or revise the plan; no required text was truncated.');
+ assert.ok(diagnosis,'the formal callback must receive the original failure and projected replay');
+ assert.deepEqual(await readdir(directory),[],'diagnosis must not publish partial output');
+ return{diagnosis:diagnosis!,original:original as GenerationError};
+}
+function allItems(diagnosis:ContentOverflowDiagnosis){return diagnosis.pages.flatMap(page=>page.overflowItems);}
+function assertWellFormed(value:unknown):void{
+ if(typeof value==='string'){for(let index=0;index<value.length;index++){const code=value.charCodeAt(index);if(code>=0xD800&&code<=0xDBFF){assert.ok(index+1<value.length&&value.charCodeAt(index+1)>=0xDC00&&value.charCodeAt(index+1)<=0xDFFF);index++;}else assert.ok(code<0xDC00||code>0xDFFF);}return;}
+ if(Array.isArray(value)){value.forEach(assertWellFormed);return;}
+ if(value&&typeof value==='object')for(const [key,child] of Object.entries(value)){assertWellFormed(key);assertWellFormed(child);}
+}
+
+test('actual first text overflow preserves exact page/item measurements and original error',async t=>{
+ const text='国'.repeat(2000),fixture=textFixture(text,1);fixture.plan.pages[0].body=[text];
+ const {diagnosis,original}=await capture(t,fixture.request,fixture.plan);
+ assert.equal(diagnosis.schema,'maviso.formal.content-overflow.v1');assert.equal(diagnosis.code,original.code);
+ assert.equal(diagnosis.collection.algorithm,'layoutPage.units.v1');assert.equal(diagnosis.guard.version,'content-overflow.strict-guard.v1');
+ assert.equal(diagnosis.guard.maxContentY,6.65);assert.equal(diagnosis.layout.itemGapAfter,.16);
+ assert.equal(diagnosis.firstFailure.pageId,'page-0');assert.equal(diagnosis.firstFailure.pageIndex,0);assert.equal(diagnosis.firstFailure.itemIndex,0);
+ assert.equal(diagnosis.firstFailure.kind,'text');assert.equal(diagnosis.firstFailure.projected,false);assert.equal(diagnosis.firstFailure.origin.type,'plan-body');assert.equal(diagnosis.firstFailure.origin.bodyIndex,0);
+ const metrics=diagnosis.firstFailure.text!;assert.equal(metrics.codePoints,2000);assert.equal(metrics.utf16CodeUnits,2000);assert.ok(Math.abs(metrics.units-2100)<1e-9);
+ const width=13.333333-2*.65,lines=Math.ceil(2100*19/(width*72));assert.equal(metrics.lines,lines);
+ const expectedHeight=lines*19*1.35/72+.06;assert.equal(diagnosis.firstFailure.measuredHeight,expectedHeight);
+ const titleHeight=30*1.35/72+.06,start=.45+titleHeight+.34;
+ assert.equal(diagnosis.firstFailure.y,start);assert.equal(diagnosis.firstFailure.availableBefore,6.65-start);
+ assert.equal(diagnosis.firstFailure.endY,start+expectedHeight);assert.equal(diagnosis.firstFailure.overflowBy,start+expectedHeight-6.65);
+ assert.equal(diagnosis.firstFailure.fontPt,19);assert.equal(diagnosis.firstFailure.lineHeight,1.35);
+ assert.equal(diagnosis.totalOverflowItems,1);assert.equal(allItems(diagnosis).length,1);assert.equal(diagnosis.overflowItemsTruncated,false);
+ assert.equal(diagnosis.unevaluatedTail.itemsAfterFirstFailureNotActuallyLaidOut,0);assert.equal(diagnosis.unevaluatedTail.pagesAfterFirstFailureNotActuallyLaidOut,1-1);
+ assert.equal(diagnosis.truncated,false);assert.equal(metrics.windowTruncated,true);assert.ok(metrics.window.length<text.length);
+});
+
+test('later pages and items are projections, never additional actual throw locations',async t=>{
+ const fixture=textFixture('国'.repeat(2000),2),{diagnosis}=await capture(t,fixture.request,fixture.plan),items=allItems(diagnosis);
+ assert.equal(items.length,4);assert.deepEqual(items.map(item=>[item.pageIndex,item.itemIndex,item.projected]),[[0,0,false],[0,1,true],[1,0,true],[1,1,true]]);
+ assert.equal(diagnosis.firstFailure.pageIndex,0);assert.equal(diagnosis.firstFailure.itemIndex,0);assert.equal(diagnosis.firstFailure.projected,false);
+ assert.equal(diagnosis.unevaluatedTail.itemsAfterFirstFailureNotActuallyLaidOut,1);assert.equal(diagnosis.unevaluatedTail.pagesAfterFirstFailureNotActuallyLaidOut,1);assert.equal(diagnosis.unevaluatedTail.firstUncheckedPageIndex,1);
+ assert.equal(diagnosis.pages[1].overflowItems.every(item=>item.projected),true);
+});
+
+test('cumulative body items and gaps identify the real later first throw',async t=>{
+ const text='国'.repeat(200),fixture=textFixture(text,1);fixture.plan.pages[0].body=Array.from({length:30},()=>text);
+ const {diagnosis}=await capture(t,fixture.request,fixture.plan),first=diagnosis.firstFailure,page=diagnosis.pages[0],height=textHeight(text,13.333333-2*.65,19,designFor(fixture.request,fixture.plan));
+ assert.ok(first.itemIndex>0&&first.itemIndex<30);assert.equal(first.projected,false);assert.equal(first.origin.type,'plan-body');assert.equal(first.origin.bodyIndex,first.itemIndex);
+ assert.equal(first.y,page.contentStartY+first.itemIndex*(height+.16));assert.equal(first.overflowBy,first.y+height-6.65);assert.equal(diagnosis.totalOverflowItems,30-first.itemIndex);
+ assert.equal(diagnosis.unevaluatedTail.itemsAfterFirstFailureNotActuallyLaidOut,30-first.itemIndex-1);assert.equal(allItems(diagnosis).slice(1).every(item=>item.projected),true);
+});
+
+test('review caption overflow retains review origin and caption font',async t=>{
+ const request=sampleRequest();request.brief.targetPages=1;request.brief.requiredBlockIds=['block-p'];request.snapshot.sections[0].blocks[0].html='<p>'+'国'.repeat(500)+'</p>';request.snapshot.sections[0].blocks[0].review='待'.repeat(1000);
+ const plan=samplePlan();plan.pages=[{...plan.pages[0],body:[],blockIds:['block-p'],sourceIds:['source-a']}];const directory=await root(t);let diagnosis:ContentOverflowDiagnosis|undefined;
+ await assert.rejects(renderGeneration(request,plan,{documentRoot:directory,outputDir:'output',onContentOverflow:value=>{diagnosis=value;}}),{code:'content_overflow'});
+ const first=diagnosis!.firstFailure;assert.equal(first.kind,'text');assert.equal(first.role,'caption');assert.equal(first.origin.type,'review');assert.equal(first.fontPt,11);assert.equal(first.itemIndex,1);assert.equal(first.projected,false);
+});
+
+test('large emoji and combining-character windows are scalar/grapheme safe with true truncation',async t=>{
+ const prefix='a'.repeat(233),family='👨‍👩‍👧‍👦',text=prefix+family+'é'+'国'.repeat(1000),fixture=textFixture(text,1);fixture.plan.pages[0].body=[text];
+ const {diagnosis}=await capture(t,fixture.request,fixture.plan),metrics=diagnosis.firstFailure.text!;
+ assert.equal(metrics.codePoints,Array.from(text).length);assert.equal(metrics.utf16CodeUnits,text.length);
+ assert.equal(metrics.window,prefix+family+'…[truncated]');assert.equal(metrics.windowTruncated,true);assert.equal(metrics.windowStart,0);
+ assert.ok(!metrics.window.includes('é'),'a grapheme that crosses the scalar limit must remain whole and be omitted');
+ assertWellFormed(JSON.parse(JSON.stringify(diagnosis)));assert.equal(diagnosis.truncated,false);
+});
+
+test('table overflow retains shared row/cell measurements and block evidence identity',async t=>{
+ const request=sampleRequest(),long='国'.repeat(2000);request.brief.targetPages=1;request.brief.requiredBlockIds=['block-t'];request.snapshot.sections[0].blocks[1].html='<table><tr><th>Header</th><th>Value</th></tr><tr><td colspan="2">'+long+'</td></tr></table>';
+ const plan=samplePlan();plan.pages=[{...plan.pages[1],id:'page-0',blockIds:['block-t'],body:[],sourceIds:['source-a']}];
+ const directory=await root(t);let diagnosis:ContentOverflowDiagnosis|undefined;
+ await assert.rejects(renderGeneration(request,plan,{documentRoot:directory,outputDir:'output',onContentOverflow:value=>{diagnosis=value;}}),{code:'content_overflow'});
+ const item=diagnosis!.firstFailure;assert.equal(item.kind,'table');assert.equal(item.origin.type,'block');assert.equal(item.origin.blockId,'block-t');
+ assert.deepEqual(item.origin.evidenceIds,[{kind:'block',id:'block-t',field:'html'}]);assert.equal(item.fontPt,15);
+ assert.equal(item.table!.rows,2);assert.equal(item.table!.columns,2);assert.equal(item.table!.cellCount,3);assert.equal(item.table!.rowHeights.reduce((a,b)=>a+b,0),item.measuredHeight);
+ assert.equal(item.table!.cellsTruncated,false);assert.equal(item.table!.cells[2].lines>1,true);assert.equal(item.table!.cells[2].windowTruncated,true);
+});
+
+test('link-only media overflow exposes reserved and caption heights without provider data',async t=>{
+ const request=sampleRequest(),title='M'.repeat(3000);request.brief.targetPages=1;request.brief.requiredBlockIds=[];request.snapshot.media=[{id:'web-media',kind:'web',title,url:'https://example.org/evidence',state:'unverified'}];request.snapshot.sections[0].blocks[0].mediaId='web-media';
+ const plan=samplePlan();plan.pages=[{...plan.pages[0],id:'page-0',body:[],blockIds:[],sourceIds:[],mediaIds:['web-media'],layout:'image'}];
+ const directory=await root(t);let diagnosis:ContentOverflowDiagnosis|undefined;
+ await assert.rejects(renderGeneration(request,plan,{documentRoot:directory,outputDir:'output',onContentOverflow:value=>{diagnosis=value;}}),{code:'content_overflow'});
+ const item=diagnosis!.firstFailure;assert.equal(item.kind,'media');assert.equal(item.origin.type,'page-media');assert.equal(item.origin.mediaId,'web-media');
+ assert.equal(item.media!.assetKind,'web');assert.equal(item.media!.state,'unverified');assert.equal(item.media!.embedded,false);assert.equal(item.media!.reservedMediaHeight,.5);
+ assert.equal(item.measuredHeight,.5+item.media!.captionHeight);assert.equal(item.media!.captionLines,item.text!.lines);assert.equal(item.text!.windowTruncated,true);
+ assert.ok(!JSON.stringify(diagnosis).includes('connectionId'));
+});
+
+test('callback and diagnosis failures cannot replace the original error or retry rendering',async t=>{
+ const fixture=textFixture('国'.repeat(2000),1);fixture.plan.pages[0].body=fixture.plan.pages[0].body.slice(0,1);
+ const {original}=await capture(t,fixture.request,fixture.plan,()=>{throw new Error('sink failed with private detail');});
+ assert.equal(original.code,'content_overflow');assert.match(original.message,/Page page-0/);assert.doesNotMatch(original.message,/sink failed|private detail/);
+});
+
+test('successful generation never invokes the formal overflow callback',async t=>{
+ const directory=await root(t);let calls=0;const result=await renderGenerationForTests(sampleRequest(),samplePlan(),{documentRoot:directory,outputDir:'success',sofficePath:join(process.cwd(),'dist/runtime/bin/soffice'),onContentOverflow:()=>{calls++;}});
+ assert.equal(result.outputs.length>0,true);assert.equal(calls,0);
+});
+
+test('legacy layout path stays callback-free and no non-overflow error fabricates a diagnosis',async t=>{
+ const request=sampleRequest(),plan=validatePlan(samplePlan(),request),pages=materialize(request,plan),design=designFor(request,plan);
+ const before=layoutPage(pages[0],design,new Map());const after=layoutPage(pages[0],design,new Map());assert.deepEqual(after,before);
+ const directory=await root(t);let calls=0;const longTitle='题'.repeat(200),fixture=textFixture('short',1);fixture.plan.pages[0].title=longTitle;fixture.plan.pages[0].body=['short'];
+ await assert.rejects(renderGeneration(fixture.request,fixture.plan,{documentRoot:directory,outputDir:'title',onContentOverflow:()=>{calls++;}}),{code:'title_overflow'});assert.equal(calls,0);
+ assert.equal(textHeight('abc',12,19,design),textHeight('abc',12,19,design));
+});
