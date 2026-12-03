@@ -14,12 +14,7 @@ final class FormalTheme:ThemePreferenceStore {
 
 extension IntegrationVerifier {
  func formalActivateOwnedWindow()async throws{
-  NSApp.activate(ignoringOtherApps:true)
-  _=NSRunningApplication.current.activate(options:[.activateAllWindows,.activateIgnoringOtherApps])
-  controller.window?.makeKeyAndOrderFront(nil)
-  try await wait("formal Maviso window is foreground and key"){
-   NSWorkspace.shared.frontmostApplication?.processIdentifier==getpid() && self.controller.window?.isKeyWindow==true
-  }
+  try await prepareOwnedNativePanelPresentation()
  }
  func formalOperatorPicker(_ panel:NSSavePanel,expected:URL,directory:Bool)async throws{
   let owned=output.resolvingSymlinksInPath().standardizedFileURL.path,selected=expected.resolvingSymlinksInPath().standardizedFileURL.path
@@ -199,7 +194,7 @@ extension IntegrationVerifier {
    "Save grant did not confirm the exact owned path":"save_grant_not_confirmed"
   ]
   if let message=(error as? HostError)?.errorDescription,let reason=sanitizedHostReasons[message]{result["hostReason"]=reason}
-  let permittedWaits:Set<String>=["actual candidate React workspace","native model settings visible","native secure API key field is visible","model catalog in the actual UI","owned native credential update field","owned credential storage operation completed","credential update UI completion","public input focus acquired","public input value committed","generation brief visible","organizer editor visible","native smoke generate task start","native smoke task terminal","native export complete","owned picker panel is visible and key","Go-to-Folder navigation sheet is visible and key","Go-to-Folder path field contains the exact owned path","Go-to-Folder returns to the original picker","owned save panel is visible and key","owned save panel landed in the exact target directory","owned save filename field is focused","owned save filename field contains the exact target filename","owned save panel shows the exact target directory and filename","formal owned save panel appears","formal owned save panel is visible and key","saved synthetic content and exact save grant evidence","actual native reopen panel is visible and key"]
+  let permittedWaits:Set<String>=["actual candidate React workspace","native model settings visible","native secure API key field is visible","model catalog in the actual UI","owned native credential update field","owned credential storage operation completed","credential update UI completion","public input focus acquired","public input value committed","generation brief visible","organizer editor visible","native smoke generate task start","native smoke task terminal","native export complete","owned picker panel is visible and key","Go-to-Folder navigation sheet is visible and key","Go-to-Folder path field contains the exact owned path","Go-to-Folder returns to the original picker","owned save panel is visible and key","owned save panel landed in the exact target directory","owned save filename field is focused","owned save filename field contains the exact target filename","owned save panel shows the exact target directory and filename","formal owned save panel appears","formal owned save panel is visible and key","owned native panel presentation activation","formal media picker is foreground and key","actual native reopen panel appears","saved synthetic content and exact save grant evidence","actual native reopen panel is visible and key"]
   if let message=(error as? HostError)?.errorDescription,message.hasPrefix("Timed out: "){
    result["category"]="native_wait_timeout";let name=String(message.dropFirst(11));result["waitStage"]=permittedWaits.contains(name) ? name:"other_bounded_native_wait"
   }
@@ -210,6 +205,7 @@ extension IntegrationVerifier {
   // native-failure already has errorCode only for a HostError and used to
   // collapse this race to errorCode=0. Keep the separate dictionary and file.
   if let picker=lastSavePickerDiagnostic{result["savePicker"]=picker}
+  if let activation=lastNativePanelActivationDiagnostic{result["panelActivation"]=activation}
   return result
  }
  /// Test-harness only. The verifier always derives a path prefix from the selected
@@ -307,6 +303,7 @@ func formalAcceptancePolicy(maximum:Int,origin:String,pathPrefix:String)->[Strin
             catch{receiptFailure=error as? FormalExportSyncFailure}
         }
         defer{controller.acceptanceResponseObserver=previousResponseObserver}
+        try await prepareOwnedNativePanelPresentation()
         try await clickElement("Array.from(document.querySelectorAll('.preview-toolbar button')).find(e=>e.textContent==='导出文件')")
         try await wait("actual native export directory picker"){NSApp.windows.contains{$0 is NSOpenPanel && $0.isVisible}}
         guard let panel=NSApp.windows.compactMap({$0 as? NSOpenPanel}).first(where:{$0.isVisible}),panel.canChooseDirectories,!panel.canChooseFiles else{throw HostError.invalid("Export did not request explicit directory consent")}
@@ -472,11 +469,8 @@ func formalAcceptancePolicy(maximum:Int,origin:String,pathPrefix:String)->[Strin
         try await clickPublicButton("导入本地媒体",scope:"body")
         try await wait("native synthetic image picker"){self.activeNativePanel() is NSOpenPanel}
         guard let panel=activeNativePanel() as? NSOpenPanel else{throw HostError.unavailable("Media picker missing")}
-        NSApp.activate(ignoringOtherApps:true)
-        _=NSRunningApplication.current.activate(options:[.activateAllWindows,.activateIgnoringOtherApps])
-        panel.makeKey()
-        try await wait("formal media picker is foreground and key"){
-            NSWorkspace.shared.frontmostApplication?.processIdentifier==getpid() && self.pickerKeyIsOwned(panel,folderPhase:false)
+        try await waitForSavePickerReadiness("formal media picker is foreground and key",stage:.mainPanel,panel:panel,activation:.activateOnce){
+            SavePickerReadiness.mainPanel($0)
         }
         try await formalOperatorPicker(panel,expected:image,directory:false)
         try await wait("synthetic image verified by bundled decoder",seconds:60){guard let value=try? self.snapshot(),let media=value["media"] as? [[String:Any]] else{return false};return media.contains{$0["kind"] as? String=="image" && $0["state"] as? String=="verified"}}
@@ -569,17 +563,20 @@ func formalAcceptancePolicy(maximum:Int,origin:String,pathPrefix:String)->[Strin
         let savedFile=savedDirectory.appendingPathComponent("formal-roundtrip.html")
         let saveGrant=output.appendingPathComponent("native-save-grant.json")
         guard !FileManager.default.fileExists(atPath:savedFile.path),!FileManager.default.fileExists(atPath:saveGrant.path) else{throw HostError.denied("Formal save target or grant already exists")}
+        try await prepareOwnedNativePanelPresentation()
         clickNative(try nativeButton("primary"))
         try await wait("formal owned save panel appears",seconds:20){guard let panel=self.activeNativePanel() else{return false};return !(panel is NSOpenPanel)}
         guard let savePanel=activeNativePanel(),!(savePanel is NSOpenPanel) else{throw HostError.unavailable("Save panel missing")}
-        try await waitForSavePickerReadiness("formal owned save panel is visible and key",stage:.mainPanel,panel:savePanel,seconds:15){SavePickerReadiness.mainPanel($0)}
+        try await waitForSavePickerReadiness("formal owned save panel is visible and key",stage:.mainPanel,panel:savePanel,seconds:15,activation:.activateOnce){SavePickerReadiness.mainPanel($0)}
         try await formalOperatorPicker(savePanel,expected:savedFile,directory:false)
         try await wait("saved synthetic content and exact save grant evidence",seconds:30){FileManager.default.fileExists(atPath:savedFile.path) && FileManager.default.fileExists(atPath:saveGrant.path) && self.controller.window?.isDocumentEdited==false}
         guard let grantData=try? Data(contentsOf:saveGrant),let grant=try? JSONSerialization.jsonObject(with:grantData) as? [String:Any],grant["exactFileMatches"] as? Bool==true else{throw HostError.denied("Save grant did not confirm the exact owned path")}
         guard try String(contentsOf:savedFile,encoding:.utf8).contains("123.40") else{throw HostError.denied("Synthetic save lost required content")}
+        try await prepareOwnedNativePanelPresentation()
         clickNative(try nativeButton("open"))
-        try await wait("actual native reopen panel is visible and key",seconds:15){guard let panel=self.activeNativePanel() as? NSOpenPanel else{return false};return SavePickerReadiness.mainPanel(self.savePickerObservation(panel)).ready}
+        try await wait("actual native reopen panel appears",seconds:15){self.activeNativePanel() is NSOpenPanel}
         guard let reopenPanel=activeNativePanel() as? NSOpenPanel else{throw HostError.unavailable("Reopen panel missing")}
+        try await waitForSavePickerReadiness("actual native reopen panel is visible and key",stage:.mainPanel,panel:reopenPanel,seconds:15,activation:.activateOnce){SavePickerReadiness.mainPanel($0)}
         try await formalOperatorPicker(reopenPanel,expected:savedFile,directory:false)
         await pause(300)
         if let grant=activeNativePanel() as? NSOpenPanel,grant.canChooseDirectories{try await formalOperatorPicker(grant,expected:savedDirectory,directory:true)}

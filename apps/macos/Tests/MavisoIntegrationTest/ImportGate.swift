@@ -12,6 +12,7 @@ extension IntegrationVerifier {
         try await clickNativeOnlyElement("document.querySelector('input[aria-label=\"文档标题\"]')")
         NSApp.sendAction(NSSelectorFromString("selectAll:"),to:nil,from:nil);type("native-save-picker")
         try await clickNativeOnlyElement("document.querySelector('.save-menu summary')")
+        try await prepareOwnedNativePanelPresentation()
         try await clickNativeOnlyElement("Array.from(document.querySelectorAll('.save-menu button')).find(e=>e.textContent.trim()==='HTML · 混排素材稿')")
         try await wait("native save picker preflight panel"){self.activeNativePanel() != nil}
         guard let panel=activeNativePanel() else{throw HostError.unavailable("Native save picker missing")}
@@ -98,7 +99,7 @@ extension IntegrationVerifier {
     }
     func recordSavePickerDiagnostic(waitTarget:String,stage:SavePickerStage,panel:NSSavePanel,observation:SavePickerObservation,
                                     result:SavePickerReadinessResult,expectedPath:String?=nil,expectedDirectory:URL?=nil,
-                                    expectedFilename:String?=nil,expectedSave:URL?=nil){
+                                    expectedFilename:String?=nil,expectedSave:URL?=nil,panelActivation:[String:Any]?=nil){
         let focus=observation.focused
         var pathMatch=false
         if let expectedPath,let value=focus.value,let actual=SavePickerReadiness.canonicalPath(value),let expected=SavePickerReadiness.canonicalPath(expectedPath){
@@ -116,10 +117,16 @@ extension IntegrationVerifier {
             urlMatch=SavePickerReadiness.canonicalDirectory(actual.deletingLastPathComponent())==SavePickerReadiness.canonicalDirectory(expected.deletingLastPathComponent())&&actual.lastPathComponent==expected.lastPathComponent
         }
         let visibleClasses=Array(NSApp.windows.filter{$0.isVisible}.prefix(8).map{savePickerWindowClass($0)})
-        let diagnostic:[String:Any]=["stage":stage.rawValue,"waitTarget":waitTarget,"ready":result.ready,
+        var diagnostic:[String:Any]=["stage":stage.rawValue,"waitTarget":waitTarget,"ready":result.ready,
                                      "deficiency":result.deficiency?.rawValue ?? "none",
                                      "applicationActive":observation.applicationActive,"frontmostIsHarness":observation.frontmostIsHarness,
+                                     "frontmostApplication":nativePanelFrontmostDiagnostic(),
                                      "hostWindowNumber":observation.hostWindowNumber,
+                                     "hostWindowVisible":controller.window?.isVisible ?? false,
+                                     "hostWindowKey":controller.window?.isKeyWindow ?? false,
+                                     "panelClass":savePickerWindowClass(panel),
+                                     "keyWindowClass":NSApp.keyWindow.map{savePickerWindowClass($0)} ?? "none",
+                                     "keyWindowVisible":NSApp.keyWindow?.isVisible ?? false,
                                      "visibleMainPanelCount":observation.visibleMainPanelCount,
                                      "visibleNavigationSheetCount":observation.visibleNavigationSheetCount,
                                      "mainPanel":savePickerWindowDiagnostic(observation.mainPanel),
@@ -137,6 +144,7 @@ extension IntegrationVerifier {
                                      "panelURLCategory":panel.url == nil ? "absent":"file_url",
                                      "visibleWindowClassCount":visibleClasses.count,
                                      "visibleWindowClasses":visibleClasses]
+        if let panelActivation{diagnostic["panelActivation"]=panelActivation}
         lastSavePickerDiagnostic=diagnostic
         if let data=try? JSONSerialization.data(withJSONObject:diagnostic,options:[.prettyPrinted,.sortedKeys]){
             try? data.write(to:output.appendingPathComponent("save-picker-diagnostic.json"))
@@ -221,7 +229,7 @@ extension IntegrationVerifier {
         guard AcceptancePath.allowsPickerNavigation(location,ownedOutput:output,publicFixtureRoot:fixtureRoot,exactFixtures:[fixedTwoPageFixture]) else{throw HostError.denied("Picker navigation is restricted to approved public fixtures and owned test output")}
         // A visible sheet is not yet a navigation surface: the owning panel must
         // be foreground and key before the Go-to-Folder shortcut is posted.
-        try await waitForSavePickerReadiness("owned picker panel is visible and key",stage:.mainPanel,panel:panel,expectedPath:path,seconds:10){
+        try await waitForSavePickerReadiness("owned picker panel is visible and key",stage:.mainPanel,panel:panel,expectedPath:path,seconds:10,activation:.activateOnce){
             SavePickerReadiness.mainPanel($0)
         }
         try await postPickerKey(panel,code:5,flags:[.maskCommand,.maskShift])
@@ -310,6 +318,9 @@ extension IntegrationVerifier {
         await pause(120)
     }
     func confirmNativePanel(_ panel:NSSavePanel,expectedFilename:String="integration.html",captureScreenshots:Bool=true)async throws{
+        try await waitForSavePickerReadiness("owned picker panel is visible and key",stage:.mainPanel,panel:panel,seconds:10,activation:.activateOnce){
+            SavePickerReadiness.mainPanel($0)
+        }
         try guardPickerInput(panel)
         var expectedSave:URL?
         if !(panel is NSOpenPanel){
@@ -356,6 +367,7 @@ extension IntegrationVerifier {
         }
     }
     func chooseDocumentInNativePanel(_ file:URL,captureScreenshots:Bool=true)async throws{
+        try await prepareOwnedNativePanelPresentation()
         clickNative(try nativeButton("open"))
         try await wait("native import picker or unsaved confirmation",seconds:15){
             if NSApp.windows.contains(where:{$0 is NSOpenPanel && $0.isVisible}){return true}

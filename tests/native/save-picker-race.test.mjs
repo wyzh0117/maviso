@@ -11,6 +11,34 @@ function functionSlice(source,startMarker,endMarker){
  return source.slice(start,end);
 }
 
+test('owned panel navigation uses bounded activation rather than wait-only polling',()=>{
+ const source=importGate();
+ const navigate=functionSlice(source,'func navigatePicker','func axPressPanelOKButton');
+ assert.match(navigate,/activation:\.activateOnce/,'the first main-panel wait must explicitly activate the harness once');
+ const coordinator=readFileSync('apps/macos/Tests/AcceptanceSupport/NativePanelActivationCoordinator.swift','utf8');
+ assert.match(coordinator,/maxPolls:Int/,'activation polling must have a deterministic bound');
+ assert.match(coordinator,/didActivateApplication/,'application activation must be attempted at most once per phase');
+ assert.match(coordinator,/didRequestPanelKey/,'panel key promotion must be attempted at most once per phase');
+ assert.match(coordinator,/needsPanelKey/,'key promotion requires actual active/frontmost/owned facts from the adapter');
+});
+
+test('real AppKit export directory preflight exercises inactive reactivation and navigation',()=>{
+ const source=readFileSync('apps/macos/Tests/MavisoIntegrationTest/ExportPickerPreflight.swift','utf8');
+ assert.match(source,/let panel=NSOpenPanel\(\)/);
+ assert.match(source,/panel\.canChooseDirectories=true;panel\.canChooseFiles=false/);
+ assert.match(source,/NSApp\.deactivate\(\)/,'the real preflight must establish the inactive precondition');
+ assert.match(source,/runningApplications\(withBundleIdentifier:"com\.apple\.finder"\)/,'a real external application must take frontmost ownership');
+ assert.match(source,/before\.frontmostIsHarness==false/,'the real preflight must prove the harness is not frontmost');
+ assert.match(source,/before\.mainPanel\?\.key==false/,'the real preflight must also prove the owned panel starts non-key');
+ assert.match(source,/navigatePicker\(panel,to:approved\)/,'the preflight must use the common real navigation path');
+ assert.match(source,/SavePickerReadiness\.landedDirectory/,'Go-to-Folder must land in the exact approved directory');
+ assert.match(source,/confirmNativePanel\(panel,captureScreenshots:false\)/,'the panel must return an actual native grant');
+ assert.match(source,/export-picker-navigation-activation\.json/);
+ const main=readFileSync('apps/macos/Tests/MavisoIntegrationTest/main.swift','utf8');
+ assert.match(main,/--export-picker-preflight/);
+ assert.match(main,/runExportPickerPreflight\(\)/);
+});
+
 test('save/open navigation waits for the owned panel key before Go-to-Folder',()=>{
  const source=importGate();
  const navigate=functionSlice(source,'func navigatePicker','func axPressPanelOKButton');
@@ -88,6 +116,10 @@ test('save-picker timeout keeps safe readiness and focus diagnostics',()=>{
  assert.match(source,/"focusedFieldClass":focus\.target\.rawValue/);
  assert.match(source,/"pathFieldValueMatchesExpected":pathMatch/);
  assert.match(source,/"mainPanel":savePickerWindowDiagnostic/);
+ assert.match(source,/"frontmostApplication":nativePanelFrontmostDiagnostic\(\)/);
+ assert.match(source,/"hostWindowVisible":controller\.window\?\.isVisible/);
+ assert.match(source,/"hostWindowKey":controller\.window\?\.isKeyWindow/);
+ assert.match(source,/"panelClass":savePickerWindowClass\(panel\)/);
  assert.match(source,/"navigationSheet":savePickerWindowDiagnostic/);
  assert.match(source,/"targetDirectoryMatches":directoryMatch/);
  assert.match(source,/"targetFilenameMatches":filenameMatch/);
@@ -97,5 +129,11 @@ test('save-picker timeout keeps safe readiness and focus diagnostics',()=>{
  const failure=formalGate();
  const nativeFailure=functionSlice(failure,'func formalNativeFailure','/// Test-harness only.');
  assert.match(nativeFailure,/result\["savePicker"\]=picker/);
+ assert.match(nativeFailure,/result\["panelActivation"\]=activation/);
  assert.match(nativeFailure,/go_to_folder_path_focus_rejected/);
+ const activation=readFileSync('apps/macos/Tests/MavisoIntegrationTest/NativePanelActivation.swift','utf8');
+ assert.match(activation,/"activationAttempts":nativePanelAttemptsDiagnostic\(attempts\)/);
+ assert.match(activation,/"processIdentifier":pid/);
+ assert.match(activation,/"bundleIdentifier":bundle/);
+ assert.doesNotMatch(activation,/localizedName|window\.title|panel\.directoryURL|nameFieldStringValue/,'activation diagnostics must not contain app/user titles, paths or field contents');
 });

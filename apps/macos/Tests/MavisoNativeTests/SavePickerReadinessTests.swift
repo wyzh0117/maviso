@@ -130,6 +130,13 @@ final class SavePickerReadinessTests:XCTestCase{
         XCTAssertTrue(SavePickerReadiness.sequence(eventuallyReady,stage:.goToFolder,expectedPath:expectedPath).ready)
     }
 
+    func testInactiveVisibleNonKeyPanelAlwaysExhaustsWaitOnlyPolling(){
+        let blocked=observation(mainKey:false,appActive:false,frontmost:false)
+        let result=SavePickerReadiness.sequence(Array(repeating:blocked,count:100),stage:.mainPanel)
+        XCTAssertFalse(result.ready,"wait-only polling cannot change App activation or panel key ownership")
+        XCTAssertEqual(result.deficiency,.applicationNotActive)
+    }
+
     func testFocusClassificationRecognizesOnlyKnownPickerFields(){
         XCTAssertEqual(SavePickerFocusTarget(accessibilityIdentifier:"saveAsNameTextField",role:"AXTextField"),.filename)
         XCTAssertEqual(SavePickerFocusTarget(accessibilityIdentifier:"PathTextField",role:"AXTextField"),.folderPath)

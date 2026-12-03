@@ -26,6 +26,7 @@ struct AcceptanceModelTarget{
     var controller:WorkspaceWindowController!
     var checks:[IntegrationCheck]=[],screenshots:[String]=[]
     var lastSavePickerDiagnostic:[String:Any]?
+    var lastNativePanelActivationDiagnostic:[String:Any]?
     var originalMode:CGDisplayMode?
     var liveGate:[String:Any]=["status":"not_requested","reason":"No acceptance secret supplied; no live API requests made"]
     private var acceptanceSecret:String?
@@ -41,11 +42,12 @@ struct AcceptanceModelTarget{
     var imePreflight:Bool{arguments.contains("--ime-preflight")}
     var acceptanceGapsPreflight:Bool{arguments.contains("--acceptance-gaps-preflight")}
     var savePickerPreflight:Bool{arguments.contains("--save-picker-preflight")}
+    var exportPickerPreflight:Bool{arguments.contains("--export-picker-preflight")}
     var publicMediaPreflight:Bool{arguments.contains("--public-media-preflight")}
     var invalidCredentialPreflight:Bool{arguments.contains("--invalid-key-preflight")}
     var shippedLifecyclePreflight:Bool{arguments.contains("--shipped-lifecycle-preflight")}
     var generationRaceLive:Bool{arguments.contains("--generation-race-live")}
-    var preflight:Bool{arguments.contains("--workspace-preflight") || modelCancelPreflight || documentReviewPreflight || realBrowserPreflight || importPreflight || editorPreflight || imePreflight || acceptanceGapsPreflight || savePickerPreflight || publicMediaPreflight || invalidCredentialPreflight || shippedLifecyclePreflight}
+    var preflight:Bool{arguments.contains("--workspace-preflight") || modelCancelPreflight || documentReviewPreflight || realBrowserPreflight || importPreflight || editorPreflight || imePreflight || acceptanceGapsPreflight || savePickerPreflight || exportPickerPreflight || publicMediaPreflight || invalidCredentialPreflight || shippedLifecyclePreflight}
     var resources:URL{URL(fileURLWithPath:argument("--resources") ?? "dist/Maviso.app/Contents/Resources")}
     var output:URL{URL(fileURLWithPath:argument("--output") ?? "artifacts/native-integration")}
     lazy var privateRoot=output.appendingPathComponent("private-test-session")
@@ -328,6 +330,7 @@ struct AcceptanceModelTarget{
             else if importPreflight{try await runImportChecks()}
             else if acceptanceGapsPreflight{try await runAcceptanceGapsPreflight()}
             else if savePickerPreflight{try await runSavePickerPreflight()}
+            else if exportPickerPreflight{try await runExportPickerPreflight()}
             else if publicMediaPreflight{try await runPublicMediaPreflight()}
             else{
             _=try await evaluate(controller.workspace,"window.maviso.request('host.ready').then(x=>window.__nativeCapabilities=x);void 0")
@@ -498,7 +501,7 @@ struct AcceptanceModelTarget{
             }
             else{
                 detail=error.localizedDescription
-                if acceptanceGapsPreflight || importPreflight || savePickerPreflight || publicMediaPreflight{
+                if acceptanceGapsPreflight || importPreflight || savePickerPreflight || exportPickerPreflight || publicMediaPreflight{
                     let diagnostic=error as NSError
                     var message=diagnostic.localizedDescription.components(separatedBy:.newlines).first ?? ""
                     if let exception=diagnostic.userInfo["WKJavaScriptExceptionMessage"] as? String{message += "; " + exception}
@@ -517,7 +520,7 @@ struct AcceptanceModelTarget{
         controller?.shutdown()
         if let originalMode{_=CGDisplaySetDisplayMode(CGMainDisplayID(),originalMode,nil)}
         let passed=checks.allSatisfy(\.passed)
-        let scope=documentReviewPreflight ? "DOCUMENT-REVIEW PREFLIGHT: fixed synthetic DOCX import, bundled original-layout preview, editable table and HTML save; no API or credential use; no Office compatibility certification" : modelCancelPreflight ? "MODEL-CANCEL UI PREFLIGHT: real AppKit secure prompt and V4.1 React settings from empty home; no credential typed, no worker/API/import/preview/export gates run" : realBrowserPreflight ? "REAL-BROWSER PREFLIGHT: production WKWebView with public Example.com and Apple Swift pages; visible body, native reader and native selection quote; no API or credential use" : importPreflight ? "IMPORT PREFLIGHT: real NSOpenPanel and bundled worker import of one public synthetic TXT; no API or credential use" : acceptanceGapsPreflight ? "ACCEPTANCE-GAPS PREFLIGHT: strict native C06/C07/C08/O02 operations with bundled worker; no live model success claimed; no API or credential use" : savePickerPreflight ? "SAVE-PICKER PREFLIGHT: exact native keyboard filename and owned HTML destination; no API or credential use" : publicMediaPreflight ? "PUBLIC-MEDIA PREFLIGHT: real W3 image acquisition, independent byte comparison, Markdown export and real public failure-source retention; no API or credential use" : preflight ? "PARTIAL UI PREFLIGHT: real React/AppKit and pinned Node worker; converter/media/live/release gates NOT RUN":"real full React workspace + bundled native worker and runtime; public synthetic inputs only"
+        let scope=documentReviewPreflight ? "DOCUMENT-REVIEW PREFLIGHT: fixed synthetic DOCX import, bundled original-layout preview, editable table and HTML save; no API or credential use; no Office compatibility certification" : modelCancelPreflight ? "MODEL-CANCEL UI PREFLIGHT: real AppKit secure prompt and V4.1 React settings from empty home; no credential typed, no worker/API/import/preview/export gates run" : realBrowserPreflight ? "REAL-BROWSER PREFLIGHT: production WKWebView with public Example.com and Apple Swift pages; visible body, native reader and native selection quote; no API or credential use" : importPreflight ? "IMPORT PREFLIGHT: real NSOpenPanel and bundled worker import of one public synthetic TXT; no API or credential use" : acceptanceGapsPreflight ? "ACCEPTANCE-GAPS PREFLIGHT: strict native C06/C07/C08/O02 operations with bundled worker; no live model success claimed; no API or credential use" : savePickerPreflight ? "SAVE-PICKER PREFLIGHT: exact native keyboard filename and owned HTML destination; no API or credential use" : exportPickerPreflight ? "EXPORT-PICKER PREFLIGHT: real inactive NSOpenPanel reactivation, exact owned directory navigation and grant; no generation, API or credential use" : publicMediaPreflight ? "PUBLIC-MEDIA PREFLIGHT: real W3 image acquisition, independent byte comparison, Markdown export and real public failure-source retention; no API or credential use" : preflight ? "PARTIAL UI PREFLIGHT: real React/AppKit and pinned Node worker; converter/media/live/release gates NOT RUN":"real full React workspace + bundled native worker and runtime; public synthetic inputs only"
         let evidence:[String:Any]=["status":passed ? (documentReviewPreflight ? "document_review_preflight_passed" : preflight ? "partial_ui_passed":"passed"):"failed","scope":scope,"checks":checks.map{["name":$0.name,"passed":$0.passed,"detail":$0.detail] as [String:Any]},"screenshots":screenshots,"liveModelGate":liveGate,"candidateResources":documentReviewPreflight ? resources.path : "not_applicable","harnessExecutable":documentReviewPreflight ? (CommandLine.arguments.first ?? "unknown") : "not_applicable","microsoftOffice":NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.microsoft.Powerpoint") == nil ? "not_available_on_runner; no Microsoft Office compatibility certification":"installed; separate Office-open verification required","os":ProcessInfo.processInfo.operatingSystemVersionString]
         if let data=try? JSONSerialization.data(withJSONObject:evidence,options:[.prettyPrinted,.sortedKeys]){try? data.write(to:output.appendingPathComponent("results.json"))}
         // Private recovery state is synthetic but not an intended evidence artifact.
@@ -552,7 +555,7 @@ MainActor.assumeIsolated{
     let documentReview=CommandLine.arguments.contains("--document-review-preflight")
     let guardedKeys=["MAVISO_MODEL_TEST_KEY","MAVISO_DEEPSEEK_TEST_KEY","OPENAI_API_KEY","DEEPSEEK_API_KEY","ANTHROPIC_API_KEY","GEMINI_API_KEY","GROQ_API_KEY","MISTRAL_API_KEY","COHERE_API_KEY","AZURE_OPENAI_API_KEY"]
     if documentReview && guardedKeys.contains(where:{getenv($0) != nil}){fputs("Document review preflight refuses any configured API credential environment variable; no value was read or used.\n",stderr);exit(65)}
-    let secretFreeMode=documentReview || CommandLine.arguments.contains("--invalid-key-preflight") || CommandLine.arguments.contains("--shipped-lifecycle-preflight") || CommandLine.arguments.contains(where:{["--workspace-preflight","--model-cancel-preflight","--real-browser-preflight","--import-preflight","--editor-preflight","--ime-preflight","--acceptance-gaps-preflight","--save-picker-preflight","--public-media-preflight","--launch-smoke"].contains($0)})
+    let secretFreeMode=documentReview || CommandLine.arguments.contains("--invalid-key-preflight") || CommandLine.arguments.contains("--shipped-lifecycle-preflight") || CommandLine.arguments.contains(where:{["--workspace-preflight","--model-cancel-preflight","--real-browser-preflight","--import-preflight","--editor-preflight","--ime-preflight","--acceptance-gaps-preflight","--save-picker-preflight","--export-picker-preflight","--public-media-preflight","--launch-smoke"].contains($0)})
     if secretFreeMode && guardedKeys.contains(where:{getenv($0) != nil}){fputs("Secret-free native mode refuses configured API credentials.\n",stderr);exit(65)}
     let secret=documentReview ? nil : (getenv("MAVISO_MODEL_TEST_KEY") ?? getenv("MAVISO_DEEPSEEK_TEST_KEY")).map{String(cString:$0)}
     guard unsetenv("MAVISO_MODEL_TEST_KEY")==0,unsetenv("MAVISO_DEEPSEEK_TEST_KEY")==0 else{exit(70)}
