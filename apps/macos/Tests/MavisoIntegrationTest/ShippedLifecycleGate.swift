@@ -707,18 +707,11 @@ private final class ShippedLifecycleHarness {
         guard let current = findPanel(kind: panel.kind), CFEqual(current.window.element, panel.window.element) else { return nil }
         // GoToWindow is a child AXSheet of the actual picker. Never search the
         // main Maviso window or an unrelated settings/model-settings surface.
-        for candidate in axWindows() {
-            guard isPanelSurface(candidate.window), candidate.window.identifier == "GoToWindow" else { continue }
-            let belongsToPicker = current.nodes.contains { node in
-                CFEqual(node.element, candidate.window.element)
-            }
-            if belongsToPicker {
-                return candidate.nodes.first { node in
-                    node.role == "AXTextField" && node.identifier == "PathTextField" && (node.frame?.width ?? 0) > 100
-                }
-            }
+        guard let candidate = scanNativeSurface(identifier: "GoToWindow"),
+              current.nodes.contains(where: { CFEqual($0.element, candidate.window.element) }) else { return nil }
+        return candidate.nodes.first {
+            $0.role == "AXTextField" && $0.identifier == "PathTextField" && ($0.frame?.width ?? 0) > 100
         }
-        return nil
     }
 
     private func enterFilename(_ panel: ShippedAXPanel, filename: String) async throws {
@@ -986,27 +979,84 @@ private final class ShippedLifecycleHarness {
     }
 
     private func findPanel(kind: ShippedPanelKind) -> ShippedAXPanel? {
-        for window in axWindows() where isNativeFilePanel(window, kind: kind) {
-            return ShippedAXPanel(window: window.window, nodes: window.nodes, kind: kind)
-        }
-        return nil
+        let identifier = kind == .open ? "open-panel" : "save-panel"
+        guard let candidate = scanNativeSurface(identifier: identifier),
+              isNativeFilePanel((window: candidate.window, nodes: candidate.nodes), kind: kind) else { return nil }
+        return ShippedAXPanel(window: candidate.window, nodes: candidate.nodes, kind: kind)
     }
 
     private func isNativeFilePanel(_ window: (window: ShippedAXNode, nodes: [ShippedAXNode]), kind: ShippedPanelKind) -> Bool {
-        let expectedIdentifier = kind == .open ? "open-panel" : "save-panel"
-        let isNativeSurface = window.window.role == "AXSheet" ||
-            (window.window.role == "AXWindow" && window.window.subrole == "AXDialog")
-        // Window width and a localized button title are not panel evidence: the
-        // main 1024pt Maviso AXStandardWindow has a toolbar button named 打开.
-        guard isNativeSurface, window.window.identifier == expectedIdentifier,
-              window.nodes.contains(where: { $0.role == "AXButton" && $0.identifier == "OKButton" }),
-              window.nodes.contains(where: { $0.role == "AXButton" && $0.identifier == "CancelButton" }) else {
-            return false
+        NativePanelAXTraversal.isNativeFilePanel(
+            surface: panelAXDescriptor(window.window),
+            nodes: window.nodes.map(panelAXDescriptor),
+            kind: kind == .open ? .open : .save)
+    }
+
+    private func scanNativeSurface(identifier: String) -> (window: ShippedAXNode, nodes: [ShippedAXNode])? {
+        guard let pid = activePID else { return nil }
+        let application = AXUIElementCreateApplication(Int32(pid))
+        _ = AXUIElementSetMessagingTimeout(application, 0.25)
+        var rawWindows: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &rawWindows) == .success,
+              let windows = rawWindows as? [AXUIElement] else { return nil }
+
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        var remaining = 8000
+        let discovery = NativePanelAXTraversal.breadthFirst(
+            roots: windows, maxVisited: remaining,
+            isExpired: { ProcessInfo.processInfo.systemUptime >= deadline },
+            describe: panelAXDescriptor, children: panelAXChildren,
+            shouldDescend: { !NativePanelAXTraversal.isHighVolumeRole($0.role, identifier: $0.identifier) },
+            stopAfter: { NativePanelAXTraversal.isSurface($0) && $0.identifier == identifier })
+        remaining -= discovery.count
+        guard let surface = discovery.first(where: {
+            NativePanelAXTraversal.isSurface($0) && $0.identifier == identifier
+        }), remaining > 0, ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+
+        // The file list can contain thousands of AX rows. Discover the actual
+        // NSSavePanel chrome without enumerating those content descendants.
+        let chrome = NativePanelAXTraversal.breadthFirst(
+            roots: [surface.element], maxVisited: remaining,
+            isExpired: { ProcessInfo.processInfo.systemUptime >= deadline },
+            describe: panelAXDescriptor, children: panelAXChildren,
+            shouldDescend: { !NativePanelAXTraversal.isHighVolumeRole($0.role, identifier: $0.identifier) })
+        guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+        let window = ShippedAXNode(element: surface.element, role: surface.role, subrole: surface.subrole,
+                                   identifier: surface.identifier, title: surface.title, description: "",
+                                   help: "", value: "", roleDescription: "", enabled: true, frame: nil)
+        var controls: [ShippedAXNode] = []
+        for node in chrome where ["AXButton", "AXTextField", "AXStaticText", "AXSheet", "AXDialog"].contains(node.role) {
+            guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+            controls.append(axNode(node.element))
         }
-        let confirmTitles: [String] = kind == .open ? ["打开", "Choose", "Open"] : ["存储", "Save", "另存为"]
-        let hasConfirm = window.nodes.contains { confirmTitles.contains($0.title) }
-        if kind == .open { return hasConfirm }
-        return hasConfirm && window.nodes.contains { $0.role == "AXTextField" && $0.identifier == "saveAsNameTextField" }
+        return (window, controls)
+    }
+
+    private func panelAXDescriptor(_ element: AXUIElement) -> NativePanelAXTraversal.Node<AXUIElement> {
+        _ = AXUIElementSetMessagingTimeout(element, 0.25)
+        func string(_ name: CFString) -> String {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, name, &value) == .success else { return "" }
+            return value as? String ?? ""
+        }
+        let role = string(kAXRoleAttribute as CFString)
+        let subrole = string(kAXSubroleAttribute as CFString)
+        let identifier = string(kAXIdentifierAttribute as CFString)
+        let title = ["AXButton", "AXStaticText"].contains(role) ? string(kAXTitleAttribute as CFString) : ""
+        return NativePanelAXTraversal.Node(element: element, role: role, subrole: subrole,
+                                           identifier: identifier, title: title)
+    }
+
+    private func panelAXChildren(_ element: AXUIElement) -> [AXUIElement] {
+        _ = AXUIElementSetMessagingTimeout(element, 0.25)
+        var rawChildren: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &rawChildren) == .success else { return [] }
+        return rawChildren as? [AXUIElement] ?? []
+    }
+
+    private func panelAXDescriptor(_ node: ShippedAXNode) -> NativePanelAXTraversal.Node<AXUIElement> {
+        NativePanelAXTraversal.Node(element: node.element, role: node.role, subrole: node.subrole,
+                                    identifier: node.identifier, title: node.title)
     }
 
     private func press(_ node: ShippedAXNode) async throws {
@@ -1147,18 +1197,24 @@ private final class ShippedLifecycleHarness {
               let windows = rawWindows as? [AXUIElement] else { return [] }
         let deadline = ProcessInfo.processInfo.systemUptime + 3
         var budget = 8000
-        func visit(_ element: AXUIElement, depth: Int) -> (nodes: [ShippedAXNode], surfaces: [(window: ShippedAXNode, nodes: [ShippedAXNode])]) {
+        // Preserve the full app tree, but skip only file-list branches inside
+        // the actual native picker so nested overwrite/loss sheets stay visible.
+        func visit(_ element: AXUIElement, depth: Int, withinNativeFilePanel: Bool) -> (nodes: [ShippedAXNode], surfaces: [(window: ShippedAXNode, nodes: [ShippedAXNode])]) {
             guard depth < 48, budget > 0, ProcessInfo.processInfo.systemUptime < deadline else { return ([], []) }
             _ = AXUIElementSetMessagingTimeout(element, 0.25)
             budget -= 1
             let node = axNode(element)
+            let withinFilePanel = withinNativeFilePanel || NativePanelAXTraversal.isNativeFilePanelSurface(
+                role: node.role, subrole: node.subrole, identifier: node.identifier)
             var nodes = [node]
             var surfaces: [(window: ShippedAXNode, nodes: [ShippedAXNode])] = []
             var rawChildren: CFTypeRef?
-            if AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &rawChildren) == .success,
+            if NativePanelAXTraversal.shouldDescend(role: node.role, identifier: node.identifier,
+                                                    withinNativeFilePanel: withinFilePanel),
+               AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &rawChildren) == .success,
                let children = rawChildren as? [AXUIElement] {
                 for child in children where budget > 0 {
-                    let visited = visit(child, depth: depth + 1)
+                    let visited = visit(child, depth: depth + 1, withinNativeFilePanel: withinFilePanel)
                     nodes.append(contentsOf: visited.nodes)
                     surfaces.append(contentsOf: visited.surfaces)
                 }
@@ -1168,7 +1224,7 @@ private final class ShippedLifecycleHarness {
         }
         return windows.flatMap { window in
             let root = axNode(window)
-            let visited = visit(window, depth: 0)
+            let visited = visit(window, depth: 0, withinNativeFilePanel: false)
             return [(window: root, nodes: visited.nodes)] + visited.surfaces
         }
     }
