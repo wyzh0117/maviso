@@ -1,0 +1,101 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
+
+const importGate=()=>readFileSync('apps/macos/Tests/MavisoIntegrationTest/ImportGate.swift','utf8');
+const formalGate=()=>readFileSync('apps/macos/Tests/MavisoIntegrationTest/FormalLiveGate.swift','utf8');
+
+function functionSlice(source,startMarker,endMarker){
+ const start=source.indexOf(startMarker);
+ assert.ok(start>=0,startMarker+' must exist');
+ const end=source.indexOf(endMarker,start+startMarker.length);
+ assert.ok(end>start,endMarker+' must follow '+startMarker);
+ return source.slice(start,end);
+}
+
+test('save/open navigation waits for the owned panel key before Go-to-Folder',()=>{
+ const source=importGate();
+ const navigate=functionSlice(source,'func navigatePicker','func axPressPanelOKButton');
+ assert.match(navigate,/SavePickerReadiness\.mainPanel\(\$0\)/,'the main panel must be foreground/key before the shortcut');
+ const shortcut=navigate.indexOf('postPickerKey(panel,code:5,flags:[.maskCommand,.maskShift])');
+ assert.ok(shortcut>=0,'Go-to-Folder shortcut must remain');
+ assert.ok(navigate.indexOf('SavePickerReadiness.mainPanel')<shortcut,'main panel readiness must precede the shortcut');
+ assert.doesNotMatch(navigate,/await pause\(500\)/,'no fixed sleep may substitute for the sheet appearance wait');
+ const pathInput=navigate.indexOf('postPickerKey(panel,code:0,text:path,folderPhase:true)');
+ const sheetWait=navigate.indexOf('Go-to-Folder navigation sheet is visible and key');
+ assert.ok(sheetWait>=0&&sheetWait>shortcut,'the nested sheet wait must follow the shortcut');
+ assert.ok(sheetWait<pathInput,'the nested sheet must be ready before any path character');
+ assert.match(navigate,/SavePickerReadiness\.goToFolder\(\$0\)/);
+ assert.match(navigate,/SavePickerReadiness\.pathFieldCommitted\(\$0,expectedPath:path\)/);
+ assert.ok(navigate.indexOf('pathFieldCommitted')<navigate.indexOf('postPickerKey(panel,code:36,folderPhase:true)'),'the exact path field value must be checked before Return');
+ assert.match(navigate,/SavePickerReadiness\.returnedToMainPanel\(\$0\)/);
+});
+
+test('Go-to-Folder child sheet is distinct from the owning picker and path focus is rechecked',()=>{
+ const source=importGate();
+ const active=functionSlice(source,'func activeNativePanel','func activeNavigationSheet');
+ assert.match(active,/roots\.count==1/,'an ambiguous visible panel stack must not be selected');
+ assert.match(source,/func activeNavigationSheet\(of panel:NSSavePanel\)/);
+ assert.match(source,/NSApp\.windows\.filter\{\$0\.isVisible && \$0\.sheetParent === panel\}/);
+ const guard=functionSlice(source,'func guardPickerInput','func postPickerKey');
+ assert.match(guard,/focus\.target == \.folderPath/);
+ assert.match(guard,/focus\.enabled/);
+ assert.match(guard,/Native picker input requires the exact Go-to-Folder path field/,'unsafe focus must fail closed');
+ assert.ok(guard.includes('let folderFocusReady = !folderPhase || (focus.target == .folderPath && focus.enabled)'),'the focus requirement applies only to the navigation phase');
+ assert.match(guard,/recordSavePickerDiagnostic\(waitTarget:"guardPickerInput"/,'a rejected focus state must persist safe diagnostics');
+});
+
+test('save target is verified field by field before Return and fileName focus is proven',()=>{
+ const source=importGate();
+ const confirm=functionSlice(source,'func confirmNativePanel','func chooseDocumentInNativePanel');
+ assert.match(confirm,/owned save panel is visible and key/);
+ assert.match(confirm,/SavePickerReadiness\.mainPanel\(\$0\)/);
+ assert.match(confirm,/owned save panel landed in the exact target directory/);
+ assert.match(confirm,/SavePickerReadiness\.landedDirectory\(\$0,panelDirectory:panel\.directoryURL,expectedDirectory:directory\)/);
+ const navigateReturn=confirm.indexOf('navigatePicker(panel,to:directory)');
+ const landed=confirm.indexOf('landedDirectory');
+ const override=confirm.indexOf('panel.directoryURL=directory');
+ assert.ok(navigateReturn>=0&&landed>navigateReturn&&override>landed,'the native directory must be proven before programmatic assignment');
+ assert.match(confirm,/owned save panel shows the exact target directory and filename/);
+ assert.match(confirm,/SavePickerReadiness\.saveTarget\(\$0,panelDirectory:panel\.directoryURL,panelFilename:panel\.nameFieldStringValue,panelURL:panel\.url/);
+ const returnIndex=confirm.indexOf('postPickerKey(panel,code:36)');
+ assert.ok(confirm.indexOf('saveTarget')<returnIndex,'target verification must precede Return');
+ const enter=functionSlice(source,'func enterNativeSaveFilename','func confirmNativePanel');
+ assert.match(enter,/owned save filename field is focused/);
+ assert.match(enter,/owned save filename field contains the exact target filename/);
+ assert.match(enter,/SavePickerReadiness\.filenameFieldValue\(\$0,expectedFilename:filename\)/);
+ assert.ok(enter.indexOf('filenameField($0)')<enter.indexOf('postPickerKey(panel,code:45'),'filename focus must be proven before typing');
+});
+
+test('formal save/reopen keeps exact ownership, fresh file/grant and content assertions',()=>{
+ const source=formalGate();
+ const block=functionSlice(source,'// Save/reopen through visible native panels','// A real provider invalid-model rejection');
+ assert.match(block,/formal owned save panel appears/);
+ assert.match(block,/formal owned save panel is visible and key/);
+ assert.match(block,/SavePickerReadiness\.mainPanel\(\$0\)/);
+ assert.match(block,/guard !FileManager\.default\.fileExists\(atPath:savedFile\.path\)/);
+ assert.match(block,/saved synthetic content and exact save grant evidence/);
+ assert.match(block,/native-save-grant\.json/);
+ assert.match(block,/exactFileMatches/);
+ assert.match(block,/contains\("123\.40"\)/);
+ assert.match(block,/actual native reopen panel is visible and key/);
+ assert.match(block,/formal native HTML save and reopen retains synthetic content/);
+});
+
+test('save-picker timeout keeps safe readiness and focus diagnostics',()=>{
+ const source=importGate();
+ assert.match(source,/save-picker-diagnostic\.json/);
+ assert.match(source,/"stage":stage\.rawValue/);
+ assert.match(source,/"waitTarget":waitTarget/);
+ assert.match(source,/"focusedFieldClass":focus\.target\.rawValue/);
+ assert.match(source,/"pathFieldValueMatchesExpected":pathMatch/);
+ assert.match(source,/"mainPanel":savePickerWindowDiagnostic/);
+ assert.match(source,/"navigationSheet":savePickerWindowDiagnostic/);
+ assert.match(source,/"targetDirectoryMatches":directoryMatch/);
+ assert.match(source,/"targetFilenameMatches":filenameMatch/);
+ assert.match(source,/"targetURLMatches":urlMatch/);
+ assert.doesNotMatch(source,/"expectedPath":/,'diagnostics must not persist the expected path text');
+ assert.doesNotMatch(source,/"focusedFieldValue":/,'diagnostics must not persist a field value');
+ const failure=formalGate();
+ const nativeFailure=functionSlice(failure,'func formalNativeFailure','/// Test-harness only.');
+ assert.match(nativeFailure,/result\["savePicker"\]=picker/);
+ assert.match(nativeFailure,/go_to_folder_path_focus_rejected/);
+});

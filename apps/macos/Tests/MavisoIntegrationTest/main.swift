@@ -25,6 +25,7 @@ struct AcceptanceModelTarget{
 @MainActor final class IntegrationVerifier:NSObject,NSApplicationDelegate{
     var controller:WorkspaceWindowController!
     var checks:[IntegrationCheck]=[],screenshots:[String]=[]
+    var lastSavePickerDiagnostic:[String:Any]?
     var originalMode:CGDisplayMode?
     var liveGate:[String:Any]=["status":"not_requested","reason":"No acceptance secret supplied; no live API requests made"]
     private var acceptanceSecret:String?

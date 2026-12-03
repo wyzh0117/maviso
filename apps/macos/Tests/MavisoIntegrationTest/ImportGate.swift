@@ -32,7 +32,131 @@ extension IntegrationVerifier {
         }
     }
     func activeNativePanel()->NSSavePanel?{
-        NSApp.windows.compactMap{$0 as? NSSavePanel}.first{$0.isVisible && $0.sheetParent === controller.window}
+        // Resolve the top-level picker, not the first visible NSSavePanel. A
+        // Go-to-Folder navigation surface is a separate child sheet; if a future
+        // AppKit presents it as a panel it must never be mistaken for the owner.
+        let candidates=NSApp.windows.compactMap{$0 as? NSSavePanel}.filter{$0.isVisible && $0.sheetParent === controller.window}
+        guard !candidates.isEmpty else{return nil}
+        let roots=candidates.filter{panel in !candidates.contains{other in other !== panel && other.sheetParent === panel}}
+        guard !roots.isEmpty else{return nil}
+        if let key=roots.first(where:{$0.isKeyWindow}){return key}
+        return roots.count==1 ? roots[0]:nil
+    }
+    func activeNavigationSheet(of panel:NSSavePanel)->NSWindow?{
+        NSApp.windows.filter{$0.isVisible && $0.sheetParent === panel}.first
+    }
+    func pickerAccessibilityAttribute(_ element:AXUIElement,_ name:CFString)->CFTypeRef?{
+        var value:CFTypeRef?
+        return AXUIElementCopyAttributeValue(element,name,&value) == .success ? value:nil
+    }
+    func pickerAccessibilityString(_ element:AXUIElement,_ name:CFString)->String?{
+        pickerAccessibilityAttribute(element,name) as? String
+    }
+    func pickerAccessibilityBool(_ element:AXUIElement,_ name:CFString)->Bool?{
+        pickerAccessibilityAttribute(element,name) as? Bool
+    }
+    func pickerAccessibilityFocus()->SavePickerFocusFacts{
+        let application=AXUIElementCreateApplication(getpid())
+        guard let raw=pickerAccessibilityAttribute(application,kAXFocusedUIElementAttribute as CFString),CFGetTypeID(raw)==AXUIElementGetTypeID() else{
+            return SavePickerFocusFacts(target:.none,enabled:false,value:nil)
+        }
+        let element=raw as! AXUIElement
+        let role=pickerAccessibilityString(element,kAXRoleAttribute as CFString)
+        let target=SavePickerFocusTarget(accessibilityIdentifier:pickerAccessibilityString(element,kAXIdentifierAttribute as CFString),role:role)
+        let enabled=pickerAccessibilityBool(element,kAXEnabledAttribute as CFString) ?? false
+        let value=pickerAccessibilityString(element,kAXValueAttribute as CFString)
+        return SavePickerFocusFacts(target:target,enabled:enabled,value:value)
+    }
+    func savePickerObservation(_ panel:NSSavePanel)->SavePickerObservation{
+        let host=controller.window
+        let main=SavePickerPanelFacts(windowNumber:panel.windowNumber,visible:panel.isVisible,key:panel.isKeyWindow,
+                                      attachedToHostWindow:host.map{panel.sheetParent === $0} ?? false,
+                                      attachedToMainPanel:false)
+        let topLevel=NSApp.windows.compactMap{$0 as? NSSavePanel}.filter{$0.isVisible && $0.sheetParent === host}
+        let children=NSApp.windows.filter{$0.isVisible && $0.sheetParent === panel}
+        let navigation=children.first.map{window in
+            SavePickerPanelFacts(windowNumber:window.windowNumber,visible:window.isVisible,key:window.isKeyWindow,
+                                 attachedToHostWindow:false,attachedToMainPanel:true)
+        }
+        return SavePickerObservation(applicationActive:NSApp.isActive,
+                                     frontmostIsHarness:NSWorkspace.shared.frontmostApplication?.processIdentifier==getpid(),
+                                     hostWindowNumber:host?.windowNumber ?? -1,
+                                     mainPanel:main,navigationSheet:navigation,
+                                     focused:pickerAccessibilityFocus(),
+                                     visibleMainPanelCount:topLevel.count,
+                                     visibleNavigationSheetCount:children.count)
+    }
+    func savePickerWindowClass(_ window:NSWindow)->String{
+        if window is NSOpenPanel{return "open_panel"}
+        if window is NSSavePanel{return "save_panel"}
+        return String(describing:Swift.type(of:window)).contains("ViewBridge") ? "navigation_remote_sheet":"window"
+    }
+    func savePickerWindowDiagnostic(_ facts:SavePickerPanelFacts?)->[String:Any]{
+        guard let facts else{return ["present":false]}
+        return ["present":true,"visible":facts.visible,"key":facts.key,"windowNumber":facts.windowNumber,
+                "attached":facts.attachedToHostWindow||facts.attachedToMainPanel]
+    }
+    func recordSavePickerDiagnostic(waitTarget:String,stage:SavePickerStage,panel:NSSavePanel,observation:SavePickerObservation,
+                                    result:SavePickerReadinessResult,expectedPath:String?=nil,expectedDirectory:URL?=nil,
+                                    expectedFilename:String?=nil,expectedSave:URL?=nil){
+        let focus=observation.focused
+        var pathMatch=false
+        if let expectedPath,let value=focus.value,let actual=SavePickerReadiness.canonicalPath(value),let expected=SavePickerReadiness.canonicalPath(expectedPath){
+            pathMatch=actual==expected
+        }
+        var directoryMatch=false
+        if let expectedDirectory,let directory=panel.directoryURL{
+            directoryMatch=SavePickerReadiness.canonicalDirectory(directory)==SavePickerReadiness.canonicalDirectory(expectedDirectory)
+        }
+        var filenameMatch=false
+        if let expectedFilename{filenameMatch=panel.nameFieldStringValue==expectedFilename}
+        var urlMatch=false
+        if let expectedSave,let url=panel.url{
+            let actual=url.standardizedFileURL,expected=expectedSave.standardizedFileURL
+            urlMatch=SavePickerReadiness.canonicalDirectory(actual.deletingLastPathComponent())==SavePickerReadiness.canonicalDirectory(expected.deletingLastPathComponent())&&actual.lastPathComponent==expected.lastPathComponent
+        }
+        let visibleClasses=Array(NSApp.windows.filter{$0.isVisible}.prefix(8).map{savePickerWindowClass($0)})
+        let diagnostic:[String:Any]=["stage":stage.rawValue,"waitTarget":waitTarget,"ready":result.ready,
+                                     "deficiency":result.deficiency?.rawValue ?? "none",
+                                     "applicationActive":observation.applicationActive,"frontmostIsHarness":observation.frontmostIsHarness,
+                                     "hostWindowNumber":observation.hostWindowNumber,
+                                     "visibleMainPanelCount":observation.visibleMainPanelCount,
+                                     "visibleNavigationSheetCount":observation.visibleNavigationSheetCount,
+                                     "mainPanel":savePickerWindowDiagnostic(observation.mainPanel),
+                                     "navigationSheet":savePickerWindowDiagnostic(observation.navigationSheet),
+                                     "focusedFieldClass":focus.target.rawValue,"focusedFieldEnabled":focus.enabled,
+                                     "focusedValueCharacterCount":focus.value?.count ?? -1,
+                                     "pathFieldFocused":focus.target == .folderPath,
+                                     "pathFieldEnabled":focus.enabled,
+                                     "pathFieldValueMatchesExpected":pathMatch,
+                                     "expectedPathCharacterCount":expectedPath?.count ?? 0,
+                                     "expectedPathCategory":expectedPath == nil ? "none":"owned_or_public_picker_target",
+                                     "targetDirectoryMatches":directoryMatch,"targetFilenameMatches":filenameMatch,
+                                     "targetURLMatches":urlMatch,"panelDirectoryPresent":panel.directoryURL != nil,
+                                     "panelNamePresent":!panel.nameFieldStringValue.isEmpty,
+                                     "panelURLCategory":panel.url == nil ? "absent":"file_url",
+                                     "visibleWindowClassCount":visibleClasses.count,
+                                     "visibleWindowClasses":visibleClasses]
+        lastSavePickerDiagnostic=diagnostic
+        if let data=try? JSONSerialization.data(withJSONObject:diagnostic,options:[.prettyPrinted,.sortedKeys]){
+            try? data.write(to:output.appendingPathComponent("save-picker-diagnostic.json"))
+        }
+        print("SAVE-PICKER stage=\(stage.rawValue) wait=\(waitTarget) deficiency=\(result.deficiency?.rawValue ?? "none") mainVisible=\(observation.mainPanel?.visible ?? false) mainKey=\(observation.mainPanel?.key ?? false) navVisible=\(observation.navigationSheet?.visible ?? false) navKey=\(observation.navigationSheet?.key ?? false) focus=\(focus.target.rawValue) focusEnabled=\(focus.enabled) pathMatch=\(pathMatch) targetDir=\(directoryMatch) targetName=\(filenameMatch) targetURL=\(urlMatch)")
+    }
+    func waitForSavePickerReadiness(_ name:String,stage:SavePickerStage,panel:NSSavePanel,expectedPath:String?=nil,
+                                    expectedDirectory:URL?=nil,expectedFilename:String?=nil,expectedSave:URL?=nil,seconds:Int=10,
+                                    _ readiness:@escaping (SavePickerObservation)->SavePickerReadinessResult)async throws{
+        var last=savePickerObservation(panel)
+        do{
+            try await wait(name,seconds:seconds){
+                last=self.savePickerObservation(panel)
+                return readiness(last).ready
+            }
+        }catch{
+            recordSavePickerDiagnostic(waitTarget:name,stage:stage,panel:panel,observation:last,result:readiness(last),
+                                       expectedPath:expectedPath,expectedDirectory:expectedDirectory,expectedFilename:expectedFilename,expectedSave:expectedSave)
+            throw error
+        }
     }
     func requirePickerAuthorization()throws{
         let allowed=CGPreflightPostEventAccess(),trusted=AXIsProcessTrusted()
@@ -55,12 +179,18 @@ extension IntegrationVerifier {
         try requirePickerAuthorization()
         let owned=pickerKeyIsOwned(panel,folderPhase:folderPhase)
         let foreground=NSWorkspace.shared.frontmostApplication?.processIdentifier==getpid()
-        guard owned,(panel.isVisible || folderPhase),panel.sheetParent === controller.window,foreground else{
-            print("Picker focus rejected folderPhase=\(folderPhase) owned=\(owned) foreground=\(foreground) key=\(NSApp.keyWindow?.windowNumber ?? -1) original=\(panel.windowNumber) ownPID=\(getpid()) frontPID=\(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1) frontBundle=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil")")
+        let focus=pickerAccessibilityFocus()
+        let folderFocusReady = !folderPhase || (focus.target == .folderPath && focus.enabled)
+        guard owned,(panel.isVisible || folderPhase),panel.sheetParent === controller.window,foreground,folderFocusReady else{
+            let observation=savePickerObservation(panel)
+            let stage:SavePickerStage=folderPhase ? .goToFolder:.mainPanel
+            let readiness=folderPhase ? SavePickerReadiness.goToFolder(observation):SavePickerReadiness.mainPanel(observation)
+            recordSavePickerDiagnostic(waitTarget:"guardPickerInput",stage:stage,panel:panel,observation:observation,result:readiness)
+            print("Picker focus rejected folderPhase=\(folderPhase) owned=\(owned) foreground=\(foreground) key=\(NSApp.keyWindow?.windowNumber ?? -1) original=\(panel.windowNumber) ownPID=\(getpid()) frontPID=\(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1) frontBundle=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil") focus=\(focus.target.rawValue) focusEnabled=\(focus.enabled)")
             for window in NSApp.windows where window.isVisible || window.isKeyWindow{
-                print("Picker window class=\(String(describing:Swift.type(of:window))) id=\(window.windowNumber) visible=\(window.isVisible) key=\(window.isKeyWindow) sheetParent=\(window.sheetParent?.windowNumber ?? -1) parent=\(window.parent?.windowNumber ?? -1)")
+                print("Picker window class=\(savePickerWindowClass(window)) id=\(window.windowNumber) visible=\(window.isVisible) key=\(window.isKeyWindow) sheetParent=\(window.sheetParent?.windowNumber ?? -1) parent=\(window.parent?.windowNumber ?? -1)")
             }
-            throw HostError.denied("Native picker input requires the exact foreground panel or its proven Go-to-Folder child")
+            throw HostError.denied(folderPhase ? "Native picker input requires the exact Go-to-Folder path field":"Native picker input requires the exact foreground panel or its proven Go-to-Folder child")
         }
     }
     func postPickerKey(_ panel:NSSavePanel,code:CGKeyCode,flags:CGEventFlags=[],text:String?=nil,folderPhase:Bool=false)async throws{
@@ -89,11 +219,26 @@ extension IntegrationVerifier {
         let fixtureRoot=projectRoot.appendingPathComponent("tests/fixtures",isDirectory:true)
         let fixedTwoPageFixture=projectRoot.appendingPathComponent("dist/native-acceptance/test-fixtures/complex-two-pages.docx")
         guard AcceptancePath.allowsPickerNavigation(location,ownedOutput:output,publicFixtureRoot:fixtureRoot,exactFixtures:[fixedTwoPageFixture]) else{throw HostError.denied("Picker navigation is restricted to approved public fixtures and owned test output")}
-        try await postPickerKey(panel,code:5,flags:[.maskCommand,.maskShift]);await pause(500)
+        // A visible sheet is not yet a navigation surface: the owning panel must
+        // be foreground and key before the Go-to-Folder shortcut is posted.
+        try await waitForSavePickerReadiness("owned picker panel is visible and key",stage:.mainPanel,panel:panel,expectedPath:path,seconds:10){
+            SavePickerReadiness.mainPanel($0)
+        }
+        try await postPickerKey(panel,code:5,flags:[.maskCommand,.maskShift])
+        // The child Go-to-Folder sheet is a nested native sheet. Do not post any
+        // path character until it is visible, key, enabled and owns path focus.
+        try await waitForSavePickerReadiness("Go-to-Folder navigation sheet is visible and key",stage:.goToFolder,panel:panel,expectedPath:path,seconds:10){
+            SavePickerReadiness.goToFolder($0)
+        }
         try await postPickerKey(panel,code:0,flags:.maskCommand,folderPhase:true)
         try await postPickerKey(panel,code:0,text:path,folderPhase:true)
+        try await waitForSavePickerReadiness("Go-to-Folder path field contains the exact owned path",stage:.pathCommitted,panel:panel,expectedPath:path,seconds:10){
+            SavePickerReadiness.pathFieldCommitted($0,expectedPath:path)
+        }
         try await postPickerKey(panel,code:36,folderPhase:true)
-        try await wait("Go-to-Folder returns to the original picker",seconds:10){!panel.isVisible || self.pickerKeyIsOwned(panel,folderPhase:false)}
+        try await waitForSavePickerReadiness("Go-to-Folder returns to the original picker",stage:.returnedToMainPanel,panel:panel,expectedPath:path,seconds:10){
+            SavePickerReadiness.returnedToMainPanel($0)
+        }
         await pause(300)
     }
     func axPressPanelOKButton(_ panel:NSSavePanel)async throws{
@@ -152,8 +297,16 @@ extension IntegrationVerifier {
             guard let event=CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:point,mouseButton:.left) else{throw HostError.unavailable("Cannot focus native save filename")}
             event.post(tap:.cghidEventTap);await pause(60)
         }
+        // The click must really land in the filename field; otherwise Cmd+A
+        // could select a search field or an unrelated control.
+        try await waitForSavePickerReadiness("owned save filename field is focused",stage:.filenameReady,panel:panel,expectedFilename:filename,seconds:10){
+            SavePickerReadiness.filenameField($0)
+        }
         try await postPickerKey(panel,code:0,flags:.maskCommand)
         try await postPickerKey(panel,code:45,text:(filename as NSString).deletingPathExtension)
+        try await waitForSavePickerReadiness("owned save filename field contains the exact target filename",stage:.filenameReady,panel:panel,expectedFilename:filename,seconds:10){
+            SavePickerReadiness.filenameFieldValue($0,expectedFilename:filename)
+        }
         await pause(120)
     }
     func confirmNativePanel(_ panel:NSSavePanel,expectedFilename:String="integration.html",captureScreenshots:Bool=true)async throws{
@@ -163,12 +316,27 @@ extension IntegrationVerifier {
             guard let directory=panel.directoryURL else{throw HostError.invalid("Missing public test destination")}
             let owned=output.resolvingSymlinksInPath().standardizedFileURL.path,chosen=directory.resolvingSymlinksInPath().standardizedFileURL.path
             guard chosen.hasPrefix(owned+"/"),panel.nameFieldStringValue==expectedFilename,expectedFilename.range(of:"^[A-Za-z0-9._-]{1,100}\\.(html|md|txt)$",options:.regularExpression) != nil else{throw HostError.denied("Save automation is limited to its public synthetic output")}
-            expectedSave=directory.appendingPathComponent(expectedFilename)
+            let exactSave=directory.appendingPathComponent(expectedFilename)
+            expectedSave=exactSave
+            try await waitForSavePickerReadiness("owned save panel is visible and key",stage:.mainPanel,panel:panel,expectedPath:directory.path,expectedDirectory:directory,expectedFilename:expectedFilename,expectedSave:exactSave,seconds:10){
+                SavePickerReadiness.mainPanel($0)
+            }
             try await navigatePicker(panel,to:directory)
+            // Prove the native panel actually landed in the reviewed directory
+            // before assigning any programmatic value that could mask a bad path.
+            try await waitForSavePickerReadiness("owned save panel landed in the exact target directory",stage:.returnedToMainPanel,panel:panel,expectedPath:directory.path,expectedDirectory:directory,expectedFilename:expectedFilename,expectedSave:exactSave,seconds:10){
+                SavePickerReadiness.landedDirectory($0,panelDirectory:panel.directoryURL,expectedDirectory:directory)
+            }
             panel.directoryURL=directory
             panel.nameFieldStringValue=expectedFilename
             // Programmatic panel values are displayed but may not commit through the remote save service.
             try await enterNativeSaveFilename(panel,expectedFilename)
+            // No Return until the panel URL, directory, filename and focused
+            // filename field all independently identify the reviewed target.
+            try await waitForSavePickerReadiness("owned save panel shows the exact target directory and filename",stage:.targetVerified,panel:panel,expectedPath:directory.path,expectedDirectory:directory,expectedFilename:expectedFilename,expectedSave:exactSave,seconds:10){
+                SavePickerReadiness.saveTarget($0,panelDirectory:panel.directoryURL,panelFilename:panel.nameFieldStringValue,panelURL:panel.url,filenameFieldValue:$0.focused.value,expectedDirectory:directory,expectedFilename:expectedFilename,expectedSave:exactSave)
+            }
+            mark("native save target verified before Return")
             if captureScreenshots{try await capture("native-save-picker-actual-input")}
         }
         mark("authorized native picker Return input")
