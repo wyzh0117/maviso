@@ -180,6 +180,63 @@ function formalModelEvidence(gate){
  }
  assert(invalidIndex>=0&&posts.some(x=>x.index>invalidIndex&&x.status>=200&&x.status<300),'Invalid-model rejection and corrected retry are not both evidenced');
 }
+const generationRaceScenarios=['prior','cancelled','cancelRetry','duplicate','stale','fresh'];
+const generationRaceChecks=[
+ 'G04 real Qwen credential is confined to its owned Keychain item',
+ 'G04 prior generation publishes an actual rendered preview',
+ 'G04 delayed generation cancels terminally without a result and retains the prior preview/task',
+ 'G04 injected late completion after cancel cannot replace the prior preview',
+ 'G04 cancelled snapshot retry publishes a fresh result and rejects the old late completion',
+ 'G04 duplicate generate submission creates one task/request and no concurrent second start',
+ 'G04 organizer edit and stale snapshot completion cannot publish over newer state',
+ 'G04 fresh generation publishes only the current organizer snapshot',
+ 'G04 edited-plan regeneration replaces the preview locally without another model dispatch',
+ 'G04 exactly six real provider dispatches are linked to required scenarios'
+];
+function generationRaceRecord(scenarios,name,label){
+ const value=scenarios?.[name];assert(value&&typeof value==='object'&&!Array.isArray(value),label+' is missing scenario '+name);return value;
+}
+export function verifyGenerationRaceEvidence(generationRace){
+ const label='Generation-race acceptance';
+ assert(generationRace?.status==='passed'&&generationRace.expectedModelRequests===6&&generationRace.maximumModelRequests===6,label+' must prove exactly six model requests');
+ exactTarget(generationRace,label);passedChecks(generationRace,label,generationRaceChecks);
+ const requiredScenarioNames=[...generationRaceScenarios,'lateCompletion','regenerated'];
+ const scenarios=generationRace.scenarios;
+ assert(scenarios&&typeof scenarios==='object'&&!Array.isArray(scenarios)&&Object.keys(scenarios).length===requiredScenarioNames.length&&requiredScenarioNames.every(name=>Object.hasOwn(scenarios,name)),label+' scenario ledger is incomplete or contains unbound scenarios');
+ const observedHTTPCount=Array.isArray(generationRace.http)?generationRace.http.length:'missing';
+ assert(observedHTTPCount===6,label+' observed '+observedHTTPCount+' HTTP dispatches; exactly six real POST dispatches are required');
+ const http=sequentialHTTP(generationRace.http,6),outcomes=matchedHTTPOutcomes(http,generationRace.httpOutcomes,6,label,true);
+ assert(http.every((entry,index)=>entry.count===index+1&&entry.method==='POST'&&entry.path===CHAT_PATH),label+' must contain exactly six real POST dispatches');
+ assert(generationRace.realNetworkRequests===6,label+' must report exactly six real network requests');
+ assert(outcomes[1].phase==='transport_failure'&&outcomes[1].httpStatus===null&&outcomes[1].errorCategory==='cancelled',label+' cancellation outcome is not linked to the cancelled scenario');
+ assert(outcomes.every((outcome,index)=>index===1||outcome.phase==='response_headers'&&outcome.httpStatus>=200&&outcome.httpStatus<300),label+' contains an unexpected provider failure');
+ const counts=generationRace.counts;
+ assert(counts&&counts.generateTaskDispatches===7&&counts.modelGenerationDispatches===6&&counts.localPlanRegenerations===1&&counts.observedModelHTTPDispatches===6&&counts.cancelRequests===1&&counts.injectedLateCompletions===2&&counts.maximumConcurrentGenerateStarts===1&&counts.activeGenerateStarts===0,label+' dispatch and local-regeneration counts are inconsistent');
+ const requestIDs=new Set(),taskIDs=new Set();
+ for(const [index,name] of generationRaceScenarios.entries()){
+  const scenario=generationRaceRecord(scenarios,name,label);
+  assert(typeof scenario.requestId==='string'&&scenario.requestId.length>0&&typeof scenario.taskId==='string'&&scenario.taskId.length>0,label+' has incomplete request/task identity for '+name);
+  assert(!requestIDs.has(scenario.requestId)&&!taskIDs.has(scenario.taskId),label+' reuses an unrelated task or request identity');requestIDs.add(scenario.requestId);taskIDs.add(scenario.taskId);
+  assert(scenario.localPlan===false&&scenario.httpCount===index+1&&scenario.httpDispatchDelta===1,label+' scenario '+name+' is not linked to its ordered remote dispatch');
+  assert(Number.isSafeInteger(scenario.inputVersion)&&scenario.inputVersion>0,label+' scenario '+name+' has no input snapshot version');
+ }
+ const prior=scenarios.prior,cancelled=scenarios.cancelled,retry=scenarios.cancelRetry,duplicate=scenarios.duplicate,stale=scenarios.stale,fresh=scenarios.fresh;
+ for(const scenario of [prior,cancelled,retry,duplicate,stale,fresh])assert(scenario.taskStatus==='succeeded'||scenario.taskStatus==='cancelled',label+' has an invalid task state');
+ assert(prior.taskStatus==='succeeded'&&prior.resultId===prior.requestId&&prior.previewRequestId===prior.requestId,label+' prior preview is not bound to its successful result');
+ assert(cancelled.taskStatus==='cancelled'&&cancelled.resultId===null&&cancelled.previewRequestId===prior.requestId&&cancelled.dispatchObservedBeforeCancel===true,label+' cancellation was not observed after dispatch while retaining the prior preview');
+ const snapshotHash=/^[a-f0-9]{64}$/;
+ assert(snapshotHash.test(cancelled.inputSnapshotSHA256)&&retry.inputSnapshotSHA256===cancelled.inputSnapshotSHA256&&retry.inputVersion===cancelled.inputVersion,label+' retry did not reuse the exact cancelled input snapshot');
+ assert(retry.retryOfRequestId===cancelled.requestId&&retry.retryOfTaskId===cancelled.taskId&&retry.requestId!==cancelled.requestId&&retry.taskId!==cancelled.taskId,label+' retry is not a new task for the cancelled request');
+ assert(retry.taskStatus==='succeeded'&&retry.resultId===retry.requestId&&retry.previewRequestId===retry.requestId&&retry.preRetryPreviewRequestId===prior.requestId&&retry.preRetryPriorTaskStatus==='succeeded'&&retry.postRetryLatePreviewRequestId===retry.requestId&&retry.postRetryLateTaskStatus==='cancelled',label+' cancelled-snapshot retry did not publish fresh output while rejecting the old late result');
+ assert(duplicate.taskStatus==='succeeded'&&duplicate.resultId===duplicate.requestId&&duplicate.previewRequestId===duplicate.requestId&&duplicate.submissionAttempts===2&&duplicate.taskDispatchDelta===1&&duplicate.modelDispatchDelta===1&&duplicate.secondSubmissionHTTPDelta===0&&duplicate.maximumConcurrentStarts===1,label+' duplicate submission created more than one task or dispatch');
+ assert(stale.taskStatus==='succeeded'&&stale.resultId===stale.requestId&&stale.published===false&&stale.retainedPreviewRequestId===duplicate.requestId&&stale.newerDocumentVersion>stale.inputVersion,label+' stale completion was not isolated from the newer document state');
+ assert(fresh.taskStatus==='succeeded'&&fresh.resultId===fresh.requestId&&fresh.previewRequestId===fresh.requestId&&fresh.previewStale===false,label+' fresh generation did not publish its current snapshot');
+ const late=scenarios.lateCompletion,regenerated=scenarios.regenerated;
+ assert(late.requestId===cancelled.requestId&&late.taskId===cancelled.taskId&&late.httpDispatchDelta===0&&late.injectionCount===2&&late.persistedStatus==='cancelled'&&late.postRetryRetainedPreviewRequestId===retry.requestId,label+' late completion was not isolated before and after retry');
+ assert(typeof regenerated.requestId==='string'&&regenerated.requestId.length>0&&typeof regenerated.taskId==='string'&&regenerated.taskId.length>0&&regenerated.requestId!==regenerated.taskId&&!requestIDs.has(regenerated.requestId)&&!taskIDs.has(regenerated.taskId)&&regenerated.localPlan===true&&regenerated.taskStatus==='succeeded'&&regenerated.httpCount===6&&regenerated.taskDispatchDelta===1&&regenerated.modelDispatchDelta===0&&regenerated.httpDispatchDelta===0&&regenerated.resultId===regenerated.requestId&&regenerated.previewRequestId===regenerated.requestId,label+' local edited-plan regeneration is not proven to use zero model requests');
+ assert(generationRace.credentialCleanup==='deleted and absent'&&generationRace.workerStopped===true,label+' cleanup unverified');
+ return{status:'verified',generationRaceRequests:6};
+}
 export function verifyModelLedgerEvidence(input){
  const {results:e,invalidKey,generationRace}=input??{};
  assert(e?.status==='passed','Native acceptance did not pass');passedChecks(e,'Native acceptance',formalChecks);
@@ -190,12 +247,8 @@ export function verifyModelLedgerEvidence(input){
  const invalidHTTP=sequentialHTTP(invalidKey.http,1),invalidOutcomes=matchedHTTPOutcomes(invalidHTTP,invalidKey.httpOutcomes,1,'Invalid-key acceptance');
  assert(invalidHTTP.length===1&&invalidHTTP[0].method==='GET'&&invalidOutcomes[0].phase==='response_headers'&&invalidOutcomes[0].httpStatus===401&&invalidOutcomes[0].errorCategory==='authentication','Invalid-key request/outcome accounting is invalid');
  assert(invalidKey.credentialCleanup==='deleted and absent'&&invalidKey.workerStopped===true,'Invalid-key cleanup unverified');
- assert(generationRace?.status==='passed'&&generationRace.maximumModelRequests===6,'Real generation-race acceptance missing');exactTarget(generationRace,'Generation-race acceptance');passedChecks(generationRace,'Generation-race acceptance',['G04 real Qwen credential is confined to its owned Keychain item','G04 delayed generation cancels terminally without a result and retains the prior preview/task','G04 edited-plan regeneration replaces the preview locally without another model dispatch']);
- const raceHTTP=sequentialHTTP(generationRace.http,6),raceOutcomes=matchedHTTPOutcomes(raceHTTP,generationRace.httpOutcomes,6,'Generation-race acceptance',true);
- assert(raceHTTP.every(x=>x.method==='POST'&&x.path===CHAT_PATH)&&generationRace.realNetworkRequests===raceHTTP.length,'Generation-race HTTP accounting is invalid');
- assert(raceOutcomes.every(x=>x.phase==='transport_failure'||x.httpStatus>=200&&x.httpStatus<300),'Generation-race contains an unexpected provider failure');
- assert(generationRace.credentialCleanup==='deleted and absent'&&generationRace.workerStopped===true,'Generation-race cleanup unverified');
- return {status:'verified',formalLiveRequests:e.liveModelGate.http.length,invalidKeyRequests:invalidHTTP.length,generationRaceRequests:raceHTTP.length};
+ const race=verifyGenerationRaceEvidence(generationRace);
+ return {status:'verified',formalLiveRequests:e.liveModelGate.http.length,invalidKeyRequests:invalidHTTP.length,generationRaceRequests:race.generationRaceRequests};
 }
 function sourceSnapshotDigest(commit,files){
  const hash=createHash('sha256').update('MAVISO-SOURCE-SNAPSHOT\n1\n'+commit+'\n');
@@ -428,7 +481,12 @@ export function verifyReleaseEvidence(input){
  return verified;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
- if(process.argv[2]==='--model-ledgers'&&process.argv.length===3){
+ if(process.argv[2]==='--generation-race'&&process.argv.length===3){
+  try{
+   const chunks=[];let bytes=0;for await(const chunk of process.stdin){bytes+=chunk.length;assert(bytes<=16777216,'Generation-race input is too large');chunks.push(chunk);}
+   console.log(JSON.stringify(verifyGenerationRaceEvidence(JSON.parse(Buffer.concat(chunks).toString('utf8')))));
+  }catch(error){console.error('Generation-race verification failed:',error.message);process.exitCode=1;}
+ }else if(process.argv[2]==='--model-ledgers'&&process.argv.length===3){
   try{
    const chunks=[];let bytes=0;for await(const chunk of process.stdin){bytes+=chunk.length;assert(bytes<=134217728,'Model ledger input is too large');chunks.push(chunk);}
    const input=JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -438,7 +496,7 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   try{console.log(JSON.stringify(await verifyLocalFrozenCandidate(process.argv[3],process.argv[4])));}
   catch(error){console.error('Local frozen-candidate verification failed:',error.message);process.exitCode=1;}
  }else try{
-  assert(process.argv.length===5,'Usage: release-verify.mjs [--model-ledgers | --local-frozen-candidate candidate.json evidence-directory | manifest.json run.json downloaded-artifact-directory]');
+  assert(process.argv.length===5,'Usage: release-verify.mjs [--generation-race | --model-ledgers | --local-frozen-candidate candidate.json evidence-directory | manifest.json run.json downloaded-artifact-directory]');
   const directory=resolve(process.argv[4]),artifactRoot=await lstat(directory);
   assert(artifactRoot.isDirectory()&&!artifactRoot.isSymbolicLink(),'Downloaded artifact root is not a plain directory');
   const digests={},json=async relativePath=>readJSONEvidence(directory,relativePath,'Release evidence '+relativePath,digests);

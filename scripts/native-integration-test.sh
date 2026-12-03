@@ -6,11 +6,13 @@ NATIVE_SECRET="${MAVISO_MODEL_TEST_KEY:-${MAVISO_DEEPSEEK_TEST_KEY:-}}"
 unset MAVISO_MODEL_TEST_KEY MAVISO_DEEPSEEK_TEST_KEY
 FORMAL_LIVE="${NATIVE_FORMAL_LIVE:-0}"
 LIVE_GATES="${NATIVE_INCLUDE_LIVE_GATES:-0}"
+LIVE_GATE_FAILED=0
 MODEL_PROVIDER="${MAVISO_TEST_PROVIDER:-deepseek}"
 MODEL_BASE_URL="${MAVISO_TEST_BASE_URL:-https://api.deepseek.com}"
 MODEL_ID="${MAVISO_TEST_MODEL:-}"
 [[ "$FORMAL_LIVE" == 0 || "$FORMAL_LIVE" == 1 ]] || { echo 'NATIVE_FORMAL_LIVE must be 0 or 1.' >&2;exit 64; }
 [[ "$LIVE_GATES" == 0 || "$LIVE_GATES" == 1 ]] || { echo 'NATIVE_INCLUDE_LIVE_GATES must be 0 or 1.' >&2;exit 64; }
+if [[ "$FORMAL_LIVE" == 1 && "$LIVE_GATES" != 1 ]];then echo 'Formal live acceptance requires the invalid-key and generation-race gates.' >&2;exit 65;fi
 if [[ "$(uname -s)" != Darwin ]];then echo 'Full native integration requires macOS 26+; no native product test was run.' >&2;exit 78;fi
 if [[ "${NATIVE_LIVE_REQUIRED:-0}" == 1 && -z "$NATIVE_SECRET" ]];then echo 'Required live acceptance secret is absent; a skipped live gate cannot pass.' >&2;exit 65;fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)";cd "$ROOT"
@@ -82,12 +84,13 @@ cleanup(){
   fi
   if [[ "${cleanup_verdict:-}" != failed ]];then
   # cleanup-verdict-classifier-begin (stable extraction marker; tests/native/cleanup-verdict.test.mjs)
-  cleanup_verdict="$(python3 - "$OUT/results.json" "$OUT/private-test-session" "$FORMAL_LIVE" <<'PY'
+cleanup_verdict="$(python3 - "$OUT/results.json" "$OUT/private-test-session" "$FORMAL_LIVE" "$LIVE_GATE_FAILED" <<'PY'
 import json,pathlib,sys
 results=pathlib.Path(sys.argv[1])
 recovery=results.with_name('keychain-recovery.txt')
 session=pathlib.Path(sys.argv[2])
 formal=sys.argv[3]=='1'
+live_gate_failed=len(sys.argv)>4 and sys.argv[4]=='1'
 def plain_text(path):
     if not path.is_file() or path.is_symlink():return ''
     try:return path.read_text().strip()
@@ -99,7 +102,7 @@ if not results.is_file():
     # An interrupted run (watchdog deadline, host termination) cannot write results.json.
     # Its credential state must still be reported honestly: cleaned only when Keychain
     # absence was positively confirmed and the temporary session root is gone.
-    print('interrupted_but_cleaned' if recovered and session_removed else 'failed')
+    print(('failed_but_cleaned' if live_gate_failed else 'interrupted_but_cleaned') if recovered and session_removed else 'failed')
     raise SystemExit(0)
 try:
     result=json.loads(results.read_text())
@@ -201,10 +204,11 @@ if [[ -n "$MODEL_ID" ]];then LIVE_ARGS+=(--model-id "$MODEL_ID");fi
 if [[ "$LIVE_GATES" == 1 ]];then
  for gate in invalid-key generation-race;do [[ ! -e "$OUT/integration-gates/$gate" ]] || { echo "Supplemental live gate output already exists: $gate" >&2;exit 66; };done
  mkdir -p "$OUT/integration-gates/invalid-key" "$OUT/integration-gates/generation-race"
- "$BIN" --invalid-key-preflight "${LIVE_ARGS[@]}" --resources "$RELOCATED_APP/Contents/Resources" --output "$OUT/integration-gates/invalid-key" 2>&1 | tee "$OUT/integration-gates/invalid-key/runtime.log"
- bash scripts/native-keychain-recover.sh "$BIN" "$OUT/integration-gates/invalid-key"
- printf '%s\n' "$NATIVE_SECRET" | "$BIN" --generation-race-live "${LIVE_ARGS[@]}" --resources "$RELOCATED_APP/Contents/Resources" --output "$OUT/integration-gates/generation-race" 2>&1 | tee "$OUT/integration-gates/generation-race/runtime.log"
- bash scripts/native-keychain-recover.sh "$BIN" "$OUT/integration-gates/generation-race"
+ if ! "$BIN" --invalid-key-preflight "${LIVE_ARGS[@]}" --resources "$RELOCATED_APP/Contents/Resources" --output "$OUT/integration-gates/invalid-key" 2>&1 | tee "$OUT/integration-gates/invalid-key/runtime.log";then LIVE_GATE_FAILED=1;exit 1;fi
+ if ! bash scripts/native-keychain-recover.sh "$BIN" "$OUT/integration-gates/invalid-key";then LIVE_GATE_FAILED=1;exit 1;fi
+ if ! printf '%s\n' "$NATIVE_SECRET" | "$BIN" --generation-race-live "${LIVE_ARGS[@]}" --resources "$RELOCATED_APP/Contents/Resources" --output "$OUT/integration-gates/generation-race" 2>&1 | tee "$OUT/integration-gates/generation-race/runtime.log";then LIVE_GATE_FAILED=1;exit 1;fi
+ if ! bash scripts/native-keychain-recover.sh "$BIN" "$OUT/integration-gates/generation-race";then LIVE_GATE_FAILED=1;exit 1;fi
+ if ! node scripts/release-verify.mjs --generation-race < "$OUT/integration-gates/generation-race/generation-race-results.json";then LIVE_GATE_FAILED=1;exit 1;fi
 fi
 if [[ "$FORMAL_LIVE" == 1 ]];then
  printf '%s\n' "$NATIVE_SECRET" | "$BIN" "${LIVE_ARGS[@]}" --formal-live --resources "$RELOCATED_APP/Contents/Resources" --output "$OUT" 2>&1 | tee "$OUT/runtime.log"

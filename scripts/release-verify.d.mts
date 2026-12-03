@@ -1,4 +1,5 @@
 export function verifyModelLedgerEvidence(input:unknown):{status:'verified';formalLiveRequests:number;invalidKeyRequests:number;generationRaceRequests:number};
+export function verifyGenerationRaceEvidence(input:unknown):{status:'verified';generationRaceRequests:number};
 export function verifyReleaseEvidence(input:unknown):{tag:string;sourceCommit:string;acceptanceRunId:number;archiveSHA256:string};
 export type LocalFrozenCandidateVerificationOptions={
  /** Git repository used to independently check the frozen commit/tree/blob bytes. */

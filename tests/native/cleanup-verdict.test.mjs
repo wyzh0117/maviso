@@ -83,7 +83,7 @@ function placeSession(temp,session){
   else if(session==='file')writeFileSync(path,'not a directory\n');
 }
 
-function classify({evidence,formal=true,recovery='recovered_and_absent',cleanup='true',session='absent',rawResults,results='present'}={}){
+function classify({evidence,formal=true,recovery='recovered_and_absent',cleanup='true',session='absent',rawResults,results='present',gateFailed=false}={}){
   const temp=mkdtempSync(join(tmpdir(),'maviso-cleanup-verdict-'));
   try{
     const resultsPath=join(temp,'results.json'),sessionPath=join(temp,'private-test-session');
@@ -91,7 +91,7 @@ function classify({evidence,formal=true,recovery='recovered_and_absent',cleanup=
     writeRecovery(temp,recovery);
     writeKeychainCleanup(temp,cleanup);
     placeSession(temp,session);
-    const run=spawnSync('python3',['-',resultsPath,sessionPath,formal?'1':'0'],{input:classifier,encoding:'utf8'});
+    const run=spawnSync('python3',['-',resultsPath,sessionPath,formal?'1':'0',gateFailed?'1':'0'],{input:classifier,encoding:'utf8'});
     assert.equal(run.status,0,run.stderr);
     return run.stdout.trim();
   }finally{rmSync(temp,{recursive:true,force:true});}
@@ -187,6 +187,11 @@ test('an interrupted run with confirmed recovery is interrupted_but_cleaned only
   assert.equal(classify({evidence:undefined,results:'missing',recovery:'symlink'}),'failed','recovery symlink');
   assert.equal(classify({evidence:undefined,results:'missing',recovery:'recovered_and_absent',session:'dir'}),'failed','session remains');
   assert.equal(classify({evidence:undefined,results:'missing',recovery:'recovered_and_absent',session:'symlink'}),'failed','session symlink');
+});
+
+test('a failed supplemental gate before formal results is failed_but_cleaned',()=>{
+  assert.equal(classify({evidence:undefined,results:'missing',recovery:'recovered_and_absent',gateFailed:true}),'failed_but_cleaned');
+  assert.equal(classify({evidence:undefined,results:'missing',recovery:'failed',gateFailed:true}),'failed');
 });
 
 test('in-memory acceptance uses the same four states with its own store, cleanup and persistence evidence',()=>{

@@ -17,6 +17,7 @@ extension IntegrationVerifier {
             "runId": runID,
             "scope": "Bounded real Qwen native UI/Worker/renderer race gate; only cancellation, duplicate submission and late DOM delivery are controlled",
             "realNetworkRequests": 0,
+            "expectedModelRequests": 6,
             "maximumModelRequests": 6,
             "provider": modelTarget.provider,
             "baseURL": modelTarget.baseURL,
@@ -94,13 +95,47 @@ extension IntegrationVerifier {
                 "modelGenerationDispatches": starts.filter { $0["localPlan"] as? Bool != true }.count,
                 "localPlanRegenerations": starts.filter { $0["localPlan"] as? Bool == true }.count,
                 "cancelRequests": nativeCounts["tasks.cancel"] ?? 0,
-                "injectedLateCompletions": previousCounts["injectedLateCompletions"] as? Int ?? 0,
+                "injectedLateCompletions": evidence["injectedLateCompletions"] as? Int ?? previousCounts["injectedLateCompletions"] as? Int ?? 0,
                 "maximumConcurrentGenerateStarts": maximumActiveGenerateStarts,
                 "observedModelHTTPDispatches": observedHTTP,
                 "activeGenerateStarts": activeGenerateStarts.count
             ]
             evidence["realNetworkRequests"] = (evidence["counts"] as? [String: Any])?["observedModelHTTPDispatches"] as? Int ?? 0
             try checkpoint()
+        }
+
+        func observedHTTPRequests() async throws -> [[String: Any]] {
+            let raw = try await evaluate(controller.workspace, "JSON.stringify(window.__g04HTTP??[])") as? String ?? "[]"
+            return try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [[String: Any]] ?? []
+        }
+
+        func observedHTTPOutcomes() async throws -> [[String: Any]] {
+            let raw = try await evaluate(controller.workspace, "JSON.stringify(window.__nativeSmokeHTTPOutcomes??[])") as? String ?? "[]"
+            return try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [[String: Any]] ?? []
+        }
+
+        func waitForHTTPDispatch(after count: Int, scenario: String) async throws -> (events: [[String: Any]], elapsedMs: Int) {
+            let started = ProcessInfo.processInfo.systemUptime
+            try await wait("G04 observed provider dispatch for \(scenario)", seconds: 30) {
+                (try? await self.evaluate(self.controller.workspace, "(window.__g04HTTP??[]).length>=\(count + 1)")) as? Bool == true
+            }
+            let events = try await observedHTTPRequests()
+            guard events.count == count + 1,
+                  let event = events.last,
+                  event["count"] as? Int == count + 1,
+                  event["maximum"] as? Int == 6,
+                  event["method"] as? String == "POST",
+                  event["path"] as? String == modelTarget.pathPrefix + "/chat/completions" else {
+                throw HostError.denied("G04 dispatch observation did not match the next required POST for \(scenario)")
+            }
+            return (events, Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
+        }
+
+        func stableJSONEqual(_ lhs: Any?, _ rhs: Any?) -> Bool {
+            guard let lhs, let rhs,
+                  let left = try? JSONSerialization.data(withJSONObject: lhs, options: [.sortedKeys]),
+                  let right = try? JSONSerialization.data(withJSONObject: rhs, options: [.sortedKeys]) else { return false }
+            return left == right
         }
 
         func setScenario(_ name: String, _ value: [String: Any]) async throws {
@@ -132,11 +167,11 @@ extension IntegrationVerifier {
             }
         }
 
-        func startRecord(_ marker: String) async throws -> [String: Any] {
+        func startRecord(_ marker: String, after startIndex: Int = 0) async throws -> [String: Any] {
             try await wait("G04 generation dispatch \(marker)", seconds: 30) {
-                starts.contains { $0["marker"] as? String == marker && $0["jobId"] as? String != nil }
+                starts.dropFirst(startIndex).contains { $0["marker"] as? String == marker && $0["jobId"] as? String != nil }
             }
-            guard let record = starts.first(where: { $0["marker"] as? String == marker }), record["jobId"] as? String != nil else {
+            guard let record = starts.dropFirst(startIndex).first(where: { $0["marker"] as? String == marker && $0["jobId"] as? String != nil }) else {
                 throw HostError.unavailable("G04 dispatch record has no task identifier")
             }
             return record
@@ -202,7 +237,7 @@ extension IntegrationVerifier {
             }
         }
 
-        func artifact(_ label: String, _ start: [String: Any], _ task: [String: Any]) async throws -> [String: Any] {
+        func artifact(_ label: String, _ start: [String: Any], _ task: [String: Any], httpCount: Int, httpDispatchDelta: Int) async throws -> [String: Any] {
             guard let requestID = start["requestId"] as? String, let jobID = start["jobId"] as? String else { throw HostError.invalid("G04 identifiers incomplete") }
             let result = task["result"] as? [String: Any]
             let request: [String: Any] = ["kind": "generate", "documentRef": start["documentRef"] ?? "", "input": start["input"] ?? [:]]
@@ -212,6 +247,7 @@ extension IntegrationVerifier {
                 "marker": start["marker"] ?? "", "requestId": requestID, "taskId": jobID,
                 "resultId": result?["requestId"] ?? NSNull(), "taskStatus": task["status"] ?? "unknown",
                 "inputVersion": start["inputVersion"] ?? NSNull(), "localPlan": start["localPlan"] ?? false,
+                "httpCount": httpCount, "httpDispatchDelta": httpDispatchDelta,
                 "previewPaths": result?["previewPaths"] ?? [], "previewRequestId": preview["requestId"] ?? "",
                 "previewURL": preview["previewURL"] ?? "", "previewStale": preview["stale"] ?? false,
                 "documentRef": start["documentRef"] ?? ""
@@ -320,11 +356,13 @@ extension IntegrationVerifier {
             try await setContent(priorMarker)
             try await setBrief(priorMarker)
             try await formalStage(true)
+            let priorHTTPBefore = try await observedHTTPRequests().count
             try await submit(priorMarker)
             let priorStart = try await startRecord(priorMarker)
+            let priorDispatch = try await waitForHTTPDispatch(after: priorHTTPBefore, scenario: "prior")
             let priorTask = try await waitJob(priorStart["jobId"] as! String, "succeeded")
             let priorPreview = try await waitPreview(priorStart["requestId"] as! String)
-            let priorScenario = try await artifact("prior", priorStart, priorTask)
+            let priorScenario = try await artifact("prior", priorStart, priorTask, httpCount: priorDispatch.events.count, httpDispatchDelta: priorDispatch.events.count - priorHTTPBefore)
             try await check("G04 prior generation publishes an actual rendered preview", priorTask["result"] as? [String: Any] != nil && priorPreview["imageReady"] as? Bool == true, "request=\(priorStart["requestId"] as? String ?? "") task=\(priorStart["jobId"] as? String ?? "")")
             try await captureRace("generation-race-01-prior-preview")
 
@@ -335,9 +373,15 @@ extension IntegrationVerifier {
             try await formalStage(true)
             heldStartMarker = cancelMarker
             // Hold the native start response while the real planner request remains in flight.
+            let cancelHTTPBefore = try await observedHTTPRequests().count
             try await submit(cancelMarker)
             let cancelStart = try await startRecord(cancelMarker)
+            let cancelDispatch = try await waitForHTTPDispatch(after: cancelHTTPBefore, scenario: "cancelled")
             let cancelJobID = cancelStart["jobId"] as! String
+            let cancelInput = cancelStart["input"] as? [String: Any] ?? [:]
+            guard let cancelSnapshot = cancelInput["snapshot"], let cancelSnapshotSHA256 = AcceptanceEvidence.generationRaceInputSnapshotSHA256(cancelSnapshot) else {
+                throw HostError.unavailable("G04 cancelled input snapshot is unavailable for retry binding")
+            }
             _ = try await nativeCall("tasks.cancel", ["jobId": cancelJobID])
             let cancelledTask = try await waitJob(cancelJobID, "cancelled")
             try await releaseStart()
@@ -349,7 +393,11 @@ extension IntegrationVerifier {
             let noCancelledResult = cancelledTask["result"] == nil && cancelledTask["error"] as? [String: Any] != nil
             let priorRetained = priorTaskAfterCancel["status"] as? String == "succeeded" && (priorTaskAfterCancel["result"] as? [String: Any])?["requestId"] as? String == priorScenario["resultId"] as? String && previewAfterCancel["requestId"] as? String == priorPreview["requestId"] as? String
             try await check("G04 delayed generation cancels terminally without a result and retains the prior preview/task", noCancelledResult && priorRetained, "cancelled task=\(cancelJobID); prior request=\(priorScenario["requestId"] as? String ?? "")")
-            _ = try await artifact("cancelled", cancelStart, cancelledTask)
+            var cancelledScenario = try await artifact("cancelled", cancelStart, cancelledTask, httpCount: cancelDispatch.events.count, httpDispatchDelta: cancelDispatch.events.count - cancelHTTPBefore)
+            cancelledScenario["dispatchObservedBeforeCancel"] = true
+            cancelledScenario["dispatchWaitElapsedMs"] = cancelDispatch.elapsedMs
+            cancelledScenario["inputSnapshotSHA256"] = cancelSnapshotSHA256
+            try await setScenario("cancelled", cancelledScenario)
             try await captureRace("generation-race-02-cancelled-prior-retained")
 
             var late = cancelledTask
@@ -358,14 +406,72 @@ extension IntegrationVerifier {
             late["updatedAt"] = ISO8601DateFormatter().string(from: Date())
             late.removeValue(forKey: "error")
             late["result"] = ["requestId": cancelStart["requestId"] ?? "", "inputVersion": cancelStart["inputVersion"] ?? 0, "plan": (priorTask["result"] as? [String: Any])?["plan"] ?? [:]]
+            let firstLateHTTPBefore = try await observedHTTPRequests().count
             controller.emit("job.updated", payload: late)
             await pause(500)
-            let cancelledAfterLate = try await nativeRecord("tasks.get", ["jobId": cancelJobID])
-            let previewAfterLate = try await waitPreview(unchanged: priorPreview)
+            let cancelledAfterFirstLate = try await nativeRecord("tasks.get", ["jobId": cancelJobID])
+            let previewAfterFirstLate = try await waitPreview(unchanged: priorPreview)
+            let firstLateHTTPDelta = try await observedHTTPRequests().count - firstLateHTTPBefore
             evidence["injectedLateCompletions"] = 1
-            try await check("G04 injected late completion after cancel cannot replace the prior preview", cancelledAfterLate["status"] as? String == "cancelled" && cancelledAfterLate["result"] == nil && previewAfterLate["previewURL"] as? String == priorPreview["previewURL"] as? String, "Terminal task record and preview remained unchanged")
-            try await setScenario("lateCompletion", ["taskId": cancelJobID, "requestId": cancelStart["requestId"] ?? "", "injectedStatus": "succeeded", "persistedStatus": cancelledAfterLate["status"] ?? "", "resultPresent": cancelledAfterLate["result"] != nil, "retainedPreviewRequestId": previewAfterLate["requestId"] ?? ""])
-            try await captureRace("generation-race-03-late-completion-ignored")
+            try await wait("G04 cancelled generation control re-enabled for same-snapshot retry", seconds: 15) {
+                (try? await self.evaluate(self.controller.workspace, "!!document.querySelector('.brief-footer .button.primary')&&!document.querySelector('.brief-footer .button.primary').disabled")) as? Bool == true
+            }
+            let preRetryPreview = try await waitPreview(unchanged: priorPreview)
+            let preRetryPriorTaskStatus = priorTaskAfterCancel["status"] as? String ?? ""
+            let retryHTTPBefore = try await observedHTTPRequests().count
+            let retryStartIndex = starts.count
+            try await submit(cancelMarker)
+            let retryStart = try await startRecord(cancelMarker, after: retryStartIndex)
+            let retryDispatch = try await waitForHTTPDispatch(after: retryHTTPBefore, scenario: "cancelRetry")
+            let retryTask = try await waitJob(retryStart["jobId"] as! String, "succeeded")
+            let retryPreview = try await waitPreview(retryStart["requestId"] as! String)
+            let retryInput = retryStart["input"] as? [String: Any] ?? [:]
+            let retrySnapshot = retryInput["snapshot"]
+            let retrySnapshotSHA256 = retrySnapshot.flatMap { AcceptanceEvidence.generationRaceInputSnapshotSHA256($0) }
+            let retryRequestID = retryStart["requestId"] as? String ?? ""
+            let retryTaskID = retryStart["jobId"] as? String ?? ""
+            let sameCancelledInput = stableJSONEqual(cancelSnapshot, retrySnapshot) && retrySnapshotSHA256 == cancelSnapshotSHA256 && retryStart["inputVersion"] as? Int == cancelStart["inputVersion"] as? Int
+            let distinctRetry = !retryRequestID.isEmpty && !retryTaskID.isEmpty && retryRequestID != (cancelStart["requestId"] as? String ?? "") && retryTaskID != cancelJobID
+            let retryPublished = retryTask["status"] as? String == "succeeded" && (retryTask["result"] as? [String: Any])?["requestId"] as? String == retryRequestID && retryPreview["requestId"] as? String == retryRequestID && retryPreview["imageReady"] as? Bool == true
+
+            var retryLate = cancelledTask
+            retryLate["status"] = "succeeded"
+            retryLate["stage"] = "complete"
+            retryLate["updatedAt"] = ISO8601DateFormatter().string(from: Date())
+            retryLate.removeValue(forKey: "error")
+            retryLate["result"] = ["requestId": cancelStart["requestId"] ?? "", "inputVersion": cancelStart["inputVersion"] ?? 0, "plan": (priorTask["result"] as? [String: Any])?["plan"] ?? [:]]
+            let secondLateHTTPBefore = try await observedHTTPRequests().count
+            controller.emit("job.updated", payload: retryLate)
+            await pause(500)
+            let cancelledAfterRetryLate = try await nativeRecord("tasks.get", ["jobId": cancelJobID])
+            let previewAfterRetryLate = try await waitPreview(unchanged: retryPreview)
+            let secondLateHTTPDelta = try await observedHTTPRequests().count - secondLateHTTPBefore
+            evidence["injectedLateCompletions"] = 2
+
+            var retryScenario = try await artifact("cancelRetry", retryStart, retryTask, httpCount: retryDispatch.events.count, httpDispatchDelta: retryDispatch.events.count - retryHTTPBefore)
+            retryScenario.merge([
+                "retryOfRequestId": cancelStart["requestId"] ?? "",
+                "retryOfTaskId": cancelJobID,
+                "preRetryPreviewRequestId": preRetryPreview["requestId"] ?? "",
+                "preRetryPriorTaskStatus": preRetryPriorTaskStatus,
+                "postRetryLatePreviewRequestId": previewAfterRetryLate["requestId"] ?? "",
+                "postRetryLateTaskStatus": cancelledAfterRetryLate["status"] ?? "",
+                "inputSnapshotSHA256": retrySnapshotSHA256 ?? ""
+            ]) { _, new in new }
+            try await check("G04 cancelled snapshot retry publishes a fresh result and rejects the old late completion", sameCancelledInput && distinctRetry && retryPublished && preRetryPreview["requestId"] as? String == priorPreview["requestId"] as? String && preRetryPriorTaskStatus == "succeeded", "retry request=\(retryRequestID), inputSnapshotSHA256 matches canceled input")
+            try await setScenario("cancelRetry", retryScenario)
+
+            let lateCompletionPassed = cancelledAfterFirstLate["status"] as? String == "cancelled" && cancelledAfterFirstLate["result"] == nil && previewAfterFirstLate["requestId"] as? String == priorPreview["requestId"] as? String && firstLateHTTPDelta == 0 && cancelledAfterRetryLate["status"] as? String == "cancelled" && cancelledAfterRetryLate["result"] == nil && previewAfterRetryLate["requestId"] as? String == retryRequestID && secondLateHTTPDelta == 0
+            try await check("G04 injected late completion after cancel cannot replace the prior preview", lateCompletionPassed, "Two late events kept the canceled task terminal and retained prior then retry previews; HTTP deltas=\(firstLateHTTPDelta)/\(secondLateHTTPDelta)")
+            try await setScenario("lateCompletion", [
+                "taskId": cancelJobID,
+                "requestId": cancelStart["requestId"] ?? "",
+                "httpDispatchDelta": firstLateHTTPDelta + secondLateHTTPDelta,
+                "injectionCount": 2,
+                "persistedStatus": cancelledAfterRetryLate["status"] ?? "",
+                "postRetryRetainedPreviewRequestId": previewAfterRetryLate["requestId"] ?? ""
+            ])
+            try await captureRace("generation-race-03-cancel-retry-late-ignored")
 
             try await formalStage(false)
             let duplicateMarker = runID + "-DUPLICATE"
@@ -373,26 +479,30 @@ extension IntegrationVerifier {
             try await setBrief(duplicateMarker)
             try await formalStage(true)
             let startsBeforeDuplicate = starts.count
+            let duplicateHTTPBefore = try await observedHTTPRequests().count
             heldStartMarker = duplicateMarker
             _ = try await evaluate(controller.workspace, "window.__g04SubmitAttempts=0;void 0")
             try await submit(duplicateMarker)
             let duplicateStart = try await startRecord(duplicateMarker)
+            let duplicateDispatch = try await waitForHTTPDispatch(after: duplicateHTTPBefore, scenario: "duplicate")
+            let secondSubmissionHTTPBefore = try await observedHTTPRequests().count
             _ = try await evaluate(controller.workspace, "window.__g04SubmitAttempts=(window.__g04SubmitAttempts??0)+1;void 0")
             try await attemptNativeClick("document.querySelector('.brief-footer .button.primary')")
-            await pause(500)
+            await pause(750)
             let startsDuringDuplicate = starts.count
             let duplicateDispatchDelta = startsDuringDuplicate - startsBeforeDuplicate
+            let secondSubmissionHTTPDelta = try await observedHTTPRequests().count - secondSubmissionHTTPBefore
             let attempts = try await evaluate(controller.workspace, "window.__g04SubmitAttempts") as? Int ?? 0
             try await releaseStart()
             let duplicateTask = try await waitJob(duplicateStart["jobId"] as! String, "succeeded")
             let duplicatePreview = try await waitPreview(duplicateStart["requestId"] as! String)
-            let duplicateScenario = try await artifact("duplicate", duplicateStart, duplicateTask)
+            let duplicateScenario = try await artifact("duplicate", duplicateStart, duplicateTask, httpCount: duplicateDispatch.events.count, httpDispatchDelta: duplicateDispatch.events.count - duplicateHTTPBefore)
             await pause(500)
             let startsAfterDuplicate = starts.count
             try await syncCounts()
             let maximumActive = (evidence["counts"] as? [String: Any])?["maximumConcurrentGenerateStarts"] as? Int ?? 0
-            try await check("G04 duplicate generate submission creates one task/request and no concurrent second start", attempts == 2 && duplicateDispatchDelta == 1 && startsAfterDuplicate == startsDuringDuplicate && maximumActive <= 1, "submission attempts=\(attempts), task dispatches=\(duplicateDispatchDelta), maximum active=\(maximumActive)")
-            try await setScenario("duplicate", duplicateScenario.merging(["submissionAttempts": attempts, "taskDispatchDelta": duplicateDispatchDelta, "modelDispatchDelta": duplicateDispatchDelta, "maximumConcurrentStarts": maximumActive]) { _, new in new })
+            try await check("G04 duplicate generate submission creates one task/request and no concurrent second start", attempts == 2 && duplicateDispatchDelta == 1 && startsAfterDuplicate == startsDuringDuplicate && secondSubmissionHTTPDelta == 0 && maximumActive == 1, "submission attempts=\(attempts), task dispatches=\(duplicateDispatchDelta), second-click HTTP delta=\(secondSubmissionHTTPDelta), maximum active=\(maximumActive)")
+            try await setScenario("duplicate", duplicateScenario.merging(["submissionAttempts": attempts, "taskDispatchDelta": duplicateDispatchDelta, "modelDispatchDelta": duplicateDispatchDelta, "secondSubmissionHTTPDelta": secondSubmissionHTTPDelta, "maximumConcurrentStarts": maximumActive]) { _, new in new })
             try await captureRace("generation-race-04-duplicate-single-dispatch")
 
             try await formalStage(false)
@@ -401,8 +511,10 @@ extension IntegrationVerifier {
             try await setBrief(staleMarker)
             try await formalStage(true)
             heldSuccessMarker = staleMarker
+            let staleHTTPBefore = try await observedHTTPRequests().count
             try await submit(staleMarker)
             let staleStart = try await startRecord(staleMarker)
+            let staleDispatch = try await waitForHTTPDispatch(after: staleHTTPBefore, scenario: "stale")
             let staleJobID = staleStart["jobId"] as! String
             let staleTask = try await waitJob(staleJobID, "succeeded")
             try await wait("G04 stale success is held at the DOM fault boundary") {
@@ -420,20 +532,22 @@ extension IntegrationVerifier {
                 return message.contains("任务已结束") && message.contains("请按当前内容重新生成")
             }
             let previewAfterStale = try await waitPreview(unchanged: duplicatePreview)
-            _ = try await artifact("stale", staleStart, staleTask)
+            let staleArtifact = try await artifact("stale", staleStart, staleTask, httpCount: staleDispatch.events.count, httpDispatchDelta: staleDispatch.events.count - staleHTTPBefore)
             try await check("G04 organizer edit and stale snapshot completion cannot publish over newer state", previewAfterStale["requestId"] as? String == duplicateScenario["requestId"] as? String && newerVersion > (staleStart["inputVersion"] as? Int ?? 0) && previewAfterStale["stale"] as? Bool == true, "stale input V\(staleStart["inputVersion"] as? Int ?? 0), current V\(newerVersion), retained request=\(duplicateScenario["requestId"] as? String ?? "")")
-            try await setScenario("stale", ["requestId": staleStart["requestId"] ?? "", "taskId": staleJobID, "resultId": staleTask["result"] as? [String: Any] != nil ? staleStart["requestId"] ?? "" : NSNull(), "inputVersion": staleStart["inputVersion"] ?? 0, "newerDocumentVersion": newerVersion, "published": false, "retainedPreviewRequestId": previewAfterStale["requestId"] ?? ""])
+            try await setScenario("stale", staleArtifact.merging(["newerDocumentVersion": newerVersion, "published": false, "retainedPreviewRequestId": previewAfterStale["requestId"] ?? ""]) { _, new in new })
             try await captureRace("generation-race-05-stale-snapshot-rejected")
 
             try await wait("G04 current generation control re-enabled") {
                 guard let enabled = try? await self.evaluate(self.controller.workspace, "!!document.querySelector('.brief-footer .button.primary')&&!document.querySelector('.brief-footer .button.primary').disabled") as? Bool else { return false }
                 return enabled
             }
+            let freshHTTPBefore = try await observedHTTPRequests().count
             try await submit(newerMarker)
             let freshStart = try await startRecord(newerMarker)
+            let freshDispatch = try await waitForHTTPDispatch(after: freshHTTPBefore, scenario: "fresh")
             let freshTask = try await waitJob(freshStart["jobId"] as! String, "succeeded")
             let freshPreview = try await waitPreview(freshStart["requestId"] as! String)
-            let freshScenario = try await artifact("fresh", freshStart, freshTask)
+            let freshScenario = try await artifact("fresh", freshStart, freshTask, httpCount: freshDispatch.events.count, httpDispatchDelta: freshDispatch.events.count - freshHTTPBefore)
             try await check("G04 fresh generation publishes only the current organizer snapshot", freshPreview["requestId"] as? String == freshScenario["requestId"] as? String && freshPreview["requestId"] as? String != duplicateScenario["requestId"] as? String && freshPreview["stale"] as? Bool == false, "request=\(freshScenario["requestId"] as? String ?? "")")
             try await captureRace("generation-race-06-fresh-current-preview")
 
@@ -450,16 +564,18 @@ extension IntegrationVerifier {
             }
             let startsBeforePlan = starts.count
             let modelStartsBeforePlan = starts.filter { $0["localPlan"] as? Bool != true }.count
+            let planHTTPBefore = try await observedHTTPRequests().count
             try await submit(planMarker, expression: selector)
             let planStart = try await startRecord(planMarker)
             let planTask = try await waitJob(planStart["jobId"] as! String, "succeeded")
             let planPreview = try await waitPreview(planStart["requestId"] as! String)
-            let planScenario = try await artifact("regenerated", planStart, planTask)
+            let planHTTPAfter = try await observedHTTPRequests().count
+            let planScenario = try await artifact("regenerated", planStart, planTask, httpCount: planHTTPAfter, httpDispatchDelta: planHTTPAfter - planHTTPBefore)
             let startsAfterPlan = starts.count
             let planTaskDelta = startsAfterPlan - startsBeforePlan
             let planModelDelta = starts.filter { $0["localPlan"] as? Bool != true }.count - modelStartsBeforePlan
             let planTitle = ((planTask["result"] as? [String: Any])?["plan"] as? [String: Any])?["title"] as? String ?? ""
-            try await check("G04 edited-plan regeneration replaces the preview locally without another model dispatch", planTaskDelta == 1 && planModelDelta == 0 && planPreview["requestId"] as? String == planScenario["requestId"] as? String && planPreview["requestId"] as? String != freshScenario["requestId"] as? String, "task delta=\(planTaskDelta), model dispatch delta=\(planModelDelta)")
+            try await check("G04 edited-plan regeneration replaces the preview locally without another model dispatch", planTaskDelta == 1 && planModelDelta == 0 && planHTTPAfter - planHTTPBefore == 0 && planPreview["requestId"] as? String == planScenario["requestId"] as? String && planPreview["requestId"] as? String != freshScenario["requestId"] as? String, "task delta=\(planTaskDelta), model dispatch delta=\(planModelDelta), HTTP delta=\(planHTTPAfter - planHTTPBefore)")
             try await setScenario("regenerated", planScenario.merging(["taskDispatchDelta": planTaskDelta, "modelDispatchDelta": planModelDelta, "planTitle": planTitle]) { _, new in new })
             try await captureRace("generation-race-07-local-regeneration")
             let publicResultFiles = try fm.contentsOfDirectory(at: output, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasPrefix("generation-race-") && $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
@@ -470,6 +586,25 @@ extension IntegrationVerifier {
             }
 
             try await syncCounts()
+            try await wait("G04 six provider outcomes observed", seconds: 30) {
+                (try? await self.evaluate(self.controller.workspace, "(window.__nativeSmokeHTTPOutcomes??[]).length>=6")) as? Bool == true
+            }
+            let requests = try await actualHTTPRequests()
+            let observedRequests = try await observedHTTPRequests()
+            let outcomes = try await observedHTTPOutcomes()
+            guard stableJSONEqual(requests, observedRequests) else {
+                throw HostError.denied("G04 transport observer ledgers disagree")
+            }
+            let counts = evidence["counts"] as? [String: Any] ?? [:]
+            let scenarios = evidence["scenarios"] as? [String: Any] ?? [:]
+            evidence["http"] = requests
+            evidence["httpOutcomes"] = outcomes
+            evidence["realNetworkRequests"] = requests.count
+            try await check(
+                "G04 exactly six real provider dispatches are linked to required scenarios",
+                AcceptanceEvidence.hasExactGenerationRaceLedger(http: requests, outcomes: outcomes, realNetworkRequests: requests.count, counts: counts, scenarios: scenarios),
+                "observed HTTP=\(requests.count), outcomes=\(outcomes.count), generate/model/local=\(counts["generateTaskDispatches"] as? Int ?? -1)/\(counts["modelGenerationDispatches"] as? Int ?? -1)/\(counts["localPlanRegenerations"] as? Int ?? -1)"
+            )
             succeeded = true
             evidence["status"] = "passed"
             evidence["completedAt"] = ISO8601DateFormatter().string(from: Date())
@@ -487,13 +622,17 @@ extension IntegrationVerifier {
             if !secureSheetVisible() { try? await capture("generation-race-failure-diagnostic") }
             if let file = screenshots.last { raceScreenshots.append(file) }
         }
-        if let requests = try? await actualHTTPRequests() {
-            evidence["http"] = requests
-            evidence["realNetworkRequests"] = requests.count
-        } else {
-            evidence["http"] = []
+        if evidence["http"] == nil {
+            if let requests = try? await actualHTTPRequests() {
+                evidence["http"] = requests
+                evidence["realNetworkRequests"] = requests.count
+            } else {
+                evidence["http"] = []
+            }
         }
-        evidence["httpOutcomes"] = (try? await formalHTTPOutcomes()) ?? []
+        if evidence["httpOutcomes"] == nil {
+            evidence["httpOutcomes"] = (try? await formalHTTPOutcomes()) ?? []
+        }
         for window in NSApp.windows where window.isVisible {
             for field in modelSecureFields(in: window) { field.stringValue = "" }
         }

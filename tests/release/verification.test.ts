@@ -7,7 +7,8 @@ import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {deflateSync} from 'node:zlib';
 import {fileURLToPath} from 'node:url';
-import {verifyReleaseEvidence,verifyModelLedgerEvidence} from '../../scripts/release-verify.mjs';
+import {verifyReleaseEvidence,verifyModelLedgerEvidence,verifyGenerationRaceEvidence} from '../../scripts/release-verify.mjs';
+import {generationRaceEvidence} from '../fixtures/release/generation-race.ts';
 const sha='a'.repeat(40),digest='b'.repeat(64);
 const formalCheckNames=['official catalog selected the explicitly requested model','formal real Keychain value can be read and updated','formal actual provider capability authentication','formal actual provider capability text','formal actual provider capability structuredOutput','formal actual provider capability image','formal authenticated text through actual Chat UI','formal search result explicitly adopted via UI','formal structured plan with actual image pixels produces real preview','formal generation returns to organizer, edits content and regenerates with real model','edited plan regenerates locally without another model request','four output formats complete real generation preview and UI export','formal configured task cancellation publishes no result','formal native HTML save and reopen retains synthetic content','formal provider error remains visible without losing draft','formal corrected model retries retained draft','owned temporary Keychain cleanup','owned worker exit confirmed'];
 const nativeGateNames=['workspace','editor','ime','import','save-picker','model-cancel','real-browser','public-media','acceptance-gaps','document-review','shipped-lifecycle'];
@@ -29,7 +30,9 @@ function nativeGateEvidence(){
  });
  return {summary:{status:'passed',sourceCommit:sha,gates},results};
 }
-function fixture(){return {manifest:{tag:'v0.1.0',sourceCommit:sha,acceptanceRunId:123,archiveSHA256:digest},run:{id:123,status:'completed',conclusion:'success',head_sha:sha,head_branch:'main',path:'.github/workflows/application.yml',event:'push',repository:{id:1435368889,full_name:'wyzh0117/maviso',private:true}},results:{status:'passed',checks:formalCheckNames.map(name=>({name,passed:true})),screenshots:['1.png','2.png','3.png','4.png','5.png'],ownedWorkerStopped:true,liveModelGate:{status:'passed',maximum:17,provider:'openai-compatible',baseURL:'https://maas.qianwenaiapi.com/compatible-mode/v1',origin:'https://maas.qianwenaiapi.com',model:'qwen3.8-flash',...formalTraffic(),credentialStore:'unique temporary real Keychain item',credentialCleanup:'deleted and absent',workerStopped:true,keychainCreated:true,keychainReadCount:2,keychainSuccessfulUpdates:1}},literalScan:'passed',keychainCleanup:'true',keychainRecovery:'recovered_and_absent',keychainRecoveries:{'invalid-key':'confirmed_absent','generation-race':'recovered_and_absent'},actualArchiveSHA256:digest,coreTests:{status:'passed',exitCode:0,sourceCommit:sha,command:'npm test',runtime:'packaged Node and media tools'},nativeGates:nativeGateEvidence(),invalidKey:{status:'passed',maximumModelRequests:1,provider:'openai-compatible',baseURL:'https://maas.qianwenaiapi.com/compatible-mode/v1',origin:'https://maas.qianwenaiapi.com',model:'qwen3.8-flash',http:[{count:1,maximum:1,method:'GET',path:'/compatible-mode/v1/models'}],httpOutcomes:[{count:1,maximum:1,method:'GET',path:'/compatible-mode/v1/models',phase:'response_headers',httpStatus:401,errorCategory:'authentication',elapsedMs:1}],credentialCleanup:'deleted and absent',workerStopped:true,checks:[{name:'O01 real Qwen invalid key returns 401 and stops without retry',passed:true}]},generationRace:{status:'passed',maximumModelRequests:6,provider:'openai-compatible',baseURL:'https://maas.qianwenaiapi.com/compatible-mode/v1',origin:'https://maas.qianwenaiapi.com',model:'qwen3.8-flash',realNetworkRequests:3,http:[1,2,3].map(count=>({count,maximum:6,method:'POST',path:'/compatible-mode/v1/chat/completions'})),httpOutcomes:[1,2,3].map(count=>({count,maximum:6,method:'POST',path:'/compatible-mode/v1/chat/completions',phase:'response_headers',httpStatus:200,errorCategory:null,elapsedMs:count})) as HTTPOutcome[],credentialCleanup:'deleted and absent',workerStopped:true,checks:['G04 real Qwen credential is confined to its owned Keychain item','G04 delayed generation cancels terminally without a result and retains the prior preview/task','G04 edited-plan regeneration replaces the preview locally without another model dispatch'].map(name=>({name,passed:true}))}};}
+function fixture(){const value={manifest:{tag:'v0.1.0',sourceCommit:sha,acceptanceRunId:123,archiveSHA256:digest},run:{id:123,status:'completed',conclusion:'success',head_sha:sha,head_branch:'main',path:'.github/workflows/application.yml',event:'push',repository:{id:1435368889,full_name:'wyzh0117/maviso',private:true}},results:{status:'passed',checks:formalCheckNames.map(name=>({name,passed:true})),screenshots:['1.png','2.png','3.png','4.png','5.png'],ownedWorkerStopped:true,liveModelGate:{status:'passed',maximum:17,provider:'openai-compatible',baseURL:'https://maas.qianwenaiapi.com/compatible-mode/v1',origin:'https://maas.qianwenaiapi.com',model:'qwen3.8-flash',...formalTraffic(),credentialStore:'unique temporary real Keychain item',credentialCleanup:'deleted and absent',workerStopped:true,keychainCreated:true,keychainReadCount:2,keychainSuccessfulUpdates:1}},literalScan:'passed',keychainCleanup:'true',keychainRecovery:'recovered_and_absent',keychainRecoveries:{'invalid-key':'confirmed_absent','generation-race':'recovered_and_absent'},actualArchiveSHA256:digest,coreTests:{status:'passed',exitCode:0,sourceCommit:sha,command:'npm test',runtime:'packaged Node and media tools'},nativeGates:nativeGateEvidence(),invalidKey:{status:'passed',maximumModelRequests:1,provider:'openai-compatible',baseURL:'https://maas.qianwenaiapi.com/compatible-mode/v1',origin:'https://maas.qianwenaiapi.com',model:'qwen3.8-flash',http:[{count:1,maximum:1,method:'GET',path:'/compatible-mode/v1/models'}],httpOutcomes:[{count:1,maximum:1,method:'GET',path:'/compatible-mode/v1/models',phase:'response_headers',httpStatus:401,errorCategory:'authentication',elapsedMs:1}],credentialCleanup:'deleted and absent',workerStopped:true,checks:[{name:'O01 real Qwen invalid key returns 401 and stops without retry',passed:true}]},generationRace:generationRaceEvidence()};
+ return value;
+}
 type Evidence=ReturnType<typeof fixture>;
 function modelLedgerInput(evidence:Evidence){return {results:evidence.results,invalidKey:evidence.invalidKey,generationRace:evidence.generationRace};}
 function crc32(bytes:Buffer){let crc=0xffffffff;for(const byte of bytes){crc^=byte;for(let bit=0;bit<8;bit++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}return (crc^0xffffffff)>>>0;}
@@ -188,7 +191,7 @@ test('releases only exact tested private-repo commit and scanned live acceptance
 });
 test('shared model-ledger module and offline CLI enforce exact caps, endpoints and outcomes',()=>{
  const evidence=fixture();
- assert.deepEqual(verifyModelLedgerEvidence(modelLedgerInput(evidence)),{status:'verified',formalLiveRequests:15,invalidKeyRequests:1,generationRaceRequests:3});
+ assert.deepEqual(verifyModelLedgerEvidence(modelLedgerInput(evidence)),{status:'verified',formalLiveRequests:15,invalidKeyRequests:1,generationRaceRequests:6});
  for(const change of [
   (x:Evidence)=>{x.results.liveModelGate.http[0].maximum=15;},
   (x:Evidence)=>{x.results.liveModelGate.http[0].path='/v1/models';},
@@ -203,6 +206,35 @@ test('shared model-ledger module and offline CLI enforce exact caps, endpoints a
  evidence.generationRace.http[0].path='/unexpected';evidence.generationRace.httpOutcomes[0].path='/unexpected';
  const invalid=spawnSync(process.execPath,[verifier,'--model-ledgers'],{input:JSON.stringify(modelLedgerInput(evidence)),encoding:'utf8',timeout:30000});
  assert.notEqual(invalid.status,0);assert.match(invalid.stderr,/Invalid bounded Qwen API accounting/);
+});
+
+test('G04 requires six linked remote scenarios and launcher verifies them before formal-live',async()=>{
+ const evidence=fixture();
+ assert.deepEqual(verifyGenerationRaceEvidence(evidence.generationRace),{status:'verified',generationRaceRequests:6});
+ for(const change of [
+  (x:Evidence)=>{x.generationRace.http.pop();x.generationRace.httpOutcomes.pop();x.generationRace.realNetworkRequests=5;x.generationRace.counts.modelGenerationDispatches=5;x.generationRace.counts.observedModelHTTPDispatches=5;x.generationRace.counts.generateTaskDispatches=6;},
+  (x:Evidence)=>{x.generationRace.http.push({...x.generationRace.http[5],count:7});x.generationRace.httpOutcomes.push({...x.generationRace.httpOutcomes[5],count:7});x.generationRace.realNetworkRequests=7;},
+  (x:Evidence)=>{delete x.generationRace.scenarios.cancelRetry;},
+  (x:Evidence)=>{x.generationRace.scenarios.fresh.localPlan=true;x.generationRace.scenarios.fresh.httpDispatchDelta=0;x.generationRace.counts.modelGenerationDispatches=5;x.generationRace.counts.localPlanRegenerations=2;},
+  (x:Evidence)=>{x.generationRace.scenarios.cancelled.dispatchObservedBeforeCancel=false;},
+  (x:Evidence)=>{x.generationRace.scenarios.cancelRetry.inputSnapshotSHA256='c'.repeat(64);},
+  (x:Evidence)=>{x.generationRace.scenarios.duplicate.secondSubmissionHTTPDelta=1;},
+  (x:Evidence)=>{x.generationRace.httpOutcomes[0].httpStatus=401;x.generationRace.httpOutcomes[0].errorCategory='authentication';},
+  (x:Evidence)=>{x.generationRace.httpOutcomes[0].httpStatus=402;x.generationRace.httpOutcomes[0].errorCategory='insufficient_balance';}
+ ]){const changed=fixture();change(changed);assert.throws(()=>verifyGenerationRaceEvidence(changed.generationRace));}
+ const verifier=fileURLToPath(new URL('../../scripts/release-verify.mjs',import.meta.url));
+ const valid=spawnSync(process.execPath,[verifier,'--generation-race'],{input:JSON.stringify(evidence.generationRace),encoding:'utf8',timeout:30000});
+ assert.equal(valid.status,0,valid.stderr);assert.deepEqual(JSON.parse(valid.stdout),{status:'verified',generationRaceRequests:6});
+ const five=fixture();five.generationRace.http.pop();five.generationRace.httpOutcomes.pop();five.generationRace.realNetworkRequests=5;
+ const rejected=spawnSync(process.execPath,[verifier,'--generation-race'],{input:JSON.stringify(five.generationRace),encoding:'utf8',timeout:30000});
+ assert.notEqual(rejected.status,0);assert.match(rejected.stderr,/observed 5 HTTP dispatches/);
+ const {readFile}=await import('node:fs/promises');
+ const launcher=await readFile(new URL('../../scripts/native-integration-test.sh',import.meta.url),'utf8');
+ const nativeGate=launcher.indexOf('--generation-race-live'),verifyGate=launcher.indexOf('release-verify.mjs --generation-race'),formalGate=launcher.indexOf('"${LIVE_ARGS[@]}" --formal-live');
+ assert(nativeGate>=0&&verifyGate>nativeGate&&formalGate>verifyGate,'the launcher must independently verify G04 immediately before formal-live');
+ const env={...process.env,NATIVE_FORMAL_LIVE:'1',NATIVE_INCLUDE_LIVE_GATES:'0',NATIVE_LIVE_REQUIRED:'0',MAVISO_MODEL_TEST_KEY:'offline-only-test-key',MAVISO_DEEPSEEK_TEST_KEY:'',MAVISO_TEST_PROVIDER:'openai-compatible',MAVISO_TEST_BASE_URL:'https://maas.qianwenaiapi.com/compatible-mode/v1',MAVISO_TEST_MODEL:'qwen3.8-flash'};
+ const omitted=spawnSync('bash',[fileURLToPath(new URL('../../scripts/native-integration-test.sh',import.meta.url)),'--run-only'],{env,encoding:'utf8',timeout:30000});
+ assert.equal(omitted.status,65,omitted.stderr);assert.match(omitted.stderr,/requires the invalid-key and generation-race gates/);
 });
 
 test('rejects missing live acceptance, failed checks, leaked archive and undeleted key',()=>{

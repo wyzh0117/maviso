@@ -1,6 +1,6 @@
 # Build 40 — 构建与复现说明（候选，未通过 App 验收）
 
-本文件描述 **Build40 候选**。r5 的 formal-offline 未完整通过，r8 的 formal-offline run-01 也未通过；r9 虽完成自身重冻结、完整回归与两组 formal-offline，但真实 formal-live 在第 9/17 次请求后以 `content_overflow` 失败。r10 同样完成自身重冻结、完整回归与两组 formal-offline（各 31/31、17/17），但其真实 formal-live 在恰好 **8/17 次请求**后、首次 PPTX 导出目录面板以 `native_wait_timeout` 失败：应用未激活、harness 非 frontmost、visible/attached 的 owned main panel 非 key，15 checks / 14 pass / 1 fail；没有导出、corrected retry、invalid-key 或 G04 通过结果。上述 r6/r7/r8/r9/r10 的真实或离线运行证据均不得迁移为 r11。当前 `19d0c148` 只新增 **IntegrationTest 原生 panel 激活/key 协调与诊断**，未改产品 UI、NativeDialogs、validator 或导出实现；独立审查 `artifacts/build40-final-r10-real-model/panel-activation-review.md` 为 SPEC/QUALITY PASS、APPROVE，但不等于 r11 验收。当前指针提交只把候选身份移到 **r11 候选**，并如实记录 **r11 尚待重建、完整回归与两组 formal-offline 验收**，这不是 release 批准。后续结果只以 r11 全新原始证据和 refreeze-report 为准，不在此预写通过。**完整的 App 级验收（C01–C08 / G01–G06 / O01–O04）、r11 真实 Qwen、Reader 外部打开与 GitHub CI 仍未执行**。`verificationState` 保持 `NOT_YET_REAL_APP_VERIFIED`。不要把本文件当作 Build40 验收通过的证据。
+本文件描述 **Build40 当前候选 r12**。r5 的 formal-offline 未完整通过，r8 的 formal-offline run-01 也未通过；r9 真实 formal-live 在第 9/17 次请求后以 `content_overflow` 失败；r10 在 8/17 次请求后于首次 PPTX 导出面板失败。r11 的真实组中 invalid-key 单请求通过，但 G04 只有 5 条真实 POST，未满足恰好 6 条合同；按失败门停止后，formal-live 被中断且没有最终结果。上述旧运行都不得迁移为 r12 证据。当前 r12 指针提交包含 G04 取消后同快照重试合同修复，并把当前身份指针迁到 **r12 候选**；r12 App/harness 重建、完整回归、两组 formal-offline 与 11 门均待用全新证据验证。这不是 release 批准。后续结果只以 r12 全新原始证据和 refreeze-report 为准，不在此预写通过。**完整的 App 级验收（C01–C08 / G01–G06 / O01–O04）、r12 真实 Qwen、SA 72/80、Reader 外部打开与 GitHub CI 仍未完成**。`verificationState` 保持 `NOT_YET_REAL_APP_VERIFIED`。不要把本文件当作 Build40 验收通过的证据。
 
 ## 1. 身份
 
@@ -8,8 +8,8 @@
 | --- | --- |
 | 版本 | `0.1.5`（未改版本号） |
 | 构建号 | `40`（Build39 → Build40） |
-| 身份清单 | `artifacts/candidate-build40-20261202-final-r11/CANDIDATE.json` |
-| 源码快照 | `artifacts/candidate-build40-20261202-final-r11/source-snapshot.json` |
+| 身份清单 | `artifacts/candidate-build40-20261204-final-r12/CANDIDATE.json` |
+| 源码快照 | `artifacts/candidate-build40-20261204-final-r12/source-snapshot.json` |
 | sourceCommit / sourceTree / sourceSnapshotSHA256 / sourceFileCount | 只从上述 `CANDIDATE.json` 读取 |
 | 分支 | `codex/maviso-v12` |
 
@@ -22,7 +22,7 @@
 
 Build40 的起点是 Keychain 恢复的两个提交：`2ef3ad8`（Recover from a Keychain call that never returns）与 `1048339`（Never start queued Keychain work on an abandoned generation）。上一版本文档把 Build40 写成"只携带上面两个提交"，这是**错误**的：`1048339` 之后还有候选身份/证据/预算/路径前缀等收口提交。
 
-当前 r11 指针提交相对 `1048339` 共 **28 个提交**（`git rev-list --count 1048339..HEAD` 在 r11 指针提交上为 28）：
+历史 r11 指针提交相对 `1048339` 共 **28 个提交**（该计数只描述 r11）；当前 r12 提交不重复硬编码提交数：
 
 1. 建立 Build40 候选身份并记录诚实验证状态；
 2. 要求"没有物理点击生成按钮"的零调用声明；
@@ -50,7 +50,8 @@ Build40 的起点是 Keychain 恢复的两个提交：`2ef3ad8`（Recover from a
 24. r9 真实失败与 content_overflow 诊断：如实记录 r9 formal-live 第 9/17 次真实请求后产品以 `content_overflow` 失败（不是 `unsupported_body`，也没有 plan 诊断），并新增仅限 `formal-keychain-ui-v1` 的有界、去凭据 `content-overflow-diagnosis.json`（actual/projected 区分、Unicode/精确字节上界、0600、拒绝覆盖、harness 在删除私有 session 前安全复制）；未改 prompt、validator、`6.65` 页高 guard、字号或自动重试。独立审查 APPROVE 代码，但明确旧 14:24–14:29 build 不得作为 r10 冻结证据。
 25. 本轮第十段（r10）：把默认候选与 tracked 文档/脚本/硬编码当前候选测试从 `-r9` retarget 到 `-r10`，如实记录 r9 `content_overflow` 失败与 r10 仅新增诊断且尚待验收；r10 只在指针提交后从最终 commit 重新 build、冻结与运行，后续只写 r10 全新证据。
 26. r10 真实失败与原生 panel 激活修复（`19d0c148`）：r10 真实 formal-live 在 8/17 次请求后于首次 PPTX 导出目录面板失败；修复仅在 IntegrationTest 测试支持中，在展示前激活 application/host，在导航与确认前按真实 observation 有界激活 application 或 owned non-key panel，并保留严格 readiness、精确路径/grant、导出 receipt/SHA 与保存/重开断言。独立审查 APPROVE；真实 run-01 前置条件失败现场保留，run-02 聚焦 AppKit 通过不迁移为 r11 offline 通过。
-27. 本轮第十一段（r11）：把默认候选与 tracked 文档/脚本/硬编码当前候选测试从 `-r10` retarget 到 `-r11`，如实记录 r10 真实导出面板 inactive/non-key 失败与 r11 harness 激活协调修复；r11 指针提交时仍待重建、完整回归与两组 formal-offline，后续只写 r11 全新证据。
+27. 本轮第十一段（r11）：把默认候选与 tracked 文档/脚本/硬编码当前候选测试从 `-r10` retarget 到 `-r11`，如实记录 r10 真实导出面板 inactive/non-key 失败与 r11 harness 激活协调修复；r11 后续结果只绑定 r11 全新证据。
+28. 本轮第十二段（r12）：按 G04 合同加入取消快照的新任务重试、精确六条真实 dispatch 的 Native/launcher/release 校验与确定性负例；默认候选、身份工具、测试和当前文档从 r11 retarget 到 r12。r11 的 5/6 G04 结果保留为历史失败，r12 后续只写全新证据。
 
 合入方式为 **fast-forward**：隔离 worktree 的 `1048339` 直接快进到 `codex/maviso-v12`，两个 Keychain 修复提交的 SHA、作者与提交信息与隔离分支逐字节一致，未做 cherry-pick 重写。
 
@@ -168,39 +169,40 @@ r8 修复（提交 `d1481bcf`，独立审查 `artifacts/build40-final-r7-real-mo
 | --- | --- |
 | App 可执行文件 | `dist/Maviso.app/Contents/MacOS/Maviso` |
 | ZIP | `dist/Maviso-macos26-arm64.zip` |
-| 身份清单 | `artifacts/candidate-build40-20261202-final-r11/CANDIDATE.json` |
-| 源码快照 | `artifacts/candidate-build40-20261202-final-r11/source-snapshot.json` |
+| 身份清单 | `artifacts/candidate-build40-20261204-final-r12/CANDIDATE.json` |
+| 源码快照 | `artifacts/candidate-build40-20261204-final-r12/source-snapshot.json` |
 
 **哈希不写进本文件。** App/ZIP 的字节每次重新打包都会变，把 SHA-256 抄进文档必然在下次构建后过期。权威值只有一处：`CANDIDATE.json` 的 `candidate.appSHA256` 与 `candidate.archiveSHA256`，并可用 `node scripts/build40-identity-check.mjs` 现场核对磁盘字节。
 
 签名与分发状态：**ad-hoc 签名**，**未公证**，未发布，**未推送**，**未触发 CI**。`MavisoProofOnly=false`（非 proof 包）。`githubCiVerified=false`。
 
-更新资产：r11 重冻结前的 `dist/Maviso-update.json` 与 `dist/SHA256SUMS` 属于 r10，已在改写前逐字节留存到 `artifacts/build40-final-r11-formal-offline/retired-update-manifests/`。重冻结/打包规则：**先把旧清单（Build37、r2、r3、r4、r5、r6、r7、r8、r9、r10）移入 `artifacts/` 作为历史保留，再对当前 ZIP 重新签名并生成 `dist/SHA256SUMS`**；不得覆盖旧证据，也不得把任何旧清单当成本轮身份。
+更新资产：r11 重冻结前的 `dist/Maviso-update.json` 与 `dist/SHA256SUMS` 属于 r10，已在改写前逐字节留存到 `artifacts/build40-final-r11-formal-offline/retired-update-manifests/`。r12 重冻结时必须先为当前的 r11 `dist/Maviso-update.json` 与 `dist/SHA256SUMS` 建立新的逐字节历史留存，再对 r12 ZIP 重新签名并生成新 `dist/SHA256SUMS`；不得覆盖旧证据，也不得把任何旧清单当作本轮身份。
 
 ## 4. 构建与冻结步骤
 
 ```sh
-export MAVISO_NATIVE_SCRATCH_PATH="$PWD/apps/macos/.build/b40-r11-native"
+export MAVISO_NATIVE_SCRATCH_PATH="$PWD/apps/macos/.build/b40-r12-native"
 CONFIGURATION=release \
-NATIVE_INTEGRATION_BUILD_ARTIFACTS="$PWD/artifacts/build40-final-native-r11" \
+NATIVE_INTEGRATION_BUILD_ARTIFACTS="$PWD/artifacts/build40-final-native-r12" \
   bash scripts/native-integration-test.sh --build-only
 
-node scripts/build40-record-candidate.mjs --out artifacts/candidate-build40-20261202-final-r11
+node scripts/build40-record-candidate.mjs --out artifacts/candidate-build40-20261204-final-r12
 node scripts/build40-identity-check.mjs --json
 ```
 
 `native-build.sh` 中 `APP_BUILD=40`。构建会先 `npm run build` 生成 `dist/workspace` 与 `dist/worker`，再打包完整运行库（Node / LibreOffice / FFmpeg / yt-dlp）。`native-integration-test.sh --build-only` 同时编译可信 Release harness、执行版本内的重定位 smoke，并把 harness 路径写入 `dist/native-acceptance/executable-path.txt`。构建号提升落在它真实的定义处：`native-build.sh` 的 `APP_BUILD`、`local-frozen-candidate.py` 的 `BUILD`、`ShippedLifecycleGate.swift` 的 `CFBundleVersion` 断言，以及 producer 合成 fixture 的精确值——后者随之移动，而不是放宽断言。
 
-## 5. r5–r10 历史验证与 r11 待验收项
+## 5. r5–r11 历史验证与 r12 待验收项
 
-下表中的 r5/r6/r7/r8/r9/r10 数值与路径均为**历史证据**，不得迁移为 r11 结果。r5 原始 161/0 Swift 日志不可恢复；r6/r7/r8/r9 的失败与缺口继续按各自报告披露。r10 完成自身重冻结、完整回归与两组 formal-offline，但真实 formal-live 在 8/17 次请求后于首次 PPTX 导出目录面板以 activation/key readiness timeout 失败，因此 r10 不是通过候选；历史结果只以 `artifacts/build40-final-r10-formal-offline/refreeze-report.md` 与 `artifacts/build40-final-r10-real-model/execution-report.md` 为准。r11 在本指针提交创建时仍待重建与验收；其结果只能由提交后生成的 r11 原始日志和 `artifacts/build40-final-r11-formal-offline/refreeze-report.md` 证明。
+下表中的 r5–r11 数值与路径均为**历史证据**，不得迁移为 r12 结果。r5 原始 161/0 Swift 日志不可恢复；r6/r7/r8/r9 的失败与缺口继续按各自报告披露。r10 真实 formal-live 在 8/17 次请求后于首次 PPTX 导出目录面板以 activation/key readiness timeout 失败；r11 invalid-key 通过，但 G04 实测为 5/6 POST，formal-live 随后中断且没有最终结果。r11 历史结果只以 `artifacts/build40-final-r11-formal-offline/refreeze-report.md`、`artifacts/build40-final-r11-real-model/execution-report.md` 与 G04 计数诊断为准。r12 在本指针提交后重建与验收；只认可 r12 全新日志。
 
 | 项目 | 结果 |
 | --- | --- |
-| **r11 完整 Node（含 generation）/ tsc / Swift / npm build / Release relocation 回归** | **指针提交时待执行**；只写 `artifacts/build40-final-r11-formal-offline/evidence/` 新日志，精确计数以原始输出为准 |
-| **r11 App 与可信 Release harness 重建** | **指针提交时待执行**；目标为 `artifacts/build40-final-native-r11/`，不复用任何旧 harness；harness 必须包含 native panel activation/key 协调、content_overflow 诊断安全复制、save-picker readiness、export receipt/count、`evidenceText`/`renderHtml` 契约 |
-| **r11 候选 identity 与历史 r10/r9 留存字节复核** | **指针提交时待执行**；当前 identity 输出目标为 `artifacts/build40-final-r11-formal-offline/evidence/identity-check-r11.json`；历史 r10 必须显式绑定本次留存的 App/ZIP，历史 r9 必须显式绑定实际留存字节、ZIP 缺失即 fail-closed 披露，绝不回退当前 `dist` |
-| **r11 formal-offline run-01 / run-02** | **指针提交时待执行**；两组均须全新目录、r11 harness、31/31 与 17/17；HTML 保存/重开必须产生全新文件与 grant（`exactFileMatches=true`、`123.40` 与重开断言通过），不得出现冒号文件名；run-summary 必须分别报告 plan 与 contentOverflow 诊断 absent；run-01 失败则停止 run-02 |
+| r11 G04 与后续 formal-live（历史失败，不可迁移） | invalid-key 1/1 通过；G04 实测 5 POST，少于精确 6；formal-live 被停止且无最终结果。r11 不是完整真实组通过 |
+| **r12 完整 Node（含 generation）/ tsc / Swift / npm build / Release relocation 回归** | **指针提交时待执行**；只写 `artifacts/build40-final-r12-formal-offline/evidence/` 新日志，精确计数以原始输出为准 |
+| **r12 App 与可信 Release harness 重建** | **指针提交时待执行**；目标为 `artifacts/build40-final-native-r12/`，不复用任何旧 harness；harness 必须包含 G04 六场景与取消前 dispatch observation、native panel activation/key 协调、诊断安全复制、save-picker readiness、export receipt/count 及规划契约 |
+| **r12 候选 identity 与历史留存字节复核** | **指针提交时待执行**；候选为 `artifacts/candidate-build40-20261204-final-r12/`；当前 identity 输出写入 r12 新证据目录；历史候选必须显式绑定留存字节，缺失即 fail-closed，绝不回退当前 `dist` |
+| **r12 formal-offline run-01 / run-02** | **指针提交时待执行**；两组均须全新目录、r12 harness、31/31 与 17/17；HTML 保存/重开必须产生全新文件与 grant（`exactFileMatches=true`、`123.40` 与重开断言通过），不得出现冒号文件名；run-summary 必须分别报告 plan 与 contentOverflow 诊断 absent；run-01 失败则停止 run-02 |
 | r10 完整回归与 formal-offline（历史，不可迁移） | Node 768 tests / 759 pass / 0 fail / 9 skip、Swift 204/0、identity 26/0、npm build exit 0、relocation 7/7 与 5/5；两组各 31/31、17/17，3×PPTX=16 + DOCX=15 + PDF=15 + HTML=14；只证明 r10 历史状态，不是 r11 结果 |
 | r10 formal-live（历史失败，不可迁移） | 恰好 8/17 次真实请求后，首次 PPTX 导出目录 panel inactive/non-key，`native_wait_timeout`；15 checks / 14 pass / 1 fail；无完成导出、corrected retry、invalid-key 或 G04；失败现场与清理证据保留，不是 r11 证据 |
 | r9 完整回归与 formal-offline（历史，不可迁移） | Node 746/737/0/9、Swift 195/0、identity 26/0、npm build exit 0、relocation runtime 7/7 与 launcher 5/5；两组各 31/31、17/17；只证明 r9 历史状态，不是 r11 结果 |
@@ -243,9 +245,9 @@ export MAVISO_YTDLP_PATH="$PWD/dist/runtime/bin/yt-dlp"
 ## 6. 尚未验证（必须由真实 App 验收补上）
 
 - **没有任何本轮候选的完整 App 级验收结果。** C01–C08、G01–G06、O01–O04 全部仍未验证；Build38/Build39/旧 Build40 的通过状态不能迁移到本轮候选。
-- **r8/r9/r10 的历史结果均不得迁移。** r8 run-01 保存/重开失败且 run-02 未运行；r9 两组 offline 通过但真实 formal-live 9/17 后 `content_overflow`；r10 两组 offline 通过但真实 formal-live 8/17 后首次 PPTX 导出 panel inactive/non-key，15/14/1。**r11 必须在全新目录、r11 harness 上重新运行两组 formal-offline。**
-- **r11 真实模型生成（Qwen 正式门 17、invalid-key 1、G04 补充 6）未运行。** r10 的真实 formal-live 已发出 8 次请求并失败，不得写成通过或迁移为 r11；r9 的 9/17 `content_overflow`、r7 的 11/17 `unsupported_body` 与 r6 的 8/17 失败同样只作历史。r11 在本指针提交时没有发出任何真实模型请求，本轮 formal-offline 只允许 synthetic provider。
-- **r11 尚未运行 11 门 secret-free native gates、SA 72/80、四格式真实发布门或外部 App 打开。** r10 真实门禁 preflight 的 native run-02 11/11、319/319 只属 r10 历史，不能迁移；r3 的 11/11 更早已明确 `releaseBinding=not_valid_for_r4`，不得复用为 r4–r11 证据。
+- **r8/r9/r10/r11 的历史结果均不得迁移。** r8 run-01 保存/重开失败且 run-02 未运行；r9 两组 offline 通过但真实 formal-live 9/17 后 `content_overflow`；r10 两组 offline 通过但真实 formal-live 8/17 后首次 PPTX 导出 panel inactive/non-key，15/14/1。r11 invalid-key 的 1 次请求通过，但 G04 实测仅 5 次真实 POST，违反精确 6 条合同；formal-live 因此中止且没有最终结果。**r12 必须在全新目录、r12 harness 上重新运行两组 formal-offline。**
+- **r12 真实模型生成（Qwen 正式门 17、invalid-key 1、G04 补充 6）尚未运行。** r12 本轮修复与离线校验未发真实模型请求；r10 的 8 次、r11 的 invalid-key 1 次与 G04 5 次都属于旧候选，不能作为 r12 结果。r9 的 9/17 `content_overflow`、r7 的 11/17 `unsupported_body` 与 r6 的 8/17 失败同样只作历史。
+- **r12 尚未运行 11 门 secret-free native gates、SA 72/80、四格式真实发布门或外部 App 打开。** r11 的 11/11、319/319 只属 r11 历史，不能迁移；r3 的 11/11 更早已明确 `releaseBinding=not_valid_for_r4`，不得复用为 r4–r12 证据。
 - **r5 修复后的导出同步 harness 未在 r5 端到端重跑 formal-offline。** r5 只有聚焦/全量单元测试、静态契约、`tsc` 与独立 scratch 的 Release 编译；r5 的 `run-03-repro` 通过绑定的是旧 harness 字节。B2/B3/P2/P4 已在代码、确定性单元/负例与静态契约层闭环，worker 回执、实际文件计数与 notice 中性后来由 r6/r7 的新 harness 离线运行证明；r8 的同一 harness 也完成了这些导出验证，但 r8 run-01 随后在保存/重开处失败；r9 随后用自己的 r9 harness 在两组 formal-offline 中通过了这些断言。不能把 r5 单元/静态结果写成一次完整离线通过。r5 的 `run-01-nonempty` 仍保留为 harness 竞态失败记录，r6/r7/r8/r9 结果只以各自新证据为准。
 - **权威本机冻结候选 verifier 未运行**：`scripts/release-verify.mjs --local-frozen-candidate` 没有 `verified` 回执，因此不能写"验收通过"。
 - **GitHub CI 未通过**（`githubCiVerified=false`）：此前 Actions 受账单/支付限额阻断，不能宣称 CI 已恢复。
@@ -254,7 +256,7 @@ export MAVISO_YTDLP_PATH="$PWD/dist/runtime/bin/yt-dlp"
 
 ## 7. 上一候选的 App 级 Keychain 恢复证据（历史，不可迁移）
 
-以下证据属于**已被取代的上一 Build40 候选**（`candidate-build40-20261201`，sourceCommit `f7be324`），不是当前 `candidate-build40-20261202-final-r11` 的证据。保留它们是为了可追溯，不是为了给本轮候选背书：
+以下证据属于**更早的 Build40 候选**（`candidate-build40-20261201`，sourceCommit `f7be324`），不是当前 `candidate-build40-20261204-final-r12` 的证据。保留它们是为了可追溯，不是为了给本轮候选背书：
 
 - 受控恢复套件 21/0、真实 App 的只读凭据状态回读、scoped real-SecItem fixture 的正常/attempting-cleanup/collision-cleanup-refused 场景，以及清理证明，都记录在 `artifacts/build40/native-recovery/`。
 - 这些证据绑定的 App 可执行文件哈希属于上一候选的 `CANDIDATE.json`；本轮 App 已重新构建，字节不同，**不能复用**。
@@ -265,7 +267,7 @@ export MAVISO_YTDLP_PATH="$PWD/dist/runtime/bin/yt-dlp"
 ## 8. 身份一致性检查
 
 ```sh
-node scripts/build40-identity-check.mjs          # 当前默认：artifacts/candidate-build40-20261202-final-r11
+node scripts/build40-identity-check.mjs          # 当前默认：artifacts/candidate-build40-20261204-final-r12
 node scripts/build40-identity-check.mjs --json
 node scripts/build40-identity-check.mjs --candidate-dir artifacts/candidate-build40-<date> \
   --app <retained-exe> --zip <retained-zip>   # 仅复核历史冻结的留存字节
@@ -273,7 +275,7 @@ node scripts/build40-identity-check.mjs --candidate-dir artifacts/candidate-buil
 
 只读、离线、不启动 App。它会：
 
-1. 默认模式确认候选目录是本轮 r11 重冻结目录，并只哈希当前 `dist` 的 App 与 ZIP；
+1. 默认模式确认候选目录是本轮 r12 重冻结目录，并只哈希当前 `dist` 的 App 与 ZIP；
 2. 历史模式（显式 `--candidate-dir` 且不是当前目录）**绝不回退到当前 `dist`**：必须提供候选目录内留存的 `Maviso.app/Contents/MacOS/Maviso` 与 `Maviso-macos26-arm64.zip`，或用 `--app`/`--zip` 显式指定留存字节；两者缺失、只给一个、或指向当前 `dist` 路径时明确 fail-closed；
 3. 重新计算被绑定候选的 App 可执行文件与 ZIP 的 SHA-256，与 `CANDIDATE.json` 比对；
 4. 读取 `source-snapshot.json`，**重算** `MAVISO-SOURCE-SNAPSHOT` 摘要与文件数；
