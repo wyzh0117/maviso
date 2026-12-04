@@ -17,9 +17,22 @@ test('owned panel navigation uses bounded activation rather than wait-only polli
  assert.match(navigate,/activation:\.activateOnce/,'the first main-panel wait must explicitly activate the harness once');
  const coordinator=readFileSync('apps/macos/Tests/AcceptanceSupport/NativePanelActivationCoordinator.swift','utf8');
  assert.match(coordinator,/maxPolls:Int/,'activation polling must have a deterministic bound');
- assert.match(coordinator,/didActivateApplication/,'application activation must be attempted at most once per phase');
+ assert.match(coordinator,/applicationActivationCount/,'activation requests must have an explicit per-phase count');
+ assert.match(coordinator,/retryApplicationActivationAtPoll/,'a second application request must be limited to one configured poll');
+ assert.match(coordinator,/case hostWindowKey="host_window_key"/,'pre-presentation host re-keying must be reported separately from panel keying');
  assert.match(coordinator,/didRequestPanelKey/,'panel key promotion must be attempted at most once per phase');
  assert.match(coordinator,/needsPanelKey/,'key promotion requires actual active/frontmost/owned facts from the adapter');
+ const activation=readFileSync('apps/macos/Tests/MavisoIntegrationTest/NativePanelActivation.swift','utf8');
+ const beforePresentation=functionSlice(activation,'func prepareOwnedNativePanelPresentation','/// Activation-enhanced overload');
+ assert.match(beforePresentation,/retryApplicationActivationAtPoll:maxPolls\/2\+1/,'pre-presentation recovery may retry only at the bounded midpoint');
+ assert.match(beforePresentation,/NSApp\.activate\(\)/,'foreground recovery must use modern AppKit activation');
+ assert.doesNotMatch(beforePresentation,/ignoringOtherApps|\.activateIgnoringOtherApps/,'foreground recovery must not force activation with deprecated options');
+ assert.match(beforePresentation,/needsApplicationActivation:\{!\$0\.applicationActive \|\| !\$0\.frontmostIsHarness\}/,'activation is requested only while app/frontmost ownership is absent');
+ assert.match(beforePresentation,/host\.isVisible,\s*host\.attachedSheet==nil,NSApp\.modalWindow==nil,self\.activeNativePanel\(\)==nil/,'window ordering requires the exact visible host with no sheet or modal panel');
+ const orderFront=beforePresentation.indexOf('host.orderFrontRegardless()');
+ const activate=beforePresentation.indexOf('NSApp.activate()');
+ assert.ok(orderFront>=0&&orderFront<activate,'the exact host window is ordered before requesting application activation');
+ assert.match(beforePresentation,/host\.isVisible && host\.isKeyWindow/,'the host re-key result must report the actual same visible host state');
 });
 
 test('real AppKit export directory preflight exercises inactive reactivation and navigation',()=>{
@@ -28,6 +41,18 @@ test('real AppKit export directory preflight exercises inactive reactivation and
  assert.match(source,/panel\.canChooseDirectories=true;panel\.canChooseFiles=false/);
  assert.match(source,/NSApp\.deactivate\(\)/,'the real preflight must establish the inactive precondition');
  assert.match(source,/runningApplications\(withBundleIdentifier:"com\.apple\.finder"\)/,'a real external application must take frontmost ownership');
+ assert.match(source,/activeNativePanel\(\)==nil/,'the before-presentation contention phase must have no native panel');
+ const finderActivation=source.indexOf('external.activate(options:[])');
+ const prepare=source.indexOf('prepareOwnedNativePanelPresentation()');
+ const panelCreate=source.indexOf('let panel=NSOpenPanel()');
+ const preStatePersist=source.indexOf('export-picker-before-presentation.json');
+ assert.ok(preStatePersist>=0&&preStatePersist<prepare,'real Finder pre-state must be written before activation recovery can fail');
+ assert.ok(finderActivation>=0&&finderActivation<prepare,'Finder must own the foreground before the first activation recovery');
+ assert.ok(prepare<panelCreate,'pre-presentation focus recovery must complete before creating/presenting a native panel');
+ const panelBegin=source.indexOf('panel.beginSheetModal(for:host)');
+ const secondExternalActivation=source.indexOf('external.activate(options:[])',finderActivation+1);
+ const afterPanelSnapshot=source.indexOf('let before=savePickerObservation(panel)');
+ assert.ok(panelBegin<secondExternalActivation&&secondExternalActivation<afterPanelSnapshot,'the existing post-presentation external-focus test must remain after panel creation');
  assert.match(source,/before\.frontmostIsHarness==false/,'the real preflight must prove the harness is not frontmost');
  assert.match(source,/before\.mainPanel\?\.key==false/,'the real preflight must also prove the owned panel starts non-key');
  assert.match(source,/navigatePicker\(panel,to:approved\)/,'the preflight must use the common real navigation path');

@@ -64,20 +64,29 @@ extension IntegrationVerifier{
                                            hostWindowKey:controller.window?.isKeyWindow ?? false)
     }
 
-    /// Activate once before the owning UI action presents a save/open/export panel.
-    /// A successful API return is not readiness: the real AppKit/frontmost state must
-    /// subsequently show an active harness and a visible, key host window.
+    /// Request activation before presenting an owned save/open/export panel. A second
+    /// request is bounded to the midpoint of this existing wait; readiness still comes
+    /// only from real AppKit/frontmost observations.
     func prepareOwnedNativePanelPresentation(seconds:Int=10)async throws{
         guard controller.window != nil else{throw HostError.unavailable("Owned native panel host window missing")}
         let name="owned native panel presentation activation"
-        let result=await NativePanelActivationCoordinator.run(maxPolls:seconds*10,activationKind:.applicationAndHost,
+        let maxPolls=seconds*10
+        let result=await NativePanelActivationCoordinator.run(maxPolls:maxPolls,activationKind:.applicationAndHost,
+            retryApplicationActivationAtPoll:maxPolls/2+1,
             observe:{self.nativePanelPresentationObservation()},readiness:{$0.ready},
-            needsApplicationActivation:{!$0.ready},needsPanelKey:{_ in false},
+            needsApplicationActivation:{!$0.applicationActive || !$0.frontmostIsHarness},
+            needsPanelKey:{$0.applicationActive && $0.frontmostIsHarness && $0.hostWindowVisible && !$0.hostWindowKey},
             activateApplication:{
-                NSApp.activate(ignoringOtherApps:true)
-                self.controller.window?.makeKeyAndOrderFront(nil)
-                return NSRunningApplication.current.activate(options:[.activateAllWindows,.activateIgnoringOtherApps])
-            },makePanelKey:{false},pause:{await self.pause(100)})
+                guard let host=self.controller.window,host.isVisible,
+                      host.attachedSheet==nil,NSApp.modalWindow==nil,self.activeNativePanel()==nil else{return false}
+                host.orderFrontRegardless()
+                NSApp.activate()
+                return true
+            },makePanelKey:{
+                guard let host=self.controller.window,host.isVisible else{return false}
+                host.makeKeyAndOrderFront(nil)
+                return host.isVisible && host.isKeyWindow
+            },pause:{await self.pause(100)})
         let last=result.lastObservation ?? nativePanelPresentationObservation()
         let deficiency=last.applicationActive==false ? "applicationNotActive":last.frontmostIsHarness==false ? "applicationNotFrontmost":last.hostWindowVisible==false ? "hostWindowNotVisible":last.hostWindowKey==false ? "hostWindowNotKey":"none"
         persistNativePanelActivationDiagnostic(phase:"before_presentation",waitTarget:name,status:result.status,

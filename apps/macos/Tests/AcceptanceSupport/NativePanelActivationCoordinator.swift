@@ -18,6 +18,7 @@ public enum NativePanelActivationAttemptKind:String,Equatable{
     case applicationAndHost="application_and_host"
     case application="application"
     case panelKey="panel_key"
+    case hostWindowKey="host_window_key"
 }
 
 public struct NativePanelActivationAttempt:Equatable{
@@ -58,6 +59,7 @@ public enum NativePanelActivationCoordinator{
     @MainActor public static func run<Observation>(
         maxPolls:Int,
         activationKind:NativePanelActivationAttemptKind = .application,
+        retryApplicationActivationAtPoll:Int? = nil,
         observe:@MainActor ()async->Observation,
         readiness:@MainActor (Observation)->Bool,
         needsApplicationActivation:@MainActor (Observation)->Bool,
@@ -67,7 +69,11 @@ public enum NativePanelActivationCoordinator{
         pause:@MainActor ()async->Void
     )async->NativePanelActivationResult<Observation>{
         precondition(maxPolls>0,"Native panel activation requires a positive poll bound")
-        var didActivateApplication=false,didRequestPanelKey=false
+        if let retryApplicationActivationAtPoll{
+            precondition(retryApplicationActivationAtPoll>1&&retryApplicationActivationAtPoll<=maxPolls,
+                         "A bounded activation retry must follow the first poll and stay inside the poll budget")
+        }
+        var applicationActivationCount=0,didRequestPanelKey=false
         var attempts:[NativePanelActivationAttempt]=[]
         var last:Observation?
         for poll in 1...maxPolls{
@@ -75,14 +81,18 @@ public enum NativePanelActivationCoordinator{
             if readiness(current){
                 return NativePanelActivationResult(status:.ready,observationCount:poll,lastObservation:current,attempts:attempts)
             }
-            if !didActivateApplication&&needsApplicationActivation(current){
-                didActivateApplication=true
+            let shouldActivate=needsApplicationActivation(current) &&
+                (applicationActivationCount==0 ||
+                 (applicationActivationCount==1 && retryApplicationActivationAtPoll==poll))
+            if shouldActivate{
+                applicationActivationCount+=1
                 let returned=await activateApplication()
                 attempts.append(NativePanelActivationAttempt(kind:activationKind,poll:poll,requestReturned:returned))
             }else if !didRequestPanelKey&&needsPanelKey(current){
                 didRequestPanelKey=true
                 let returned=await makePanelKey()
-                attempts.append(NativePanelActivationAttempt(kind:.panelKey,poll:poll,requestReturned:returned))
+                let kind:NativePanelActivationAttemptKind=activationKind == .applicationAndHost ? .hostWindowKey:.panelKey
+                attempts.append(NativePanelActivationAttempt(kind:kind,poll:poll,requestReturned:returned))
             }
             if poll<maxPolls{await pause()}
         }
