@@ -11,6 +11,7 @@ extension IntegrationVerifier {
         var scope: FormalKeychainScope?
         var service: NativeHostServices?
         var succeeded = false
+        var failureCountsRefreshed = false
         var evidence: [String: Any] = [
             "gate": "G04 generation race",
             "status": "running",
@@ -535,7 +536,7 @@ extension IntegrationVerifier {
                   stalePollGate.jobID == staleJobID, stalePollGate.inputVersion == staleInputVersion else {
                 throw HostError.denied("G04 stale task was not bound to its persisted input snapshot")
             }
-            try await wait("G04 stale success is held at the DOM fault boundary") {
+            try await wait("G04 stale success is held at the DOM fault boundary", seconds: 90) {
                 heldSuccess != nil
             }
             guard let staleTask = heldSuccess,
@@ -645,6 +646,12 @@ extension IntegrationVerifier {
             evidence["completedAt"] = ISO8601DateFormatter().string(from: Date())
             try checkpoint()
         } catch {
+            evidence["failureStalePollCapture"] = [
+                "heldResponseCount": stalePollGate.heldResponseCount,
+                "releasedResponseCount": stalePollGate.releasedResponseCount,
+                "pendingResponseCount": stalePollGate.pendingResponseCount,
+                "overflowed": stalePollGate.overflowed
+            ]
             stalePollGate.releaseForCleanup()
             let diagnostic = error as NSError
             var detail = diagnostic.localizedDescription
@@ -653,21 +660,67 @@ extension IntegrationVerifier {
             detail = detail.replacingOccurrences(of: #"/(?:Users|private/var|var/folders)/[^\s)\]}]+"#, with: "[path]", options: .regularExpression)
             evidence["status"] = "failed"
             evidence["failure"] = ["message": String(detail.prefix(500)), "domain": diagnostic.domain, "code": diagnostic.code]
+            do {
+                try await syncCounts()
+                failureCountsRefreshed = true
+            } catch {}
             record("G04 generation race gate", false, String(detail.prefix(300)))
             try? checkpoint()
             if !secureSheetVisible() { try? await capture("generation-race-failure-diagnostic") }
             if let file = screenshots.last { raceScreenshots.append(file) }
         }
-        if evidence["http"] == nil {
-            if let requests = try? await actualHTTPRequests() {
+        if evidence["status"] as? String == "failed" {
+            let requests = try? await actualHTTPRequests()
+            let observedRequests = try? await observedHTTPRequests()
+            let outcomes = try? await formalHTTPOutcomes()
+            var capture: [String: Any] = ["status": "incomplete", "countsRefreshed": failureCountsRefreshed]
+            if let requests {
                 evidence["http"] = requests
                 evidence["realNetworkRequests"] = requests.count
+                capture["actualDispatchCount"] = requests.count
             } else {
-                evidence["http"] = []
+                evidence.removeValue(forKey: "http")
+                evidence.removeValue(forKey: "realNetworkRequests")
             }
-        }
-        if evidence["httpOutcomes"] == nil {
-            evidence["httpOutcomes"] = (try? await formalHTTPOutcomes()) ?? []
+            if let observedRequests {
+                capture["observedDispatchCount"] = observedRequests.count
+                if var counts = evidence["counts"] as? [String: Any] {
+                    counts["observedModelHTTPDispatches"] = observedRequests.count
+                    evidence["counts"] = counts
+                }
+            }
+            if let outcomes {
+                evidence["httpOutcomes"] = outcomes
+                capture["outcomeCount"] = outcomes.count
+            } else {
+                evidence.removeValue(forKey: "httpOutcomes")
+            }
+            var ledgersAgree = false
+            if let requests, let observedRequests {
+                ledgersAgree = stableJSONEqual(requests, observedRequests)
+                capture["requestLedgersAgree"] = ledgersAgree
+            }
+            var missingOutcomeCounts: [Int] = []
+            if let requests, let outcomes {
+                missingOutcomeCounts = AcceptanceEvidence.generationRaceUnobservedOutcomeCounts(http: requests, outcomes: outcomes)
+                capture["unobservedOutcomeDispatchCounts"] = missingOutcomeCounts
+            }
+            capture["status"] = requests != nil && observedRequests != nil && outcomes != nil
+                && requests?.count == outcomes?.count && failureCountsRefreshed && ledgersAgree
+                && missingOutcomeCounts.isEmpty ? "complete" : "incomplete"
+            evidence["failureTransportCapture"] = capture
+        } else {
+            if evidence["http"] == nil {
+                if let requests = try? await actualHTTPRequests() {
+                    evidence["http"] = requests
+                    evidence["realNetworkRequests"] = requests.count
+                } else {
+                    evidence["http"] = []
+                }
+            }
+            if evidence["httpOutcomes"] == nil {
+                evidence["httpOutcomes"] = (try? await formalHTTPOutcomes()) ?? []
+            }
         }
         for window in NSApp.windows where window.isVisible {
             for field in modelSecureFields(in: window) { field.stringValue = "" }

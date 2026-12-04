@@ -49,6 +49,18 @@ test('generation race observes the frozen native bridge through native acceptanc
  assert.match(host,/acceptanceResponseDelay\?\(request, result\)|delay\(request, result\)/);
  assert.match(host,/acceptanceEventObserver\(type, payload\)/);
 });
+test('generation race keeps the prior terminal deadline and records incomplete failure transport',()=>{
+ const source=readFileSync('apps/macos/Tests/MavisoIntegrationTest/GenerationRaceGate.swift','utf8');
+ assert.match(source,/wait\("G04 stale success is held at the DOM fault boundary", seconds: 90\)/);
+ assert.match(source,/try await syncCounts\(\)[\s\S]*failureCountsRefreshed\s*=\s*true/);
+ assert.match(source,/failureTransportCapture/);
+ assert.match(source,/failureStalePollCapture/);
+ assert.match(source,/generationRaceUnobservedOutcomeCounts/);
+ const catchStart=source.indexOf('} catch {',source.indexOf('G04 stale success is held at the DOM fault boundary'));
+ const snapshot=source.indexOf('failureStalePollCapture',catchStart),cleanup=source.indexOf('stalePollGate.releaseForCleanup()',catchStart);
+ assert.ok(catchStart>=0&&snapshot>catchStart&&cleanup>snapshot,'failure poll counters must be snapshotted before cleanup releases them');
+ assert.ok(source.indexOf('failureTransportCapture')<source.indexOf('stopOwnedFormalWorker'), 'failure transport must be captured before the owned worker stops');
+});
 test('supplemental live Keychain recovery completes before formal result validation',()=>{
  const source=readFileSync('scripts/native-integration-test.sh','utf8');
  const invalid=source.indexOf('"$BIN" --invalid-key-preflight'),invalidRecovery=source.indexOf('bash scripts/native-keychain-recover.sh "$BIN" "$OUT/integration-gates/invalid-key"',invalid);

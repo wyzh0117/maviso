@@ -1,6 +1,6 @@
 # Build 40 — 构建与复现说明（候选，未通过 App 验收）
 
-本文件描述 **Build40 当前候选 r15**。r5 的 formal-offline 未完整通过，r8 的 formal-offline run-01 也未通过；r9 真实 formal-live 在第 9/17 次请求后以 `content_overflow` 失败；r10 在 8/17 次请求后于首次 PPTX 导出面板失败。r11 的真实组中 invalid-key 单请求通过，但 G04 只有 5 条真实 POST；r12 完整 Node 回归有 12 项旧 fixture 失败；r13 secret-free native gates 为 10/11，Save As panel 控件枚举超时。r14 完成本地回归、两组 formal-offline 与 11/11 secret-free native gates；其 invalid-key 真实门通过，但 G04 在五条 POST 后因 stale completion 未能报告较新的上下文而失败，formal-live 未启动。r14 的失败和通过证据均保留在原目录，不迁移为 r15 结果。当前 r15 把 G04 stale-task poll 的可控时序修复限制在 IntegrationTest harness，并更新 Build40 身份指针；r15 尚未冻结或验收。这不是 release 批准。后续结果只以 r15 全新原始证据和 refreeze-report 为准。**完整的 App 级验收（C01–C08 / G01–G06 / O01–O04）、r15 真实 Qwen、SA 72/80、Reader 外部打开与 GitHub CI 仍未完成**。`verificationState` 保持 `NOT_YET_REAL_APP_VERIFIED`。不要把本文件当作 Build40 验收通过的证据。
+本文件描述 **Build40 当前候选 r16（待重新冻结和验收）**。r5 的 formal-offline 未完整通过，r8 的 formal-offline run-01 也未通过；r9 真实 formal-live 在第 9/17 次请求后以 `content_overflow` 失败；r10 在 8/17 次请求后于首次 PPTX 导出面板失败。r11 G04 只有 5 条 POST；r12 Node 回归有 12 项旧 fixture 失败；r13 native gates 为 10/11；r14 G04 在五条 POST后 stale-context 超时。r15 完成本地回归、identity/update、两组 formal-offline 与 11/11 secret-free native gates，但 G04 只有 5 条 POST 记录、4 条 response outcome；stale-success wait 继承 20 秒默认值（原任务成功等待为 90 秒）并在成功事件捕获前超时，formal-live 未启动。r15 证据保留在原目录，不迁移为 r16 结果。r16 将显式恢复 90 秒 stale-success 等待，并保持六请求合同；尚未冻结或验收。这不是 release 批准。后续结果只以 r16 全新原始证据和 refreeze-report 为准。**完整的 App 级验收（C01–C08 / G01–G06 / O01–O04）、r16 真实 Qwen、SA 72/80、Reader 外部打开与 GitHub CI 仍未完成**。`verificationState` 保持 `NOT_YET_REAL_APP_VERIFIED`。不要把本文件当作 Build40 验收通过的证据。
 
 ## 1. 身份
 
@@ -8,8 +8,8 @@
 | --- | --- |
 | 版本 | `0.1.5`（未改版本号） |
 | 构建号 | `40`（Build39 → Build40） |
-| 身份清单 | `artifacts/candidate-build40-20261204-final-r15/CANDIDATE.json` |
-| 源码快照 | `artifacts/candidate-build40-20261204-final-r15/source-snapshot.json` |
+| 身份清单 | `artifacts/candidate-build40-20261204-final-r16/CANDIDATE.json` |
+| 源码快照 | `artifacts/candidate-build40-20261204-final-r16/source-snapshot.json` |
 | sourceCommit / sourceTree / sourceSnapshotSHA256 / sourceFileCount | 只从上述 `CANDIDATE.json` 读取 |
 | 分支 | `codex/maviso-v12` |
 
@@ -22,7 +22,7 @@
 
 Build40 的起点是 Keychain 恢复的两个提交：`2ef3ad8`（Recover from a Keychain call that never returns）与 `1048339`（Never start queued Keychain work on an abandoned generation）。上一版本文档把 Build40 写成"只携带上面两个提交"，这是**错误**的：`1048339` 之后还有候选身份/证据/预算/路径前缀等收口提交。
 
-历史 r11 指针提交相对 `1048339` 共 **28 个提交**（该计数只描述 r11）；当前 r15 提交不重复硬编码提交数：
+历史 r11 指针提交相对 `1048339` 共 **28 个提交**（该计数只描述 r11）；当前 r16 提交不重复硬编码提交数：
 
 1. 建立 Build40 候选身份并记录诚实验证状态；
 2. 要求"没有物理点击生成按钮"的零调用声明；
@@ -54,7 +54,7 @@ Build40 的起点是 Keychain 恢复的两个提交：`2ef3ad8`（Recover from a
 28. 本轮第十二段（r12）：按 G04 合同加入取消快照的新任务重试、精确六条真实 dispatch 的 Native/launcher/release 校验与确定性负例；默认候选、身份工具、测试和当前文档从 r11 retarget 到 r12。r11 的 5/6 G04 结果保留为历史失败，r12 尚待全新证据验收。
 29. 本轮第十三段（r13）：修正两组 local frozen-candidate 测试仍生成三 POST G04 fixture 的问题，让它们复用精确六 POST 共享 fixture；默认身份指针、Build40 文档与 release notes 从 r12 retarget 到 r13。r12 完整 Node 回归的 12 个失败保留为历史，r13 必须从干净提交重新 build 与回归。
 30. 本轮第十四段（r14）：修复 shipped-lifecycle harness 在宽大的 NSOpen/Save panel 文件列表中遍历受限而漏掉 panel chrome 的问题；保留原有 AX 身份与确认控件断言，并增加合成 AX 树回归。r14 的本地回归、两组 formal-offline 与 11/11 secret-free native gates 通过；真实 G04 在第五条 POST 后因 stale completion 上下文超时而失败，formal-live 未启动，原始证据保留。
-31. 本轮第十五段（r15）：修复 G04 stale 完成与 `tasks.get` 轮询的竞态，仅改 IntegrationTest gate 与对应回归；stale 轮询响应在更新输入快照后才释放，以确定性验证旧完成不会覆盖新上下文。默认身份指针与活动构建文档 retarget 到 r15；r15 尚待重新冻结和验收。
+31. 本轮第十五段（r16）：恢复 G04 stale-success 等待的显式 90 秒上限，并保留 `tasks.get` stale-poll 控制；r15 前次运行在 5 条 POST 记录、4 条 response outcome 后，于成功事件捕获前被 20 秒默认等待超时。默认身份指针与活动构建文档 retarget 到 r16；r16 尚待重新冻结和验收。
 
 合入方式为 **fast-forward**：隔离 worktree 的 `1048339` 直接快进到 `codex/maviso-v12`，两个 Keychain 修复提交的 SHA、作者与提交信息与隔离分支逐字节一致，未做 cherry-pick 重写。
 
@@ -172,32 +172,32 @@ r8 修复（提交 `d1481bcf`，独立审查 `artifacts/build40-final-r7-real-mo
 | --- | --- |
 | App 可执行文件 | `dist/Maviso.app/Contents/MacOS/Maviso` |
 | ZIP | `dist/Maviso-macos26-arm64.zip` |
-| 身份清单 | `artifacts/candidate-build40-20261204-final-r15/CANDIDATE.json` |
-| 源码快照 | `artifacts/candidate-build40-20261204-final-r15/source-snapshot.json` |
+| 身份清单 | `artifacts/candidate-build40-20261204-final-r16/CANDIDATE.json` |
+| 源码快照 | `artifacts/candidate-build40-20261204-final-r16/source-snapshot.json` |
 
 **哈希不写进本文件。** App/ZIP 的字节每次重新打包都会变，把 SHA-256 抄进文档必然在下次构建后过期。权威值只有一处：`CANDIDATE.json` 的 `candidate.appSHA256` 与 `candidate.archiveSHA256`，并可用 `node scripts/build40-identity-check.mjs` 现场核对磁盘字节。
 
 签名与分发状态：**ad-hoc 签名**，**未公证**，未发布，**未推送**，**未触发 CI**。`MavisoProofOnly=false`（非 proof 包）。`githubCiVerified=false`。
 
-更新资产：r11 重冻结前的 `dist/Maviso-update.json` 与 `dist/SHA256SUMS` 属于 r10，已留存到 `artifacts/build40-final-r11-formal-offline/retired-update-manifests/`；r12、r13、r14 的原始文件也分别保存在其候选证据目录。r15 重冻结时须先复核旧归档，再对 r15 ZIP 重新签名并生成新 `dist/SHA256SUMS`；不得覆盖旧证据，也不得把任何旧清单当作本轮身份。
+更新资产：r11 重冻结前的 `dist/Maviso-update.json` 与 `dist/SHA256SUMS` 属于 r10，已留存到 `artifacts/build40-final-r11-formal-offline/retired-update-manifests/`；r12、r13、r14、r15 的原始文件也分别保存在其候选证据目录。r16 重冻结时须先复核旧归档，再对 r16 ZIP 重新签名并生成新 `dist/SHA256SUMS`；不得覆盖旧证据，也不得把任何旧清单当作本轮身份。
 
 ## 4. 构建与冻结步骤
 
 ```sh
-export MAVISO_NATIVE_SCRATCH_PATH="$PWD/apps/macos/.build/b40-r15-native"
+export MAVISO_NATIVE_SCRATCH_PATH="$PWD/apps/macos/.build/b40-r16-native"
 CONFIGURATION=release \
-NATIVE_INTEGRATION_BUILD_ARTIFACTS="$PWD/artifacts/build40-final-native-r15" \
+NATIVE_INTEGRATION_BUILD_ARTIFACTS="$PWD/artifacts/build40-final-native-r16" \
   bash scripts/native-integration-test.sh --build-only
 
-node scripts/build40-record-candidate.mjs --out artifacts/candidate-build40-20261204-final-r15
+node scripts/build40-record-candidate.mjs --out artifacts/candidate-build40-20261204-final-r16
 node scripts/build40-identity-check.mjs --json
 ```
 
 `native-build.sh` 中 `APP_BUILD=40`。构建会先 `npm run build` 生成 `dist/workspace` 与 `dist/worker`，再打包完整运行库（Node / LibreOffice / FFmpeg / yt-dlp）。`native-integration-test.sh --build-only` 同时编译可信 Release harness、执行版本内的重定位 smoke，并把 harness 路径写入 `dist/native-acceptance/executable-path.txt`。构建号提升落在它真实的定义处：`native-build.sh` 的 `APP_BUILD`、`local-frozen-candidate.py` 的 `BUILD`、`ShippedLifecycleGate.swift` 的 `CFBundleVersion` 断言，以及 producer 合成 fixture 的精确值——后者随之移动，而不是放宽断言。
 
-## 5. r5–r14 历史验证与 r15 待验收项
+## 5. r5–r15 历史验证与 r16 待验收项
 
-下表中的 r5–r14 数值与路径均为**历史证据**，不得迁移为 r15 结果。r5 原始 161/0 Swift 日志不可恢复；r6/r7/r8/r9 的失败与缺口继续按各自报告披露。r10 真实 formal-live 在 8/17 次请求后于首次 PPTX 导出目录面板以 activation/key readiness timeout 失败；r11 G04 为 5/6 POST；r12 的完整 Node 回归有 12 项旧 G04 fixture 失败；r13 native gates 为 10/11，Save As panel 控件枚举超时。r14 完成本地回归、两组 formal-offline、identity/update 与 11/11 secret-free native gates，但真实 G04 在五条 POST 后因 stale completion 上下文超时失败，formal-live 未启动。各候选证据均保留在原始目录，不迁移为 r15 结果。
+下表中的 r5–r15 数值与路径均为**历史证据**，不得迁移为 r16 结果。r5 原始 161/0 Swift 日志不可恢复；r6/r7/r8/r9 的失败与缺口继续按各自报告披露。r10 真实 formal-live 在 8/17 次请求后于首次 PPTX 导出目录面板以 activation/key readiness timeout 失败；r11 G04 为 5/6 POST；r12 的完整 Node 回归有 12 项旧 G04 fixture 失败；r13 native gates 为 10/11，Save As panel 控件枚举超时。r14 完成本地回归、两组 formal-offline、identity/update 与 11/11 secret-free native gates，但真实 G04 在五条 POST 后因 stale completion 上下文超时失败，formal-live 未启动。各候选证据均保留在原始目录，不迁移为 r16 结果。
 
 | 项目 | 结果 |
 | --- | --- |
@@ -210,9 +210,13 @@ node scripts/build40-identity-check.mjs --json
 | r14 App、identity 与 formal-offline（历史，通过） | 候选与可信 Release harness 完成重建；两组 offline 各 31/31 checks、17/17 synthetic dispatches，真实 API/model requests 0 |
 | r14 secret-free native gates（历史，通过） | 11/11 gates、320/320 checks；不包含真实模型请求 |
 | r14 real invalid-key / G04（历史失败，不可迁移） | invalid-key 1/1 通过；G04 观察到 5 条 POST，stale-context check 超时；formal-live 未开始。失败原始证据保留于 `artifacts/build40-final-r14-real-model/run-01/` |
-| **r15 完整本地回归、App/harness、identity 与历史留存字节复核** | **r15 指针提交后待执行**；新证据使用 `artifacts/build40-final-r15-formal-offline/`、`artifacts/build40-final-native-r15/` 与 `artifacts/candidate-build40-20261204-final-r15/` |
-| **r15 formal-offline run-01 / run-02** | **待执行**；使用全新目录与 r15 harness；两组须各 31/31 checks、17/17 synthetic dispatches，run-01 失败则停止 run-02 |
-| **r15 secret-free native gates 与 real model gates** | **待执行**；11 个 native gates 独立通过后，再按批准预算执行 invalid-key、G04 六请求与 formal-live；失败证据原样保留且不得自动重试 |
+| r15 完整本地回归、App/harness 与 identity（历史，通过） | Node 772 tests / 762 pass / 0 fail / 10 skip；Swift 213/213、`tsc` 0、npm build、identity/update 与 Release relocation 通过；candidate 保留于 `artifacts/candidate-build40-20261204-final-r15/` |
+| r15 formal-offline run-01 / run-02（历史，通过） | 两组各 31/31 checks、17/17 synthetic dispatches，真实 API/model requests 0；原始输出保留于 `artifacts/build40-final-r15-formal-offline/` |
+| r15 secret-free native gates（历史，通过） | 11/11 gates、319/319 checks；不包含真实模型请求 |
+| r15 real invalid-key / G04（历史失败，不可迁移） | invalid-key 1/1 通过；G04 记录 5 条 POST、4 条 response outcomes；stale-success wait 用 20 秒默认值而非原 90 秒等待，在成功事件捕获前超时；formal-live 未启动 |
+| **r16 完整本地回归、App/harness 与 identity** | **G04 修复提交后待执行**；全新证据写入 r16 专属目录 |
+| **r16 formal-offline run-01 / run-02** | **待执行**；使用全新目录与 r16 harness；两组须各 31/31 checks、17/17 synthetic dispatches，run-01 失败则停止 run-02 |
+| **r16 secret-free native gates 与 real model gates** | **待执行**；11 个 native gates 独立通过后，再按批准预算执行 invalid-key、G04 六请求与 formal-live；失败证据原样保留且不得自动重试 |
 | r10 完整回归与 formal-offline（历史，不可迁移） | Node 768 tests / 759 pass / 0 fail / 9 skip、Swift 204/0、identity 26/0、npm build exit 0、relocation 7/7 与 5/5；两组各 31/31、17/17，3×PPTX=16 + DOCX=15 + PDF=15 + HTML=14；只证明 r10 历史状态，不是 r11 结果 |
 | r10 formal-live（历史失败，不可迁移） | 恰好 8/17 次真实请求后，首次 PPTX 导出目录 panel inactive/non-key，`native_wait_timeout`；15 checks / 14 pass / 1 fail；无完成导出、corrected retry、invalid-key 或 G04；失败现场与清理证据保留，不是 r11 证据 |
 | r9 完整回归与 formal-offline（历史，不可迁移） | Node 746/737/0/9、Swift 195/0、identity 26/0、npm build exit 0、relocation runtime 7/7 与 launcher 5/5；两组各 31/31、17/17；只证明 r9 历史状态，不是 r11 结果 |
@@ -236,7 +240,7 @@ node scripts/build40-identity-check.mjs --json
 | `PasteboardSnapshotTests` 聚焦 | RED：3 个用例 4 个失败（含真实的 `NSInvalidArgumentException`）；GREEN：3 测试 0 失败 |
 | 剪贴板与离线 digest 静态契约 | 3 个 Node 子测试全部通过 |
 | App 与 Release harness 构建、重定位 smoke | 由 `native-integration-test.sh --build-only` 记录，构建日志与 relocation 结果在 `artifacts/build40-final-native-r5/` |
-| 候选身份一致性 | r15 冻结后目标：`node scripts/build40-identity-check.mjs` 退出码 0，输出 `artifacts/build40-final-r15-formal-offline/evidence/identity-check-r15.json`；r14 identity/update 与完整回归结果留存在 r14 原目录；r13 历史 identity/update 输出保留在 `artifacts/build40-final-r13-formal-offline/evidence/`；r11 历史 identity 26/0，见 `artifacts/build40-final-r11-formal-offline/evidence/identity-check-r11-final.json`。历史复核必须显式绑定实际留存字节，原始字节缺失时 fail-closed 披露，绝不回退当前 `dist`。失败即视为身份不一致，必须先修正再继续。
+| 候选身份一致性 | r16 冻结后目标：`node scripts/build40-identity-check.mjs` 退出码 0，输出 `artifacts/build40-final-r16-formal-offline/evidence/identity-check-r16.json`；r15 历史 identity/update 与完整回归结果留存在 r15 原目录；r14 identity/update 与完整回归结果留存在 r14 原目录；r13 历史 identity/update 输出保留在 `artifacts/build40-final-r13-formal-offline/evidence/`；r11 历史 identity 26/0，见 `artifacts/build40-final-r11-formal-offline/evidence/identity-check-r11-final.json`。历史复核必须显式绑定实际留存字节，原始字节缺失时 fail-closed 披露，绝不回退当前 `dist`。失败即视为身份不一致，必须先修正再继续。
 | formal-offline synthetic 演练 | r5 证据为 `run-01-nonempty`（11:19 失败：harness 导出完成同步竞态，产品导出随后成功，见 §2.7）与 `run-03-repro`（31/31、17 dispatches 通过）；`run-02-empty` 未运行。结果只以各自 `results.json` 为准，权威复核见 `artifacts/build40-final-r5-formal-offline/repro-report.md` |
 
 跳过项只包括套件原有的 skip 与需要已冻结候选字节的默认 current 回归用例；它们不计入通过数。
@@ -255,9 +259,9 @@ export MAVISO_YTDLP_PATH="$PWD/dist/runtime/bin/yt-dlp"
 ## 6. 尚未验证（必须由真实 App 验收补上）
 
 - **没有任何本轮候选的完整 App 级验收结果。** C01–C08、G01–G06、O01–O04 全部仍未验证；Build38/Build39/旧 Build40 的通过状态不能迁移到本轮候选。
-- **r8/r9/r10/r11/r12/r13/r14 的结果均不得迁移到 r15。** r8 run-01 保存/重开失败且 run-02 未运行；r9 两组 offline 通过但真实 formal-live 9/17 后 content_overflow；r10 两组 offline 通过但真实 formal-live 8/17 后首次 PPTX 导出 panel inactive/non-key，15/14/1；r11 G04 实测仅 5/6 POST；r12 Node 回归有 12 项旧 fixture 失败；r13 native gates 因 shipped-lifecycle AX panel discovery 超时而 10/11；r14 的本地回归、两组 offline、identity 与 11/11 secret-free native gates 通过，但 G04 实际只观察到 5 条 POST 并以 stale-context 超时失败。
-- **r14 真实 Qwen formal-live（17 请求）未启动。** r14 invalid-key 1/1 通过，G04 supplemental gate 在 5/6 POST 后失败，没有重试；r15 的 invalid-key、G04 六请求和 formal-live 均待新候选验收。r9 的 9/17 content_overflow、r7 的 11/17 unsupported_body 与 r6 的 8/17 失败同样只作历史。
-- **r14 已通过 11 门 secret-free native gates（11/11、320/320）；SA 72/80、四格式真实发布门、Reader 外部打开和 GitHub CI 尚未完成。** r11 的 11/11、319/319 只属 r11 历史，不能迁移；r3 的 11/11 更早已明确 releaseBinding=not_valid_for_r4，不得复用为 r4–r15 证据。当前 release privacy scan 仍标记 blocked；配对标记的分类没有发现有效私钥 payload，但不能把 scanner 状态改写成 pass。
+- **r8/r9/r10/r11/r12/r13/r14/r15 的结果均不得迁移到 r16。** r8 run-01 保存/重开失败且 run-02 未运行；r9 两组 offline 通过但真实 formal-live 9/17 后 content_overflow；r10 两组 offline 通过但真实 formal-live 8/17 后首次 PPTX 导出 panel inactive/non-key，15/14/1；r11 G04 实测仅 5/6 POST；r12 Node 回归有 12 项旧 fixture 失败；r13 native gates 因 shipped-lifecycle AX panel discovery 超时而 10/11；r14 的本地回归、两组 offline、identity 与 11/11 secret-free native gates 通过，但 G04 实际只观察到 5 条 POST 并以 stale-context 超时失败。 r15 本地回归、identity/update、两组 offline 与 secret-free gates 通过，但 G04 因 20 秒等待超时仅保留 5 条 POST 记录、4 条 outcomes，formal-live 未启动。
+- **r15 真实 Qwen formal-live（17 请求）未启动。** r15 invalid-key 1/1 通过；G04 supplemental 在 stale-success 被捕获前超时，5 条 POST 记录、4 条 outcomes，且观察等待继承 20 秒默认值而非此前 90 秒；无自动重试。任何 r16 真实组结果须来自获准后在同一冻结候选和 harness 上的新运行。r9 的 9/17 content_overflow、r7 的 11/17 unsupported_body 与 r6 的 8/17 失败同样只作历史。
+- **r15 已通过 11 门 secret-free native gates（11/11、319/319）。** SA 72/80、四格式真实发布门、Reader 外部打开和 GitHub CI 尚未完成；r15 release privacy scan remains blocked by one paired marker in bundled LibreOffice. Fresh classification found zero valid Base64 private-key payloads and identical runtime/App/ZIP bytes, but scanner status remains blocked. r11 的 11/11、319/319 只属 r11 历史，不能迁移；r3 的 11/11 更早已明确 releaseBinding=not_valid_for_r4，不得复用为 r4–r16 证据。
 - **r5 修复后的导出同步 harness 未在 r5 端到端重跑 formal-offline。** r5 只有聚焦/全量单元测试、静态契约、`tsc` 与独立 scratch 的 Release 编译；r5 的 `run-03-repro` 通过绑定的是旧 harness 字节。B2/B3/P2/P4 已在代码、确定性单元/负例与静态契约层闭环，worker 回执、实际文件计数与 notice 中性后来由 r6/r7 的新 harness 离线运行证明；r8 的同一 harness 也完成了这些导出验证，但 r8 run-01 随后在保存/重开处失败；r9 随后用自己的 r9 harness 在两组 formal-offline 中通过了这些断言。不能把 r5 单元/静态结果写成一次完整离线通过。r5 的 `run-01-nonempty` 仍保留为 harness 竞态失败记录，r6/r7/r8/r9 结果只以各自新证据为准。
 - **权威本机冻结候选 verifier 未运行**：`scripts/release-verify.mjs --local-frozen-candidate` 没有 `verified` 回执，因此不能写"验收通过"。
 - **GitHub CI 未通过**（`githubCiVerified=false`）：此前 Actions 受账单/支付限额阻断，不能宣称 CI 已恢复。
@@ -266,7 +270,7 @@ export MAVISO_YTDLP_PATH="$PWD/dist/runtime/bin/yt-dlp"
 
 ## 7. 上一候选的 App 级 Keychain 恢复证据（历史，不可迁移）
 
-以下证据属于**更早的 Build40 候选**（`candidate-build40-20261201`，sourceCommit `f7be324`），不是当前 `candidate-build40-20261204-final-r15` 的证据。保留它们是为了可追溯，不是为了给本轮候选背书：
+以下证据属于**更早的 Build40 候选**（`candidate-build40-20261201`，sourceCommit `f7be324`），不是当前 `candidate-build40-20261204-final-r16` 的证据。保留它们是为了可追溯，不是为了给本轮候选背书：
 
 - 受控恢复套件 21/0、真实 App 的只读凭据状态回读、scoped real-SecItem fixture 的正常/attempting-cleanup/collision-cleanup-refused 场景，以及清理证明，都记录在 `artifacts/build40/native-recovery/`。
 - 这些证据绑定的 App 可执行文件哈希属于上一候选的 `CANDIDATE.json`；本轮 App 已重新构建，字节不同，**不能复用**。
@@ -277,7 +281,7 @@ export MAVISO_YTDLP_PATH="$PWD/dist/runtime/bin/yt-dlp"
 ## 8. 身份一致性检查
 
 ```sh
-node scripts/build40-identity-check.mjs          # 当前默认：artifacts/candidate-build40-20261204-final-r15
+node scripts/build40-identity-check.mjs          # 当前默认：artifacts/candidate-build40-20261204-final-r16
 node scripts/build40-identity-check.mjs --json
 node scripts/build40-identity-check.mjs --candidate-dir artifacts/candidate-build40-<date> \
   --app <retained-exe> --zip <retained-zip>   # 仅复核历史冻结的留存字节
@@ -285,7 +289,7 @@ node scripts/build40-identity-check.mjs --candidate-dir artifacts/candidate-buil
 
 只读、离线、不启动 App。它会：
 
-1. 默认模式确认候选目录是本轮 r15 重冻结目录，并只哈希当前 `dist` 的 App 与 ZIP；
+1. 默认模式确认候选目录是本轮 r16 重冻结目录，并只哈希当前 `dist` 的 App 与 ZIP；
 2. 历史模式（显式 `--candidate-dir` 且不是当前目录）**绝不回退到当前 `dist`**：必须提供候选目录内留存的 `Maviso.app/Contents/MacOS/Maviso` 与 `Maviso-macos26-arm64.zip`，或用 `--app`/`--zip` 显式指定留存字节；两者缺失、只给一个、或指向当前 `dist` 路径时明确 fail-closed；
 3. 重新计算被绑定候选的 App 可执行文件与 ZIP 的 SHA-256，与 `CANDIDATE.json` 比对；
 4. 读取 `source-snapshot.json`，**重算** `MAVISO-SOURCE-SNAPSHOT` 摘要与文件数；
@@ -296,18 +300,18 @@ node scripts/build40-identity-check.mjs --candidate-dir artifacts/candidate-buil
 9. 确认文档里没有把 Build38 / Build39 的证据写成 Build40 的通过；
 10. 确认本文档声明了 controlled ≠ actual SecItem、物理锁屏未测，以及没有物理点击生成按钮。
 
-任一项不满足即以非零码退出。r15 冻结后的原始输出目标为 `artifacts/build40-final-r15-formal-offline/evidence/identity-check-r15.json`；r14 历史输出保留在 `artifacts/build40-final-r14-formal-offline/evidence/`；r13 历史输出保留在 `artifacts/build40-final-r13-formal-offline/evidence/`；r11 历史输出 `artifacts/build40-final-r11-formal-offline/evidence/identity-check-r11-final.json` 已通过 26/26。历史复核必须显式绑定实际留存字节，原始字节缺失时 fail-closed 披露，绝不回退当前 `dist`。失败即视为身份不一致，必须先修正再继续。
+任一项不满足即以非零码退出。r16 冻结后的原始输出目标为 `artifacts/build40-final-r16-formal-offline/evidence/identity-check-r16.json`；r15 历史输出保留在 `artifacts/build40-final-r15-formal-offline/evidence/`；r14 历史输出保留在 `artifacts/build40-final-r14-formal-offline/evidence/`；r13 历史输出保留在 `artifacts/build40-final-r13-formal-offline/evidence/`；r11 历史输出 `artifacts/build40-final-r11-formal-offline/evidence/identity-check-r11-final.json` 已通过 26/26。历史复核必须显式绑定实际留存字节，原始字节缺失时 fail-closed 披露，绝不回退当前 `dist`。失败即视为身份不一致，必须先修正再继续。
 
 历史 r10 复核必须显式绑定 `artifacts/build40-final-r11-formal-offline/retained-r10-bytes/` 中冻结前从匹配 r10 CANDIDATE 的 dist 逐字节留存的 App executable 与 ZIP；不得使用重建后的当前 `dist`。历史 r9 ZIP 缺口继续 fail-closed，不能用 r10/r11 字节补齐。
 
-## 9. G04 native contract（r15 尚未执行）
+## 9. G04 native contract（r16 待执行）
 
-GenerationRaceGate.swift 与 release-verify.mjs --generation-race 按以下完整合同验收：prior、cancelled、cancelRetry、duplicate、stale、fresh 各对应一条按序 POST，观察计数依次为 1…6；generationRace.http 的 method/path/count 与六项 generationRace.httpOutcomes 必须按序匹配。取消前必须观察到 cancelled 的真实 dispatch。取消重试须使用同一输入快照（版本与 SHA-256 相同），同时使用不同 requestId/taskId；取消前后注入的两次迟到完成都必须保持 HTTP 增量为 0，第二次还必须保留 retry preview。重复提交的第二次点击 HTTP 增量为 0；stale/fresh 结果分别绑定对应快照。总计七个 task dispatch、六个 model request、一个本地 regeneration；本地 regeneration 的 task 增量为 1，model 与 HTTP 增量均为 0。r14 supplemental G04 真实门观察到 5/6 POST 后因 stale-context 超时失败，formal-live 未启动；r15 必须在新冻结候选上重新执行完整合同，六条 POST 限制和 Keychain 清理证据均须由原始记录验证。secret-free native gate 不包含 G04 supplemental 真实请求。
+GenerationRaceGate.swift 与 release-verify.mjs --generation-race 按以下完整合同验收：prior、cancelled、cancelRetry、duplicate、stale、fresh 各对应一条按序 POST，观察计数依次为 1…6；generationRace.http 的 method/path/count 与六项 generationRace.httpOutcomes 必须按序匹配。取消前必须观察到 cancelled 的真实 dispatch。取消重试须使用同一输入快照（版本与 SHA-256 相同），同时使用不同 requestId/taskId；取消前后注入的两次迟到完成都必须保持 HTTP 增量为 0，第二次还必须保留 retry preview。重复提交的第二次点击 HTTP 增量为 0；stale/fresh 结果分别绑定对应快照。总计七个 task dispatch、六个 model request、一个本地 regeneration；本地 regeneration 的 task 增量为 1，model 与 HTTP 增量均为 0。r15 supplemental G04 记录 5 条 POST、4 条 outcomes，并因 stale-success wait 落入 20 秒默认等待（此前任务成功等待为 90 秒）而在成功事件捕获前超时；formal-live 未启动。r16 必须在新冻结候选上重新执行完整合同，六条 POST 限制和 Keychain 清理证据均须由原始记录验证。secret-free native gate 不包含 G04 supplemental 真实请求。
 
 ## 10. 交接状态与限制
 
-- r8 的 App 与可信 Release harness 重建、identity/update 与完整回归已完成，但 formal-offline run-01 在保存/重开场景失败、run-02 未运行；r8 结果只作历史并保留在 `artifacts/build40-final-r8-formal-offline/`。r9 完成自身重冻结、完整回归与两组 formal-offline，但真实 formal-live 在 9/17 次请求后以 `content_overflow` 失败，因此 r9 不是通过候选；r9 历史结果保留在 `artifacts/build40-final-r9-formal-offline/` 与 `artifacts/build40-final-r9-real-model/`。r10 完成自身 offline 重冻结，但真实 formal-live 的导出 panel 失败现场保留在 `artifacts/build40-final-r10-real-model/`，其结果只作历史。r11 的 App/harness 重建、freeze、完整回归、identity/update 与两组 formal-offline 均完成；其真实组 G04 因 5/6 POST 不满足合同而失败。r12 完成 App/build/identity，但 12/772 Node 回归失败，且未启动 offline/UI gates。r13 完成自身构建、identity、完整本地回归与两组 formal-offline，11 门 native gates 10/11 通过但 lifecycle AX 遍历超时；其失败报告、独立 verifier 与清理结果保留在 r13 原目录。r14 完成冻结、本地回归、identity/update、两组 formal-offline 与 11/11 secret-free gates；invalid-key 通过，G04 因 5/6 POST stale-context timeout 失败，formal-live 未开始，原始 evidence 保留在 r14 目录。**r15 构建、冻结、回归与验收尚未执行。**
+- r8 的 App 与可信 Release harness 重建、identity/update 与完整回归已完成，但 formal-offline run-01 在保存/重开场景失败、run-02 未运行；r8 结果只作历史并保留在 `artifacts/build40-final-r8-formal-offline/`。r9 完成自身重冻结、完整回归与两组 formal-offline，但真实 formal-live 在 9/17 次请求后以 `content_overflow` 失败，因此 r9 不是通过候选；r9 历史结果保留在 `artifacts/build40-final-r9-formal-offline/` 与 `artifacts/build40-final-r9-real-model/`。r10 完成自身 offline 重冻结，但真实 formal-live 的导出 panel 失败现场保留在 `artifacts/build40-final-r10-real-model/`，其结果只作历史。r11 的 App/harness 重建、freeze、完整回归、identity/update 与两组 formal-offline 均完成；其真实组 G04 因 5/6 POST 不满足合同而失败。r12 完成 App/build/identity，但 12/772 Node 回归失败，且未启动 offline/UI gates。r13 完成自身构建、identity、完整本地回归与两组 formal-offline，11 门 native gates 10/11 通过但 lifecycle AX 遍历超时；其失败报告、独立 verifier 与清理结果保留在 r13 原目录。r14 完成冻结、本地回归、identity/update、两组 formal-offline 与 11/11 secret-free gates；invalid-key 通过，G04 因 5/6 POST stale-context timeout 失败，formal-live 未开始，原始 evidence 保留在 r14 目录。r15 已冻结；本地回归、identity/update、两组 formal-offline 与 11/11 secret-free gates 通过，但 G04 只有 5 条 POST 记录、4 条 outcomes 并在成功事件捕获前超时，formal-live 未启动。r16 构建、冻结、回归与验收尚未执行。
 - 未推送、未触发 CI、未创建 tag、未发布。
 - 未修改系统锁屏设置，未绕过任何权限。
-- r14 未运行真实 Qwen formal-live；只运行 invalid-key 1 次与 G04 supplemental，后者 5/6 POST 失败，无自动重试。任何 r15 的真实组结果须来自获准后在同一冻结候选和 harness 上的新运行。
-- 证据索引：r11 的完整回归、identity 与两组 formal-offline 见 `artifacts/build40-final-r11-formal-offline/`；r12 Node 回归失败记录见 `artifacts/build40-final-r12-formal-offline/evidence/`；r13 回归、identity、offline 与 native-gate 失败分别保留在 `artifacts/build40-final-r13-formal-offline/`、`artifacts/build40-final-native-r13/` 与 `artifacts/build40-final-native-gates-r13/`。r14 回归、identity、offline 与 native gate 及 G04 失败证据保留在 r14 原始目录。r15 新证据只写入 `artifacts/build40-final-r15-formal-offline/`、`artifacts/build40-final-native-r15/` 与 `artifacts/build40-final-native-gates-r15/`。r10 历史 offline 与真实导出 panel 失败分别在 `artifacts/build40-final-r10-formal-offline/`、`artifacts/build40-final-r10-real-model/`。**r9 及更早历史结果均不得迁移**；r9/r8/r7/r6/r5/r4/r3/r2 的历史路径保持不动。
+- r15 未运行真实 Qwen formal-live；只运行 invalid-key 1 次与 G04 supplemental，后者记录 5 条 POST、4 条 outcomes 并在 20 秒默认 stale-success 等待后失败，无自动重试。任何 r16 的真实组结果须来自获准后在同一冻结候选和 harness 上的新运行。
+- 证据索引：r11 的完整回归、identity 与两组 formal-offline 见 `artifacts/build40-final-r11-formal-offline/`；r12 Node 回归失败记录见 `artifacts/build40-final-r12-formal-offline/evidence/`；r13 回归、identity、offline 与 native-gate 失败分别保留在 `artifacts/build40-final-r13-formal-offline/`、`artifacts/build40-final-native-r13/` 与 `artifacts/build40-final-native-gates-r13/`。r14 回归、identity、offline 与 native gate 及 G04 失败证据保留在 r14 原始目录。r15 历史证据保留在其原始 r15 目录；r16 新证据只写入各自全新的 r16 目录。r10 历史 offline 与真实导出 panel 失败分别在 `artifacts/build40-final-r10-formal-offline/`、`artifacts/build40-final-r10-real-model/`。**r9 及更早历史结果均不得迁移**；r9/r8/r7/r6/r5/r4/r3/r2 的历史路径保持不动。

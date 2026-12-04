@@ -17,6 +17,11 @@ public enum AcceptanceEvidence {
         return events.enumerated().allSatisfy{index,event in event["count"] as? Int==index+1 && event["maximum"] as? Int==17}
     }
 
+    public static func generationRaceUnobservedOutcomeCounts(http:[[String:Any]],outcomes:[[String:Any]])->[Int]{
+        let outcomeCounts=Set(outcomes.compactMap{$0["count"] as? Int})
+        return http.compactMap{$0["count"] as? Int}.filter{!outcomeCounts.contains($0)}
+    }
+
     public static func generationRaceInputSnapshotSHA256(_ snapshot:Any)->String?{
         guard JSONSerialization.isValidJSONObject(snapshot),let data=try? JSONSerialization.data(withJSONObject:snapshot,options:[.sortedKeys]) else{return nil}
         return SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()

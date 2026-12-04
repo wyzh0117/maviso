@@ -66,4 +66,11 @@ final class AcceptanceEvidenceTests:XCTestCase{
         XCTAssertFalse(AcceptanceEvidence.hasExactGenerationRaceLedger(http:http,outcomes:outcomes,realNetworkRequests:6,counts:counts,scenarios:localDispatch))
     }
 
+    func testGenerationRaceFailureCaptureListsDispatchesWithoutOutcomes(){
+        let http=(1...5).map{["count":$0,"maximum":6,"method":"POST","path":"/compatible-mode/v1/chat/completions"] as [String:Any]}
+        let outcomes=(1...4).map{["count":$0,"maximum":6,"method":"POST","path":"/compatible-mode/v1/chat/completions"] as [String:Any]}
+        XCTAssertEqual(AcceptanceEvidence.generationRaceUnobservedOutcomeCounts(http:http,outcomes:outcomes),[5])
+        XCTAssertEqual(AcceptanceEvidence.generationRaceUnobservedOutcomeCounts(http:Array(http.prefix(4)),outcomes:outcomes),[])
+    }
+
 }
