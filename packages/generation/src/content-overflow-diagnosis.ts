@@ -82,7 +82,7 @@ export function diagnoseContentOverflow(request:GenerationRequest,plan:Generatio
   for(let itemIndex=0;itemIndex<content.elements.length;itemIndex++){
    const isActual=index===pageIndex&&itemIndex===actual.itemIndex,measurement=isActual?actual.measurement:measureElement(content.elements[itemIndex],width,design,media),itemY=isActual?actual.y:y,h=measurement.h;
    if(itemY+h>max){const item=makeItem(content,index,itemIndex,itemY,max,design.lineHeight,measurement,media,!isActual);overflowItems.push(item);total++;if(isActual)actualItem=item;}
-   y+=h+.16;
+   y+=h+design.itemGapAfter;
   }
   if(overflowItems.length){const ids=[...content.page.blockIds,...content.page.mediaIds,...content.page.sourceIds];allPages.push({pageId:bounded(content.page.id),pageIndex:index,planLayout:bounded(content.page.layout,40),bodyCount:content.page.body.length,itemCount:content.elements.length,blockIds:content.page.blockIds.slice(0,40).map(id=>bounded(id)),mediaIds:content.page.mediaIds.slice(0,40).map(id=>bounded(id)),sourceIds:content.page.sourceIds.slice(0,40).map(id=>bounded(id)),idsTruncated:content.page.blockIds.length>40||content.page.mediaIds.length>40||content.page.sourceIds.length>40||ids.length>120,title,contentStartY,availableHeight:max-contentStartY,projectedFinalY:y,overflowItems});}
  }
@@ -93,8 +93,8 @@ export function diagnoseContentOverflow(request:GenerationRequest,plan:Generatio
  return{
   schema:CONTENT_OVERFLOW_SCHEMA,capturedAt:(options.now?.()??new Date()).toISOString(),code:'content_overflow',requestId:bounded(request.id,200),inputVersion:request.snapshot.version,format:request.brief.format,targetPages:request.brief.targetPages,pageCount:pages.length,
   collection:{mode:'original-throw-plus-pure-projected-replay',algorithm:CONTENT_OVERFLOW_ALGORITHM,algorithmVersion:1,unit:'inch',projectedReplay:true},
-  guard:{version:CONTENT_OVERFLOW_GUARD,comparison:'endY > maxContentY',maxContentY:max,itemGapAfter:.16},
-  layout:{officeDocument,pageWidth:design.width,pageHeight:design.height,margin:design.margin,contentX:officeDocument?.75:design.margin,contentWidth:width,titleY:.45,titleGapAfter:.34,maxContentY:max,footerY:officeDocument?10.1:6.82,itemGapAfter:.16,fontFamily:bounded(design.font),titlePt:design.titleSize,bodyPt:design.bodySize,headingPt:design.bodySize+2,tablePt:design.tableSize,captionPt:design.captionSize,footerPt:design.footerSize,lineHeight:design.lineHeight},
+  guard:{version:CONTENT_OVERFLOW_GUARD,comparison:'endY > maxContentY',maxContentY:max,itemGapAfter:design.itemGapAfter},
+  layout:{officeDocument,pageWidth:design.width,pageHeight:design.height,margin:design.margin,contentX:officeDocument?.75:design.margin,contentWidth:width,titleY:.45,titleGapAfter:.34,maxContentY:max,footerY:officeDocument?10.1:6.82,itemGapAfter:design.itemGapAfter,fontFamily:bounded(design.font),titlePt:design.titleSize,bodyPt:design.bodySize,headingPt:design.bodySize+2,tablePt:design.tableSize,captionPt:design.captionSize,footerPt:design.footerSize,lineHeight:design.lineHeight},
   firstFailure:actualItem,pages:retainedPages,totalOverflowItems:total,overflowItemsTruncated:selectedItems.size<total,pagesTruncated:selectedPages.length<allPages.length,
   unevaluatedTail:{itemsAfterFirstFailureNotActuallyLaidOut:Math.max(0,actual.content.elements.length-actual.itemIndex-1),pagesAfterFirstFailureNotActuallyLaidOut:Math.max(0,pages.length-pageIndex-1),firstUncheckedPageIndex:pageIndex+1<pages.length?pageIndex+1:null},
   truncated:false,limits:{maxPages:MAX_OVERFLOW_PAGES,maxOverflowItems:MAX_OVERFLOW_ITEMS,maxTableCellsPerItem:MAX_TABLE_CELLS,maxTableRowsPerItem:MAX_TABLE_ROWS,maxEvidenceIdsPerItem:3,maxWindowChars:MAX_OVERFLOW_WINDOW_CHARS,maxFileBytes:MAX_CONTENT_OVERFLOW_DIAGNOSIS_BYTES},

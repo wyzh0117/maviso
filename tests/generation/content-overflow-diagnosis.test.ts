@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,readdir,rm} from 'node:fs/promises';
+import {mkdtemp,readdir,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {GenerationError,generate,renderGeneration} from '../../packages/generation/src/index.ts';
-import {designFor,layoutPage,textHeight} from '../../packages/generation/src/renderers.ts';
+import {designFor,documentLayoutDesign,layoutPage,textHeight,type LayoutOverflowObservation} from '../../packages/generation/src/renderers.ts';
 import {materialize} from '../../packages/generation/src/content.ts';
 import {validatePlan} from '../../packages/generation/src/planning.ts';
 import type {ContentOverflowDiagnosis} from '../../packages/generation/src/content-overflow-diagnosis.ts';
@@ -26,6 +26,13 @@ function compositeFixture():{request:GenerationRequest;plan:GenerationPlan}{
  const pages=[page(0,[0,110,220,330].map(start=>request.snapshot.subtitle!.slice(start,start+110)),['block-composite']),page(1,[request.snapshot.subtitle!.slice(600,620)]),...Array.from({length:4},(_,index)=>page(index+2,[request.snapshot.subtitle!.slice(620+index*10,630+index*10)]))];pages[5].mediaIds=['block-media'];
  const plan:GenerationPlan={title:'合成布局',pages};
  return{request,plan};
+}
+function nearBoundaryFixture():{request:GenerationRequest;plan:GenerationPlan}{
+ const request=sampleRequest(),blockId='block-r17-shape';request.brief.targetPages=6;request.brief.requiredBlockIds=[blockId];request.snapshot.subtitle='甲'.repeat(700);request.snapshot.media=[];
+ const table=(text:string)=>'<table><tbody><tr><td>'+text+'</td></tr></tbody></table>';
+ request.snapshot.sections[0].blocks=[{id:blockId,kind:'paragraph',sourceId:'source-a',html:'<p>'+'甲'.repeat(50)+'</p>'+table('甲'.repeat(60))+'<p>'+'甲'.repeat(88)+'</p>'+table('甲'.repeat(109))+'<p>'+'i'.repeat(62)+'</p>'}];
+ const pages=Array.from({length:6},(_,index)=>({id:'page-'+(index+1),title:'海运',body:[request.snapshot.subtitle!.slice(index,index+1)],blockIds:index===2?[blockId]:[],sourceIds:[],mediaIds:[],layout:index===2?'table' as const:'text' as const}));
+ return{request,plan:{title:'海运入门',pages}};
 }
 async function root(t:any){const directory=await mkdtemp(join(tmpdir(),'maviso-content-overflow-'));t.after(()=>rm(directory,{recursive:true,force:true}));return directory;}
 async function capture(t:any,request:GenerationRequest,plan:GenerationPlan,callback?:(value:ContentOverflowDiagnosis)=>void){
@@ -132,13 +139,34 @@ test('fresh generated PPTX moves whole blocks within six pages while edited and 
  assert.equal(result.plan.pages.length,6);assert.deepEqual(result.plan.pages.map(page=>[page.id,page.title,page.body,page.sourceIds,page.mediaIds,page.layout]),originalPages.map(page=>[page.id,page.title,page.body,page.sourceIds,page.mediaIds,page.layout]));
  assert.deepEqual(result.plan.pages.flatMap(page=>page.blockIds),fixture.plan.pages.flatMap(page=>page.blockIds));assert.deepEqual(result.plan.pages[0].blockIds,[]);assert.deepEqual(result.plan.pages[1].blockIds,['block-composite']);
  const finalPages=materialize(fixture.request,result.plan);assert.deepEqual(finalPages[1].sources.map(source=>source.id),['source-a']);assert.ok(finalPages[1].elements.some(element=>element.kind==='table'));assert.ok(finalPages[1].elements.some(element=>element.kind==='text'&&element.role==='quote'));assert.ok(finalPages[1].elements.some(element=>element.kind==='media'&&element.mediaId==='block-media'&&element.blockId==='block-composite'));assert.ok(finalPages[5].elements.some(element=>element.kind==='media'&&element.mediaId==='block-media'&&!element.blockId));
- assert.ok(result.outputs.some(output=>output.kind==='pptx'));assert.equal(result.previewPaths.length,6);
+ assert.ok(result.outputs.some(output=>output.kind==='pptx'));assert.equal(result.previewPaths.length,6);assert.ok((await readFile(join(directory,result.styleGuidePath!),'utf8')).includes('内容块间距 0.16 英寸'));
 
- const edited=compositeFixture(),editedDirectory=await root(t);(edited.request as GenerationRequest&{plan?:GenerationPlan}).plan=edited.plan;let editedModelCalls=0;
- await assert.rejects(generate(edited.request,{complete:async()=>{editedModelCalls++;throw new Error('edited plan must not call model');}},generationOptionsForTests({documentRoot:editedDirectory,outputDir:'edited-plan'})),(error:any)=>error instanceof GenerationError&&error.code==='content_overflow');assert.equal(editedModelCalls,0);assert.deepEqual(await readdir(editedDirectory),[]);
+ const edited=compositeFixture(),editedDirectory=await root(t);(edited.request as GenerationRequest&{plan?:GenerationPlan}).plan=edited.plan;let editedModelCalls=0,editedDiagnosis:ContentOverflowDiagnosis|undefined;
+ await assert.rejects(generate(edited.request,{complete:async()=>{editedModelCalls++;throw new Error('edited plan must not call model');}},generationOptionsForTests({documentRoot:editedDirectory,outputDir:'edited-plan',onContentOverflow:value=>{editedDiagnosis=value;}})),(error:any)=>error instanceof GenerationError&&error.code==='content_overflow');assert.equal(editedModelCalls,0);assert.equal(editedDiagnosis?.layout.itemGapAfter,.16);assert.deepEqual(await readdir(editedDirectory),[]);
 
  const impossible=compositeFixture();impossible.request.snapshot.sections[0].blocks[0].html='<blockquote>'+'国'.repeat(2000)+'</blockquote>';const impossibleDirectory=await root(t);let diagnosis:ContentOverflowDiagnosis|undefined;
- await assert.rejects(generate(impossible.request,{complete:async()=>({text:JSON.stringify(impossible.plan),finishReason:'stop',model:'synthetic'})},generationOptionsForTests({documentRoot:impossibleDirectory,outputDir:'indivisible-overflow',onContentOverflow:value=>{diagnosis=value;}})),(error:any)=>error instanceof GenerationError&&error.code==='content_overflow');assert.equal(diagnosis?.firstFailure.origin.blockId,'block-composite');assert.deepEqual(await readdir(impossibleDirectory),[]);
+ await assert.rejects(generate(impossible.request,{complete:async()=>({text:JSON.stringify(impossible.plan),finishReason:'stop',model:'synthetic'})},generationOptionsForTests({documentRoot:impossibleDirectory,outputDir:'indivisible-overflow',onContentOverflow:value=>{diagnosis=value;}})),(error:any)=>error instanceof GenerationError&&error.code==='content_overflow');assert.equal(diagnosis?.firstFailure.origin.blockId,'block-composite');assert.equal(diagnosis?.layout.itemGapAfter,.16);assert.deepEqual(await readdir(impossibleDirectory),[]);
+});
+
+test('fresh near-boundary PPTX compacts one measured gap; render-only and supplied plans keep 0.16in',async t=>{
+ const fixture=nearBoundaryFixture(),validated=validatePlan(fixture.plan,fixture.request),baseline=materialize(fixture.request,validated),design=designFor(fixture.request,validated),page=baseline[2];let actual:LayoutOverflowObservation|undefined;
+ assert.equal(page.page.body.length,1);assert.equal(page.page.blockIds.length,1);assert.equal(page.page.mediaIds.length,0);assert.equal(page.elements.length,6);assert.equal(page.elements.at(-1)?.kind,'text');assert.equal((page.elements.at(-1) as any).role,'body');assert.equal((page.elements.at(-1) as any).text.length,62);
+ assert.equal(design.itemGapAfter,.16);assert.throws(()=>layoutPage(page,design,new Map(),false,value=>{actual=value;}),(error:any)=>error.code==='content_overflow');assert.equal(actual?.itemIndex,5);assert.ok(Math.abs(actual!.y+actual!.measurement.h-6.7125)<1e-9);assert.equal(actual!.maxContentY,6.65);
+ const compactDesign={...design,itemGapAfter:.14},compactLayout=layoutPage(page,compactDesign,new Map());assert.ok(compactLayout.items.at(-1)!.y+compactLayout.items.at(-1)!.h<=6.65);assert.ok(compactLayout.items.at(-1)!.y+compactLayout.items.at(-1)!.h>6.60);
+ const directory=await root(t),result=await generate(fixture.request,{complete:async()=>({text:JSON.stringify(fixture.plan),finishReason:'stop',model:'synthetic'})},generationOptionsForTests({documentRoot:directory,outputDir:'near-boundary',sofficePath:join(process.cwd(),'dist/runtime/bin/soffice')}));
+ assert.deepEqual(result.plan.pages,fixture.plan.pages);assert.equal(result.previewPaths.length,6);assert.ok(result.outputs.some(output=>output.kind==='pptx'));assert.ok((await readFile(join(directory,result.styleGuidePath!),'utf8')).includes('内容块间距 0.14 英寸'));
+
+ const renderOnlyDirectory=await root(t);let renderOnlyDiagnosis:ContentOverflowDiagnosis|undefined;
+ await assert.rejects(renderGeneration(fixture.request,validated,{documentRoot:renderOnlyDirectory,outputDir:'render-only',onContentOverflow:value=>{renderOnlyDiagnosis=value;}}),(error:any)=>error instanceof GenerationError&&error.code==='content_overflow');assert.equal(renderOnlyDiagnosis?.firstFailure.itemIndex,5);assert.equal(renderOnlyDiagnosis?.layout.itemGapAfter,.16);assert.deepEqual(await readdir(renderOnlyDirectory),[]);
+
+ const manual=nearBoundaryFixture(),manualDirectory=await root(t);(manual.request as GenerationRequest&{plan?:GenerationPlan}).plan=manual.plan;let manualCalls=0,manualDiagnosis:ContentOverflowDiagnosis|undefined;
+ await assert.rejects(generate(manual.request,{complete:async()=>{manualCalls++;throw new Error('manual plan must not call model');}},generationOptionsForTests({documentRoot:manualDirectory,outputDir:'manual-plan',onContentOverflow:value=>{manualDiagnosis=value;}})),(error:any)=>error instanceof GenerationError&&error.code==='content_overflow');assert.equal(manualCalls,0);assert.equal(manualDiagnosis?.layout.itemGapAfter,.16);assert.deepEqual(await readdir(manualDirectory),[]);
+
+ const officeRequest=sampleRequest('html'),officeBlockId='block-office-gap';officeRequest.brief.targetPages=6;officeRequest.brief.requiredBlockIds=[officeBlockId];officeRequest.snapshot.subtitle='甲'.repeat(700);officeRequest.snapshot.media=[];
+ const officeRows=[83,83,124,124,124].map(length=>'<tr><td>'+'甲'.repeat(length)+'</td></tr>').join('');officeRequest.snapshot.sections[0].blocks=[{id:officeBlockId,kind:'paragraph',sourceId:'source-a',html:'<p>'+'甲'.repeat(40)+'</p><table><tbody>'+officeRows+'</tbody></table><p>'+'甲'.repeat(80)+'</p><p>'+'甲'.repeat(80)+'</p><p>'+'i'.repeat(62)+'</p>'}];
+ const officePages=Array.from({length:6},(_,index)=>({id:'office-'+(index+1),title:'海运',body:[officeRequest.snapshot.subtitle!.slice(index,index+1)],blockIds:index===2?[officeBlockId]:[],sourceIds:[],mediaIds:[],layout:index===2?'table' as const:'text' as const})),officePlan:GenerationPlan={title:'海运入门',pages:officePages},officeDirectory=await root(t);let officeDiagnosis:ContentOverflowDiagnosis|undefined;
+ await assert.rejects(generate(officeRequest,{complete:async()=>({text:JSON.stringify(officePlan),finishReason:'stop',model:'synthetic'})},generationOptionsForTests({documentRoot:officeDirectory,outputDir:'office-gap',onContentOverflow:value=>{officeDiagnosis=value;}})),(error:any)=>error instanceof GenerationError&&error.code==='content_overflow');assert.equal(officeDiagnosis?.layout.officeDocument,true);assert.equal(officeDiagnosis?.layout.itemGapAfter,.16);assert.deepEqual(await readdir(officeDirectory),[]);
+ assert.equal(documentLayoutDesign(designFor(officeRequest,officePlan)).itemGapAfter,.16);
 });
 
 test('successful generation never invokes the formal overflow callback',async t=>{

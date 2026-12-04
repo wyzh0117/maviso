@@ -16,9 +16,10 @@ export type {ContentOverflowDiagnosis} from './content-overflow-diagnosis.ts';
 import type {PlanningOptions} from './reference-images.ts';
 export interface RenderOptions extends PlanningOptions {documentRoot:string;outputDir:string;sofficePath?:string;ffmpegPath?:string;pdfRendererPath?:string;signal?:AbortSignal;onProgress?:(stage:string)=>void;onContentOverflow?:(diagnosis:ContentOverflowDiagnosis)=>void}
 async function ensureParent(root:string,destination:string):Promise<void>{const rel=path.relative(root,path.dirname(destination));let current=root;for(const segment of rel.split(path.sep).filter(Boolean)){current=path.join(current,segment);try{const stat=await fs.lstat(current);if(!stat.isDirectory()||stat.isSymbolicLink())fail('unsafe_output','Output path crosses a symlink or non-directory.');}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;await fs.mkdir(current);}}}
-function generatedPptxPlanThatFits(request:GenerationRequest,plan:GenerationPlan,pages:PageContent[],blocks:Map<string,{review?:string}>,media:Map<string,PreparedMedia>,design:Design):GenerationPlan{
+const COMPACT_PPTX_ITEM_GAP_AFTER=.14;
+function generatedPptxPlanThatFits(request:GenerationRequest,plan:GenerationPlan,pages:PageContent[],blocks:Map<string,{review?:string}>,media:Map<string,PreparedMedia>,design:Design):GenerationPlan|undefined{
  let overflow=false;
- for(const page of pages)try{layoutPage(page,design,media);}catch(error){const code=(error as {code?:string})?.code;if(code==='content_overflow')overflow=true;else if(code==='source_overflow'||code==='title_overflow')return plan;else throw error;}
+ for(const page of pages)try{layoutPage(page,design,media);}catch(error){const code=(error as {code?:string})?.code;if(code==='content_overflow')overflow=true;else if(code==='source_overflow'||code==='title_overflow')return undefined;else throw error;}
  if(!overflow)return plan;
 
  const blockElements=new Map<string,Element[]>(),htmlById=new Map<string,string>();
@@ -44,27 +45,27 @@ function generatedPptxPlanThatFits(request:GenerationRequest,plan:GenerationPlan
  // ponytail: cap automatic packing at 1,000 block occurrences; larger repairs keep the strict overflow path.
  for(let pageIndex=0;pageIndex<candidate.pages.length-1;pageIndex++){
   const page=candidate.pages[pageIndex],status=fits(pageIndex,page.blockIds);
-  if(status===undefined)return plan;
+  if(status===undefined)return undefined;
   if(status)continue;
   const fixedContent=page.body.some(text=>text.trim())||page.mediaIds.length>0;
   const maxMove=page.blockIds.length-(fixedContent?0:1);
-  if(maxMove<=0)return plan;
+  if(maxMove<=0)return undefined;
   let low=1,high=maxMove,best=0;
-  while(low<=high){const count=Math.floor((low+high)/2),prefix=page.blockIds.slice(0,page.blockIds.length-count),fit=fits(pageIndex,prefix);if(fit===undefined)return plan;if(fit){best=count;high=count-1;}else low=count+1;}
-  if(!best||moved+best>1000)return plan;
+  while(low<=high){const count=Math.floor((low+high)/2),prefix=page.blockIds.slice(0,page.blockIds.length-count),fit=fits(pageIndex,prefix);if(fit===undefined)return undefined;if(fit){best=count;high=count-1;}else low=count+1;}
+  if(!best||moved+best>1000)return undefined;
   const suffix=page.blockIds.slice(page.blockIds.length-best),next=candidate.pages[pageIndex+1].blockIds;
-  if(suffix.some(id=>next.includes(id)))return plan;
+  if(suffix.some(id=>next.includes(id)))return undefined;
   page.blockIds=page.blockIds.slice(0,page.blockIds.length-best);candidate.pages[pageIndex+1].blockIds=[...suffix,...next];moved+=best;
  }
- if(!moved||JSON.stringify(candidate.pages.flatMap(page=>page.blockIds))!==JSON.stringify(blockOrder))return plan;
+ if(!moved||JSON.stringify(candidate.pages.flatMap(page=>page.blockIds))!==JSON.stringify(blockOrder))return undefined;
  for(const page of candidate.pages)delete page.review;
  const adjusted=validatePlan(candidate,request);
  const adjustedPages=materialize(request,adjusted);
- try{for(const page of adjustedPages)layoutPage(page,design,media);}catch(error){const code=(error as {code?:string})?.code;if(code==='content_overflow'||code==='source_overflow'||code==='title_overflow')return plan;throw error;}
+ try{for(const page of adjustedPages)layoutPage(page,design,media);}catch(error){const code=(error as {code?:string})?.code;if(code==='content_overflow'||code==='source_overflow'||code==='title_overflow')return undefined;throw error;}
  return adjusted;
 }
 async function renderGenerationInternal(input:GenerationRequest,inputPlan:GenerationPlan,options:RenderOptions,packFreshPptx:boolean):Promise<GenerationResult>{abort(options.signal);checkBinding(inputPlan,input);const request=snapshotRequest(input);let plan=validatePlan(inputPlan,request);const progress=(stage:string)=>{abort(options.signal);options.onProgress?.(stage);abort(options.signal);};progress('validating-input');const root=await fs.realpath(options.documentRoot);const destination=path.isAbsolute(options.outputDir)?path.resolve(options.outputDir):path.resolve(root,options.outputDir);if(!within(root,destination))fail('unsafe_output','Output directory must be inside documentRoot.');await ensureParent(root,destination);try{await fs.lstat(destination);fail('output_exists','Output destination already exists; choose a new request output directory.');}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}const stage=await fs.mkdtemp(path.join(path.dirname(destination),'.maviso-generation-'));let published=false;
- try{const selected=adopted(request);let pages=materialize(request,plan);const blocks=new Map(selected.blocks.map(block=>[block.id,block]));const usedMediaIds=new Set([...pages.flatMap(p=>p.elements.flatMap(e=>e.kind==='media'?[e.mediaId]:[])),...plan.pages.flatMap(p=>p.blockIds.flatMap(id=>{const block=blocks.get(id)!;return blockMediaIds(block,selected.media);})),...request.brief.referenceImageIds]);progress('checking-media');const media=await prepareMedia(root,stage,request.snapshot.media.filter(m=>usedMediaIds.has(m.id)),options.signal,options.ffmpegPath);const d=designFor(request,plan);if(packFreshPptx&&request.brief.format==='pptx'){const adjusted=generatedPptxPlanThatFits(request,plan,pages,blocks,media,d);if(adjusted!==plan){plan=adjusted;pages=materialize(request,plan);}}const warnings=['Actual Microsoft PowerPoint opening, font substitution and embedded-media playback remain an external compatibility gate. LibreOffice preview is not PowerPoint certification.'];for(const page of plan.pages)if(page.review)warnings.push('Page '+page.id+': 待核对：'+page.review);for(const m of media.values())if(!m.embedded)warnings.push(m.asset.title+': '+m.asset.state+'; exported as a title/cover/link, not a complete local media file.');if(request.brief.referenceImageIds.length)warnings.push('Selected reference images are retained with decoded hashes. AI planning sends their actual pixels; a manually supplied plan skips AI. When present, the validated visual design controls real output colors, but pixel-perfect matching is not claimed.');progress('laying-out');const usedSources=[...new Map(pages.flatMap(p=>p.sources.map(s=>[s.id,s] as const))).values()];
+ try{const selected=adopted(request);let pages=materialize(request,plan);const blocks=new Map(selected.blocks.map(block=>[block.id,block]));const usedMediaIds=new Set([...pages.flatMap(p=>p.elements.flatMap(e=>e.kind==='media'?[e.mediaId]:[])),...plan.pages.flatMap(p=>p.blockIds.flatMap(id=>{const block=blocks.get(id)!;return blockMediaIds(block,selected.media);})),...request.brief.referenceImageIds]);progress('checking-media');const media=await prepareMedia(root,stage,request.snapshot.media.filter(m=>usedMediaIds.has(m.id)),options.signal,options.ffmpegPath);let d=designFor(request,plan);if(packFreshPptx&&request.brief.format==='pptx'){const adjusted=generatedPptxPlanThatFits(request,plan,pages,blocks,media,d);if(adjusted!==undefined){plan=adjusted;pages=materialize(request,plan);}else{const compactDesign={...d,itemGapAfter:COMPACT_PPTX_ITEM_GAP_AFTER},compacted=generatedPptxPlanThatFits(request,plan,pages,blocks,media,compactDesign);if(compacted!==undefined){plan=compacted;pages=materialize(request,plan);d=compactDesign;}}}const warnings=['Actual Microsoft PowerPoint opening, font substitution and embedded-media playback remain an external compatibility gate. LibreOffice preview is not PowerPoint certification.'];for(const page of plan.pages)if(page.review)warnings.push('Page '+page.id+': 待核对：'+page.review);for(const m of media.values())if(!m.embedded)warnings.push(m.asset.title+': '+m.asset.state+'; exported as a title/cover/link, not a complete local media file.');if(request.brief.referenceImageIds.length)warnings.push('Selected reference images are retained with decoded hashes. AI planning sends their actual pixels; a manually supplied plan skips AI. When present, the validated visual design controls real output colors, but pixel-perfect matching is not claimed.');progress('laying-out');const usedSources=[...new Map(pages.flatMap(p=>p.sources.map(s=>[s.id,s] as const))).values()];
  const factualSourceIds=new Set(usedSources.map(source=>source.id));
  const mediaSourceIds=new Set([...media.values()].map(item=>item.asset.sourceId));
  const referenceSourceIds=new Set(request.snapshot.media.filter(item=>request.brief.referenceImageIds.includes(item.id)).map(item=>item.sourceId));

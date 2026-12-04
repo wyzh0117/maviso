@@ -37,7 +37,7 @@ export function styleGuide(request:GenerationRequest,plan:GenerationPlan,pages:P
 
 ## 网格与间距
 - 左右页边距 ${d.margin} 英寸；单栏，内容宽 ${Number((d.width-2*d.margin).toFixed(6))} 英寸。
-- 标题顶边 0.45 英寸；标题后间距 0.34 英寸；内容块间距 0.16 英寸；来源顶边 6.82 英寸。
+- 标题顶边 0.45 英寸；标题后间距 0.34 英寸；内容块间距 ${d.itemGapAfter.toFixed(2)} 英寸；来源顶边 6.82 英寸。
 - 图像容纳区域最大高 2.5 英寸，等比缩放并水平居中，不裁切；正文不得覆盖来源区域。
 
 ## 版式家族
