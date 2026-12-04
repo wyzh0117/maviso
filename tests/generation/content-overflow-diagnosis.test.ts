@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import {mkdtemp,readdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {GenerationError,renderGeneration} from '../../packages/generation/src/index.ts';
+import {GenerationError,generate,renderGeneration} from '../../packages/generation/src/index.ts';
 import {designFor,layoutPage,textHeight} from '../../packages/generation/src/renderers.ts';
 import {materialize} from '../../packages/generation/src/content.ts';
 import {validatePlan} from '../../packages/generation/src/planning.ts';
 import type {ContentOverflowDiagnosis} from '../../packages/generation/src/content-overflow-diagnosis.ts';
 import {samplePlan,sampleRequest} from '../fixtures/generation/sample.ts';
-import {renderGenerationForTests} from '../fixtures/generation/rendering.ts';
+import {generationOptionsForTests,renderGenerationForTests} from '../fixtures/generation/rendering.ts';
 import type {GenerationPlan,GenerationRequest} from '../../packages/contracts/src/index.ts';
 
 function textFixture(text:string,pages=1):{request:GenerationRequest;plan:GenerationPlan}{
@@ -17,6 +17,14 @@ function textFixture(text:string,pages=1):{request:GenerationRequest;plan:Genera
  request.snapshot.sections[0].blocks[0].html='<p>'+text+'</p>';
  const base=samplePlan().pages[0];
  const plan=samplePlan();plan.pages=Array.from({length:pages},(_,index)=>({...base,id:'page-'+index,title:index===0?'首页':'续页',body:[text,text],blockIds:[],sourceIds:[],mediaIds:[]}));
+ return{request,plan};
+}
+function compositeFixture():{request:GenerationRequest;plan:GenerationPlan}{
+ const request=sampleRequest();request.brief.targetPages=6;request.brief.requiredBlockIds=['block-composite'];request.snapshot.subtitle='甲'.repeat(700);request.snapshot.media=[{id:'block-media',kind:'web',title:'Synthetic block media',url:'https://example.org/block-media',state:'unverified',sourceId:'source-a'}];
+ request.snapshot.sections[0].blocks=[{id:'block-composite',kind:'paragraph',sourceId:'source-a',mediaId:'block-media',html:'<table><tr><th>字段</th><th>数值</th></tr><tr><td>港口</td><td>上海</td></tr><tr><td>箱量</td><td>123.40</td></tr></table><blockquote>甲方应在确认后完成必要的复核，并保留审批及引用信息。</blockquote>'}];
+ const page=(index:number,body:string[],blockIds:string[]=[]):GenerationPlan['pages'][number]=>({id:'page-'+index,title:'合成内容',body,blockIds,sourceIds:[],mediaIds:[],layout:'table'});
+ const pages=[page(0,[0,110,220,330].map(start=>request.snapshot.subtitle!.slice(start,start+110)),['block-composite']),page(1,[request.snapshot.subtitle!.slice(600,620)]),...Array.from({length:4},(_,index)=>page(index+2,[request.snapshot.subtitle!.slice(620+index*10,630+index*10)]))];pages[5].mediaIds=['block-media'];
+ const plan:GenerationPlan={title:'合成布局',pages};
  return{request,plan};
 }
 async function root(t:any){const directory=await mkdtemp(join(tmpdir(),'maviso-content-overflow-'));t.after(()=>rm(directory,{recursive:true,force:true}));return directory;}
@@ -114,6 +122,23 @@ test('callback and diagnosis failures cannot replace the original error or retry
  const fixture=textFixture('国'.repeat(2000),1);fixture.plan.pages[0].body=fixture.plan.pages[0].body.slice(0,1);
  const {original}=await capture(t,fixture.request,fixture.plan,()=>{throw new Error('sink failed with private detail');});
  assert.equal(original.code,'content_overflow');assert.match(original.message,/Page page-0/);assert.doesNotMatch(original.message,/sink failed|private detail/);
+});
+
+test('fresh generated PPTX moves whole blocks within six pages while edited and indivisible overflow still fail',async t=>{
+ const fixture=compositeFixture(),originalPages=structuredClone(fixture.plan.pages),directory=await root(t),adapter={complete:async()=>({text:JSON.stringify(fixture.plan),finishReason:'stop',model:'synthetic'})};
+ const baseline=materialize(fixture.request,validatePlan(fixture.plan,fixture.request)),design=designFor(fixture.request,fixture.plan);
+ assert.throws(()=>layoutPage(baseline[0],design,new Map()),(error:any)=>error.code==='content_overflow');
+ const result=await generate(fixture.request,adapter,generationOptionsForTests({documentRoot:directory,outputDir:'generated-fit',sofficePath:join(process.cwd(),'dist/runtime/bin/soffice')}));
+ assert.equal(result.plan.pages.length,6);assert.deepEqual(result.plan.pages.map(page=>[page.id,page.title,page.body,page.sourceIds,page.mediaIds,page.layout]),originalPages.map(page=>[page.id,page.title,page.body,page.sourceIds,page.mediaIds,page.layout]));
+ assert.deepEqual(result.plan.pages.flatMap(page=>page.blockIds),fixture.plan.pages.flatMap(page=>page.blockIds));assert.deepEqual(result.plan.pages[0].blockIds,[]);assert.deepEqual(result.plan.pages[1].blockIds,['block-composite']);
+ const finalPages=materialize(fixture.request,result.plan);assert.deepEqual(finalPages[1].sources.map(source=>source.id),['source-a']);assert.ok(finalPages[1].elements.some(element=>element.kind==='table'));assert.ok(finalPages[1].elements.some(element=>element.kind==='text'&&element.role==='quote'));assert.ok(finalPages[1].elements.some(element=>element.kind==='media'&&element.mediaId==='block-media'&&element.blockId==='block-composite'));assert.ok(finalPages[5].elements.some(element=>element.kind==='media'&&element.mediaId==='block-media'&&!element.blockId));
+ assert.ok(result.outputs.some(output=>output.kind==='pptx'));assert.equal(result.previewPaths.length,6);
+
+ const edited=compositeFixture(),editedDirectory=await root(t);(edited.request as GenerationRequest&{plan?:GenerationPlan}).plan=edited.plan;let editedModelCalls=0;
+ await assert.rejects(generate(edited.request,{complete:async()=>{editedModelCalls++;throw new Error('edited plan must not call model');}},generationOptionsForTests({documentRoot:editedDirectory,outputDir:'edited-plan'})),(error:any)=>error instanceof GenerationError&&error.code==='content_overflow');assert.equal(editedModelCalls,0);assert.deepEqual(await readdir(editedDirectory),[]);
+
+ const impossible=compositeFixture();impossible.request.snapshot.sections[0].blocks[0].html='<blockquote>'+'国'.repeat(2000)+'</blockquote>';const impossibleDirectory=await root(t);let diagnosis:ContentOverflowDiagnosis|undefined;
+ await assert.rejects(generate(impossible.request,{complete:async()=>({text:JSON.stringify(impossible.plan),finishReason:'stop',model:'synthetic'})},generationOptionsForTests({documentRoot:impossibleDirectory,outputDir:'indivisible-overflow',onContentOverflow:value=>{diagnosis=value;}})),(error:any)=>error instanceof GenerationError&&error.code==='content_overflow');assert.equal(diagnosis?.firstFailure.origin.blockId,'block-composite');assert.deepEqual(await readdir(impossibleDirectory),[]);
 });
 
 test('successful generation never invokes the formal overflow callback',async t=>{
