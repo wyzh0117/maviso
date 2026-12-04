@@ -35,7 +35,10 @@ extension IntegrationVerifier {
         var heldStartMarker = ""
         var heldStartContinuation: CheckedContinuation<Void, Never>?
         var heldSuccessMarker = ""
+        var stalePollMarker = ""
         var heldSuccess: [String: Any]?
+        let stalePollGate = GenerationRaceStalePollGate()
+        defer { stalePollGate.releaseForCleanup() }
 
         func generationMarker(_ input: [String: Any]) -> String {
             if let plan = input["plan"] as? [String: Any], let title = plan["title"] as? String { return title }
@@ -318,14 +321,22 @@ extension IntegrationVerifier {
             controller.acceptanceResponseObserver = { request, value in
                 guard let index = startIndexesByRequestID[request.id], let job = value as? [String: Any], let jobID = job["jobId"] as? String else { return }
                 starts[index]["jobId"] = jobID
+                if starts[index]["marker"] as? String == stalePollMarker,
+                   let inputVersion = starts[index]["inputVersion"] as? Int {
+                    _ = stalePollGate.arm(jobID: jobID, inputVersion: inputVersion)
+                }
             }
-            controller.acceptanceResponseDelay = { request, _ in
-                guard let index = startIndexesByRequestID[request.id], starts[index]["marker"] as? String == heldStartMarker,
-                      starts[index]["jobId"] as? String != nil else { return }
-                heldStartMarker = ""
-                starts[index]["responseHeld"] = true
-                await withCheckedContinuation { heldStartContinuation = $0 }
-                starts[index]["responseHeld"] = false
+            controller.acceptanceResponseDelay = { request, value in
+                if let index = startIndexesByRequestID[request.id], starts[index]["marker"] as? String == heldStartMarker,
+                   starts[index]["jobId"] as? String != nil {
+                    heldStartMarker = ""
+                    starts[index]["responseHeld"] = true
+                    await withCheckedContinuation { heldStartContinuation = $0 }
+                    starts[index]["responseHeld"] = false
+                }
+                guard request.method == "tasks.get", let jobID = request.params["jobId"] as? String,
+                      let task = value as? [String: Any], let status = task["status"] as? String else { return }
+                await stalePollGate.holdIfNeeded(jobID: jobID, status: status)
             }
             controller.acceptanceEventObserver = { type, payload in
                 guard type == "job.updated", payload["kind"] as? String == "generate", let jobID = payload["jobId"] as? String else { return true }
@@ -510,20 +521,40 @@ extension IntegrationVerifier {
             let newerMarker = runID + "-NEWER"
             try await setBrief(staleMarker)
             try await formalStage(true)
+            guard let staleBaseline = try snapshot(), let staleInputVersion = staleBaseline["version"] as? Int else {
+                throw HostError.unavailable("G04 stale input snapshot is missing")
+            }
+            stalePollMarker = staleMarker
             heldSuccessMarker = staleMarker
             let staleHTTPBefore = try await observedHTTPRequests().count
             try await submit(staleMarker)
             let staleStart = try await startRecord(staleMarker)
             let staleDispatch = try await waitForHTTPDispatch(after: staleHTTPBefore, scenario: "stale")
             let staleJobID = staleStart["jobId"] as! String
-            let staleTask = try await waitJob(staleJobID, "succeeded")
+            guard staleStart["inputVersion"] as? Int == staleInputVersion,
+                  stalePollGate.jobID == staleJobID, stalePollGate.inputVersion == staleInputVersion else {
+                throw HostError.denied("G04 stale task was not bound to its persisted input snapshot")
+            }
             try await wait("G04 stale success is held at the DOM fault boundary") {
                 heldSuccess != nil
             }
+            guard let staleTask = heldSuccess,
+                  staleTask["jobId"] as? String == staleJobID,
+                  staleTask["status"] as? String == "succeeded",
+                  (staleTask["result"] as? [String: Any])?["requestId"] as? String == staleStart["requestId"] as? String else {
+                throw HostError.denied("G04 held stale completion did not match its task and request")
+            }
+            try await wait("G04 terminal stale tasks.get response is held", seconds: 10) {
+                stalePollGate.heldResponseCount > 0
+            }
+            guard !stalePollGate.overflowed else { throw HostError.denied("G04 stale poll hold exceeded its bounded queue") }
             try await formalStage(false)
             try await setContent(newerMarker)
             try await setBrief(newerMarker)
             guard let newerSnapshot = try snapshot(), let newerVersion = newerSnapshot["version"] as? Int else { throw HostError.unavailable("G04 newer document checkpoint missing") }
+            guard newerVersion > staleInputVersion, stalePollGate.confirmMutation(newerVersion: newerVersion) else {
+                throw HostError.denied("G04 stale poll hold was not bound to a newer persisted snapshot")
+            }
             try await formalStage(true)
             guard let heldSuccess else { throw HostError.unavailable("G04 held success is missing") }
             controller.emit("job.updated", payload: heldSuccess)
@@ -531,9 +562,13 @@ extension IntegrationVerifier {
                 guard let message = try? await self.evaluate(self.controller.workspace, "document.querySelector('.notice')?.textContent??''") as? String else { return false }
                 return message.contains("任务已结束") && message.contains("请按当前内容重新生成")
             }
+            guard stalePollGate.releaseAfterMutation() else { throw HostError.denied("G04 stale poll responses could not be released after mutation") }
+            try await wait("G04 held stale poll responses drain", seconds: 10) {
+                stalePollGate.pendingResponseCount == 0 && stalePollGate.releasedResponseCount == stalePollGate.heldResponseCount
+            }
             let previewAfterStale = try await waitPreview(unchanged: duplicatePreview)
             let staleArtifact = try await artifact("stale", staleStart, staleTask, httpCount: staleDispatch.events.count, httpDispatchDelta: staleDispatch.events.count - staleHTTPBefore)
-            try await check("G04 organizer edit and stale snapshot completion cannot publish over newer state", previewAfterStale["requestId"] as? String == duplicateScenario["requestId"] as? String && newerVersion > (staleStart["inputVersion"] as? Int ?? 0) && previewAfterStale["stale"] as? Bool == true, "stale input V\(staleStart["inputVersion"] as? Int ?? 0), current V\(newerVersion), retained request=\(duplicateScenario["requestId"] as? String ?? "")")
+            try await check("G04 organizer edit and stale snapshot completion cannot publish over newer state", previewAfterStale["requestId"] as? String == duplicateScenario["requestId"] as? String && newerVersion > staleInputVersion && previewAfterStale["stale"] as? Bool == true && stalePollGate.heldResponseCount > 0 && !stalePollGate.overflowed && stalePollGate.releasedResponseCount == stalePollGate.heldResponseCount && stalePollGate.pendingResponseCount == 0, "stale input V\(staleInputVersion), current V\(newerVersion), held/released polls=\(stalePollGate.heldResponseCount)/\(stalePollGate.releasedResponseCount), retained request=\(duplicateScenario["requestId"] as? String ?? "")")
             try await setScenario("stale", staleArtifact.merging(["newerDocumentVersion": newerVersion, "published": false, "retainedPreviewRequestId": previewAfterStale["requestId"] ?? ""]) { _, new in new })
             try await captureRace("generation-race-05-stale-snapshot-rejected")
 
@@ -610,6 +645,7 @@ extension IntegrationVerifier {
             evidence["completedAt"] = ISO8601DateFormatter().string(from: Date())
             try checkpoint()
         } catch {
+            stalePollGate.releaseForCleanup()
             let diagnostic = error as NSError
             var detail = diagnostic.localizedDescription
             if let exception = diagnostic.userInfo["WKJavaScriptExceptionMessage"] as? String { detail += "; " + exception }
