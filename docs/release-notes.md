@@ -1,6 +1,14 @@
+# Maviso 0.1.5 · Build 40 （公开发布）
+
+2026-12-08 起，本仓库与 v0.1.5 发布转为公开。发布决定由维护者作出：完整 App 级验收尚未全部完成，本版本先行公开发布，后续验收继续补充 —— 下文各 Build 的历史验证记录（包括未通过的 r14–r19 过程）按原始证据保留，不回写、不迁移结论。应用仍为 ad-hoc 签名、未公证（详见 README「首次使用说明」与「辅助说明」）。
+
+与上一个发布版本 v0.1.4 (Build 35) 相比，本版的用户可见变化主要在文档导入保真（PDF 附件/批注待核对、载荷隔离）、生成链路稳定性（纯文本计划证据、紧凑 PPTX 版面回退、生成入口校验统一）和凭据安全恢复（钥匙串无响应时的看门狗与队列退休）三方面，详见下方 Build 38–40 与 Release 页说明。
+
+---
+
 # Maviso 0.1.5 · Build 40
 
-Maviso 0.1.5 is a private macOS 26+ / arm64 release for document organization, source research, media handling and four-format document generation. The repository remains private. The application is ad-hoc signed and is not notarized.
+Maviso 0.1.5 is a macOS 26+ / arm64 release for document organization, source research, media handling and four-format document generation. The application is ad-hoc signed and is not notarized.
 
 ## Included
 
